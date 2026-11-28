@@ -24,7 +24,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { loadNoteRuleIds } from "../../cli/src/lint/rules.js";
-import { isKnownFinding, isServerFinding, knownOf, parseFindings, tokensLost, unitOf, type AverageCall, type Finding, type KvsigUse, type Note } from "../../cli/src/score/static.js";
+import { isKnownFinding, isServerFinding, knownOf, parseFindings, tokensLost, unitOf, type AverageCall, type Finding, type KvsigUse, type Note, type Severity } from "../../cli/src/score/static.js";
 
 export const AUDITS_DIR = "site/audits";
 
@@ -512,4 +512,55 @@ export function sortForIndex(audits: Audit[]): Audit[] {
     return b?.kind === "tokens" ? b.value : -1;
   };
   return [...audits].sort((x, y) => rank(x) - rank(y) || size(y) - size(x) || x.slug.localeCompare(y.slug));
+}
+
+// --- Index sorting and star counts -------------------------------------------------------------
+
+/** site/audits/stars.json, written by scripts/audit-stars.mjs: star counts and the day they were read. */
+export interface Stars {
+  checked: string;
+  repos: Record<string, number>;
+}
+
+export function loadStars(root: string): Stars | undefined {
+  const file = join(root, AUDITS_DIR, "stars.json");
+  if (!existsSync(file)) return undefined;
+  const j = JSON.parse(readFileSync(file, "utf8")) as Partial<Stars>;
+  if (typeof j.checked !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(j.checked) || typeof j.repos !== "object" || j.repos === null) {
+    throw new Error(`${AUDITS_DIR}/stars.json: needs checked (YYYY-MM-DD) and repos (owner/name: count)`);
+  }
+  for (const [k, v] of Object.entries(j.repos)) if (!Number.isInteger(v) || v < 0) throw new Error(`${AUDITS_DIR}/stars.json: ${k} is not a count`);
+  return j as Stars;
+}
+
+export const starsOf = (a: Audit, stars: Stars | undefined): number | undefined =>
+  a.meta.visibility === "private" ? undefined : stars?.repos[`${a.meta.owner}/${a.meta.name}`];
+
+/** 86987 -> "87k", 18516 -> "18.5k", 1186 -> "1.2k", 51 -> "51". */
+export function formatStars(n: number): string {
+  if (n < 1000) return String(n);
+  const k = n / 1000;
+  return `${k < 100 ? Math.round(k * 10) / 10 : Math.round(k)}k`;
+}
+
+const TIER: Record<Severity, number> = { high: 3, medium: 2, low: 1 };
+
+/**
+ * How serious an audit's open problems are, for the index's Severity order: the highest severity among
+ * its open findings and rule notes (a note with no rule counts as low), then the tokens its open
+ * findings lose per 1,000 calls. 0 when nothing is open (everything fixed, known or declined).
+ */
+export function severityScore(a: Audit): number {
+  const open = a.findings.filter((f) => !f.fixed && !isKnownFinding(f) && !isServerFinding(f));
+  const notes = (a.notes ?? []).filter((n) => n.known === undefined);
+  const tiers = [...open.map((f) => TIER[f.severity]), ...notes.map((n) => (n.severity ? TIER[n.severity] : 1))];
+  if (!tiers.length) return 0;
+  const tokens = open.reduce((s, f) => s + findingTokens(f), 0);
+  return Math.max(...tiers) * 1e12 + Math.min(tokens, 1e12 - 1);
+}
+
+/** The index in Severity order (the order without script): most serious first, then by name; the demonstration last. */
+export function sortBySeverity(audits: Audit[]): Audit[] {
+  const demo = (a: Audit) => (a.meta.status === "demo" ? 1 : 0);
+  return [...audits].sort((x, y) => demo(x) - demo(y) || severityScore(y) - severityScore(x) || x.slug.localeCompare(y.slug));
 }

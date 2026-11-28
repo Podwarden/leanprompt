@@ -26,7 +26,7 @@ import { KNOWN_LABEL, loadRules, NO_DISCOUNT_LINE, rankFindings, renderReport, S
 import { isKnownFinding, isServerFinding, knownOf, parseFindings, staticScore, tokensLost, unitOf, type Finding, type Note } from "../../cli/src/score/static.js";
 import { badgeColor } from "../../cli/src/score/write.js";
 import { OG_FILE, OG_HEIGHT, OG_WIDTH, renderCard } from "./og.js";
-import { BADGES, STATUS_TEXT, badgeOf, bigNumberOf, loadAudits, sortForIndex, type Audit } from "./audits.js";
+import { BADGES, STATUS_TEXT, badgeOf, bigNumberOf, formatStars, loadAudits, loadStars, severityScore, sortBySeverity, sortForIndex, starsOf, type Audit } from "./audits.js";
 import { renderDiagram } from "./diagram.js";
 import { page, type AssetUrl, type PageSpec } from "./layout.js";
 import { clip, escapeHtml as e, plain, renderMarkdown } from "./markdown.js";
@@ -167,15 +167,21 @@ export function buildSite(root: string): Site {
   const releases = loadReleases(read("docs/CHANGELOG.md"));
   const posts = loadPosts(root);
   const audits = loadAudits(root, ruleIds, noteRuleIds);
+  const stars = loadStars(root);
+  /** " · ★ 18.5k" after a repository name, with the day the count was read in its title. */
+  const starsTag = (a: Audit) => {
+    const n = starsOf(a, stars);
+    return n === undefined ? "" : ` <span class="stars" title="GitHub stars on ${stars!.checked}"><span aria-hidden="true">★</span> ${formatStars(n)}<span class="vh"> GitHub stars</span></span>`;
+  };
   const auditCard = (a: Audit, h: "h2" | "h3" = "h2") => {
     const m = a.meta;
-    return `<li class="audit-card">
+    return `<li class="audit-card" data-stars="${starsOf(a, stars) ?? 0}" data-date="${m.date}" data-severity="${a.meta.status === "demo" ? 0 : severityScore(a)}">
 <${h}><a href="${url(`audits/${a.slug}`)}">${e(m.headline ?? auditTitle(a))}</a></${h}>
 ${renderDiagram(m)}
 <p class="audit-tags">${auditTags(a)}</p>
 ${m.subtitle ? `<p class="audit-sub">${e(m.subtitle)}</p>` : ""}
 ${bigNumber(a)}
-<p class="audit-foot"><span>${e(m.owner)}/${e(m.name)}</span> · <time datetime="${m.date}">${m.date}</time></p>
+<p class="audit-foot"><span>${e(m.owner)}/${e(m.name)}</span>${starsTag(a)} · <time datetime="${m.date}">${m.date}</time></p>
 </li>`;
   };
   // The home page shows the first three audits in the index order: fixed upstream first, then the largest estimate.
@@ -438,7 +444,7 @@ ${news.map((n) => `<li><time datetime="${n.date}">${n.date}</time><div><a href="
   files.set("leanprompt/news/feed.xml", atom(news));
 
   // --- Audits
-  const auditOrder = sortForIndex(audits);
+  const auditOrder = sortBySeverity(audits);
   const real = audits.filter((a) => a.meta.status !== "demo");
   const problems = real.reduce(
     (n, a) => n + a.findings.filter((f) => knownOf(f)?.kind !== "declined").length + (a.notes ?? []).filter((x) => x.known?.kind !== "declined").length,
@@ -467,7 +473,8 @@ ${stat(reported, "reported to the maintainers")}${planned ? `\n${stat(planned, "
       `${audits.length ? strip : ""}
 <p class="lede">What a leanprompt audit finds in public repositories. Each audit names the commit and the leanprompt version it ran on, and links the maintainers’ issue and response. The figures are estimates from reading the code, not measurements.</p>
 <p>We tell the maintainers before an audit is published. Where a repository has no public channel for it, the audit page says so. ${CORRECTIONS_LINE.replace("open an issue", `<a href="${REPO}/issues/new" rel="noopener">open an issue</a>`).replace(CONTACT, `<a href="mailto:${CONTACT}">${CONTACT}</a>`)}</p>
-${audits.length ? `<ul class="audit-cards">\n${auditOrder.map((a) => auditCard(a)).join("\n")}\n</ul>` : "<p>No audits yet.</p>"}`,
+${audits.length ? `<div class="audit-sort" role="group" aria-label="Sort the audits" hidden><span>Sort by</span><button type="button" data-sort="severity" aria-pressed="true">Severity</button><button type="button" data-sort="stars" aria-pressed="false">Stars</button><button type="button" data-sort="date" aria-pressed="false">Recent</button></div>
+<ul class="audit-cards">\n${auditOrder.map((a) => auditCard(a)).join("\n")}\n</ul>` : "<p>No audits yet.</p>"}`,
     ),
   });
   for (const a of audits) {
@@ -550,7 +557,7 @@ ${bigNumber(a, true)}
 ${priv ? `<div><dt>Repository</dt><dd>${e(m.owner)}/${e(m.name)}, a private repository</dd></div>
 <div><dt>Commit audited</dt><dd><code>${short}</code></dd></div>
 ${m.path ? `<div><dt>Folder</dt><dd><code>${e(m.path)}/</code></dd></div>` : ""}
-<div><dt>Permission</dt><dd>Published with the maintainers’ written permission, given <time datetime="${m.consent!.date}">${m.consent!.date}</time>.${m.consent!.note ? ` ${e(m.consent!.note)}` : ""}</dd></div>` : `<div><dt>Repository</dt><dd><a href="${m.repo}" rel="noopener">${e(m.owner)}/${e(m.name)}</a></dd></div>
+<div><dt>Permission</dt><dd>Published with the maintainers’ written permission, given <time datetime="${m.consent!.date}">${m.consent!.date}</time>.${m.consent!.note ? ` ${e(m.consent!.note)}` : ""}</dd></div>` : `<div><dt>Repository</dt><dd><a href="${m.repo}" rel="noopener">${e(m.owner)}/${e(m.name)}</a>${starsTag(a)}</dd></div>
 <div><dt>Commit audited</dt><dd><a href="${m.repo}/tree/${m.commit}" rel="noopener"><code>${short}</code></a></dd></div>
 ${m.path ? `<div><dt>Folder</dt><dd><a href="${m.repo}/tree/${m.commit}/${m.path}" rel="noopener"><code>${e(m.path)}/</code></a></dd></div>` : ""}`}
 <div><dt>leanprompt version</dt><dd><a href="${REPO}/tree/v${e(m.leanprompt)}" rel="noopener">${e(m.leanprompt)}</a></dd></div>

@@ -1,4 +1,4 @@
-// The site's only behaviour: the menu (lmwarden.com's), the theme toggle and copy buttons.
+// The site's only behaviour: the menu (lmwarden.com's), the theme toggle, the audit index sort and copy buttons.
 // Everything works without it: the menu is a <details>, the toggle and copy buttons stay hidden.
 (function () {
   "use strict";
@@ -38,6 +38,35 @@
       try { localStorage.setItem("lp-theme", next); } catch (e) { /* not remembered */ }
       label();
     });
+  }
+
+  // Audit index sort: Severity (the order the page is built in), Stars or Recent, from data-* on each card.
+  var sorter = document.querySelector(".audit-sort");
+  var list = sorter && sorter.nextElementSibling;
+  if (sorter && list) {
+    var cards = Array.prototype.slice.call(list.children);
+    var keyOf = { severity: "severity", stars: "stars", date: "date" };
+    var sortBy = function (key) {
+      var attr = keyOf[key];
+      var sorted = cards.slice().sort(function (x, y) {
+        var a = x.getAttribute("data-" + attr), b = y.getAttribute("data-" + attr);
+        var d = attr === "date" ? (b < a ? -1 : b > a ? 1 : 0) : Number(b) - Number(a);
+        return d || cards.indexOf(x) - cards.indexOf(y);
+      });
+      sorted.forEach(function (li) { list.appendChild(li); });
+      sorter.querySelectorAll("button").forEach(function (btn) {
+        btn.setAttribute("aria-pressed", btn.getAttribute("data-sort") === key ? "true" : "false");
+      });
+      try { localStorage.setItem("lp-audit-sort", key); } catch (e) { /* not remembered */ }
+    };
+    sorter.hidden = false;
+    sorter.addEventListener("click", function (ev) {
+      var btn = ev.target.closest && ev.target.closest("button[data-sort]");
+      if (btn) sortBy(btn.getAttribute("data-sort"));
+    });
+    var saved = null;
+    try { saved = localStorage.getItem("lp-audit-sort"); } catch (e) { /* none */ }
+    if (saved && saved !== "severity" && keyOf[saved]) sortBy(saved);
   }
 
   // Copy buttons: the text of the element named by data-copy.

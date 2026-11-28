@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { loadRuleIds } from "../../cli/src/lint/rules.js";
 import { knownOf } from "../../cli/src/score/static.js";
-import { BADGES, DIAGRAM_KEYS, KINDS, MOCKING, badgeOf, bigNumberOf, loadAudits, sortForIndex, validateMeta } from "../src/audits.js";
+import { BADGES, DIAGRAM_KEYS, KINDS, MOCKING, badgeOf, bigNumberOf, formatStars, loadAudits, loadStars, sortBySeverity, sortForIndex, validateMeta } from "../src/audits.js";
 import { CORRECTIONS_LINE, ESTIMATE_LABEL, buildSite, type Site } from "../src/build.js";
 import { BASE, LMWARDEN_PATHS, ORIGIN, siteHref, url } from "../src/paths.js";
 
@@ -234,19 +234,31 @@ describe("the audits index", () => {
     }
   });
 
-  it("lists fixed upstream first, then by the big number, the demonstration last", () => {
-    const order = [...index().matchAll(/<li class="audit-card">[\s\S]*?href="\/leanprompt\/audits\/([^/]+)\/"/g)].map((m) => m[1]);
-    const sorted = sortForIndex(audits());
-    expect(order).toEqual(sorted.map((a) => a.slug));
-    const rank = (b?: string) => (b === "fixed" ? 0 : b === "demo" ? 2 : 1);
-    for (let i = 1; i < sorted.length; i++) {
-      const [x, y] = [sorted[i - 1]!, sorted[i]!];
-      expect(rank(badgeOf(x)), `${x.slug} before ${y.slug}`).toBeLessThanOrEqual(rank(badgeOf(y)));
-      if (rank(badgeOf(x)) === rank(badgeOf(y))) {
-        const [bx, by] = [bigNumberOf(x), bigNumberOf(y)];
-        const v = (b: typeof bx) => (b?.kind === "tokens" ? b.value : -1);
-        expect(v(bx), `${x.slug} before ${y.slug}`).toBeGreaterThanOrEqual(v(by));
-      }
+  it("is built in Severity order, and each card carries the data the Stars and Recent orders sort by", () => {
+    const cards = [...index().matchAll(/<li class="audit-card" data-stars="(\d+)" data-date="([\d-]+)" data-severity="(\d+)">[\s\S]*?href="\/leanprompt\/audits\/([^/]+)\/"/g)];
+    const sorted = sortBySeverity(audits());
+    expect(cards.map((m) => m[4])).toEqual(sorted.map((a) => a.slug));
+    for (let i = 1; i < cards.length; i++) expect(Number(cards[i - 1]![3]), cards[i]![4]).toBeGreaterThanOrEqual(Number(cards[i]![3]));
+    const stars = loadStars(ROOT)!;
+    for (const a of audits()) {
+      const m = cards.find((c) => c[4] === a.slug)!;
+      expect(m[2], a.slug).toBe(a.meta.date);
+      expect(Number(m[1]), a.slug).toBe(stars.repos[`${a.meta.owner}/${a.meta.name}`] ?? 0);
+    }
+    expect(index()).toMatch(/<div class="audit-sort" role="group" aria-label="Sort the audits" hidden>/);
+    for (const k of ["severity", "stars", "date"]) expect(index()).toContain(`data-sort="${k}"`);
+  });
+
+  it("shows the GitHub stars after the repository name on each card and audit page", () => {
+    const stars = loadStars(ROOT)!;
+    expect(formatStars(86987)).toBe("87k");
+    expect(formatStars(18516)).toBe("18.5k");
+    expect(formatStars(51)).toBe("51");
+    for (const a of audits().filter((x) => x.meta.visibility !== "private")) {
+      const n = stars.repos[`${a.meta.owner}/${a.meta.name}`];
+      expect(n, `${a.slug}: missing from stars.json (run node scripts/audit-stars.mjs)`).toBeDefined();
+      const tag = `<span aria-hidden="true">★</span> ${formatStars(n!)}<span class="vh"> GitHub stars</span>`;
+      expect(html.get(`leanprompt/audits/${a.slug}/index.html`)!, a.slug).toContain(tag);
     }
   });
 
@@ -482,8 +494,8 @@ describe("audit diagrams", () => {
   });
 
   it("shows the diagram on each audits-index card after its headline, and on the home cards; never an illustration image", () => {
-    const cards = html.get("leanprompt/audits/index.html")!.split('<li class="audit-card">').slice(1);
-    const order = sortForIndex(audits());
+    const cards = html.get("leanprompt/audits/index.html")!.split('<li class="audit-card" ').slice(1);
+    const order = sortBySeverity(audits());
     expect(cards.length).toBe(order.length);
     order.forEach((a, i) => {
       expect(cards[i]!.indexOf("<h2>"), a.slug).toBeLessThan(cards[i]!.indexOf('<figure class="dg">'));

@@ -329,3 +329,12 @@ td.a-right,th.a-right{text-align:right}
 
 @media (prefers-reduced-motion:no-preference){a,.btn,.theme{transition:color .12s,background-color .12s,border-color .12s,text-decoration-color .12s}}
 @media print{.masthead,.colophon,.skip,.source,.pager{display:none}body{background:#fff;color:#000}}
+/* GitHub stars after a repository name, and the audit index's sort buttons (site.js shows them). */
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.stars{color:var(--ink-2);font-weight:520;white-space:nowrap;margin-left:.35em}
+.audit-sort{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:28px 0 -16px;font-size:var(--t-small);color:var(--ink-2)}
+.audit-sort[hidden]{display:none}
+.audit-sort button{font:inherit;color:var(--ink);background:var(--plate);border:1px solid var(--rule);border-radius:999px;padding:4px 14px;cursor:pointer}
+.audit-sort button:hover{border-color:var(--ink-2)}
+.audit-sort button[aria-pressed="true"]{background:var(--amber);border-color:var(--amber);color:var(--amber-ink);font-weight:620}
+.audit-sort button:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
