@@ -22,7 +22,7 @@ maintainer:
 headline: "Source page links lost their page numbers when the app moved to Chroma"
 subtitle: >-
   A compact Together AI and LangChain demo for chatting with PDFs, with hybrid dense and sparse search in Chroma Cloud.
-kind: Setting that does nothing
+kind: Detail lost on the way
 figure:
   finding: "context-first"
   label: "recomputed because the retrieved text comes before the chat history"
@@ -31,7 +31,7 @@ illustration:
   alt: "A closed cream book with a row of blank paper bookmark tabs along its edge, and a brass binder clip floating beside it, holding nothing."
 # The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
 diagram:
-  setting: "Page number in each chunk's metadata"
-  request: "Chroma stores it as a JSON string"
+  source: "Page number in each chunk's metadata"
+  step: "Chroma stores it as a JSON string"
   result: "All four sources become one button, no page number"
   wrong: "The page number is lost on the way into Chroma"

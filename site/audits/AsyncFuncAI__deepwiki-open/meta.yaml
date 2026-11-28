@@ -6,7 +6,7 @@ date: 2026-11-28
 status: notified
 headline: "A provider error is saved as the wiki page, so page retries never run"
 subtitle: "A wiki generator for any GitHub repository that streams answers from many model providers and already retries a page when its provider call raises an error."
-kind: Retry loop
+kind: Error saved as the answer
 figure:
   label: no token figure; a failed page is kept as the page's text
   unit: calls
@@ -19,5 +19,5 @@ maintainer:
 diagram:
   request: "Wiki page request to the provider"
   reply: "A provider error, streamed back as text"
-  then: "Error text saved as the wiki page"
+  saved: "Error text saved as the wiki page"
   wrong: "Page retries react to exceptions, not to error text"

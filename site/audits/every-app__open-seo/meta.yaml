@@ -6,7 +6,7 @@ date: 2026-11-28
 status: notified
 headline: "Website research resends a cut-off answer unchanged"
 subtitle: "An open source SEO tool for keyword research, rank tracking and site audits, with an MCP server so an agent can use the same data."
-kind: Cut-off answer
+kind: Retry loop
 figure:
   finding: F1
   label: tokens for the answers and searches resent after a cut-off reply
@@ -18,7 +18,8 @@ maintainer:
   issue: https://github.com/every-app/open-seo/issues/623
 # The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
 diagram:
-  cap: "6000 tokens, reasoning included"
+  request: "Website research call, 6,000 tokens incl. reasoning"
+  reply: "Cut off at the output limit"
   then: "Same request run again"
   repeat: "up to 2 more"
-  wrong: "finishReason is never looked at"
+  wrong: "finishReason is never read; each try hits the same limit"

@@ -46,7 +46,8 @@ status: draft
 # subtitle   one sentence: what the app is and something it already does well.
 # kind       one of: Cut-off answer, Retry loop, Cache never hits, Blind spend meter,
 #            Setting that does nothing, Runs again every night, Wrong text summarised,
-#            Retired model, Oversized prompt
+#            Retired model, Oversized prompt, Error saved as the answer, Detail lost on the way,
+#            Cache billed at full price
 # figure     the big number. Tokens per 1,000 calls of one finding (finding: its id or file:line;
 #            left out, the largest open finding), always shown as an estimate; or a count read
 #            from the project's own output (count: "66 of 558"), shown as counted. label says what
@@ -71,8 +72,15 @@ status: draft
 #   Setting that does nothing  setting R, request R (what happens to it), result R, wrong R
 #   Runs again every night     job R, input R, call R, wrong R
 #   Wrong text summarised      source R, cut R, asked R, result R, wrong R
-#   Retired model              model R, provider R (who retired it, and when), result R, wrong R, app
+#   Retired model              model R, provider R (who retired it, and when), wrong R, app,
+#                              result (what a call now gets back; leave out unless the audit saw it)
 #   Oversized prompt           ask R, attached R (what rides along), paid R, wrong R
+#   Error saved as the answer  request R, reply R (the error as it comes back), saved R (where it is
+#                              stored as if it were the answer), wrong R, app
+#   Detail lost on the way     source R (the detail the data has), step R (where it is lost), result R,
+#                              wrong R
+#   Cache billed at full price call R, reports R (what the provider reports), price R (what is charged),
+#                              wrong R, app
 # diagram:
 #   prompt: Current time to the second, then a 6,000-token handbook
 #   cache: First line differs on every call: nothing reused

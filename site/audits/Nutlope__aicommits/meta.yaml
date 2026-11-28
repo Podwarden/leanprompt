@@ -24,7 +24,7 @@ maintainer:
 headline: "The same cut-off request is sent up to three times, unchanged"
 subtitle: >-
   A commit-message CLI for twelve providers, with a carefully bounded agentic flow that sees every staged change.
-kind: Cut-off answer
+kind: Retry loop
 figure:
   finding: "cutoff-retry"
   label: "for a cut-off answer sent again with the same output limit"
@@ -33,7 +33,8 @@ illustration:
   alt: "A cream desktop machine feeds out three paper strips side by side while a steel blade cuts every strip off at the same point."
 # The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
 diagram:
-  cap: "2,048 tokens"
+  request: "Commit message request, 2,048-token limit"
+  reply: "Empty answer, cut off at the limit"
   then: "Same request sent again, same limit"
   repeat: "up to 3 times"
-  wrong: "finishReason is never read"
+  wrong: "finishReason is never read; each try hits the same limit"

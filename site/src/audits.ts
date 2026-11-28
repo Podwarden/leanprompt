@@ -55,6 +55,9 @@ export const KINDS = [
   "Wrong text summarised",
   "Retired model",
   "Oversized prompt",
+  "Error saved as the answer",
+  "Detail lost on the way",
+  "Cache billed at full price",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 
@@ -103,8 +106,11 @@ export const DIAGRAM_KEYS: Record<Kind, { required: readonly string[]; optional:
   "Setting that does nothing": { required: ["setting", "request", "result", "wrong"], optional: [] },
   "Runs again every night": { required: ["job", "input", "call", "wrong"], optional: [] },
   "Wrong text summarised": { required: ["source", "cut", "asked", "result", "wrong"], optional: [] },
-  "Retired model": { required: ["model", "provider", "result", "wrong"], optional: ["app"] },
+  "Retired model": { required: ["model", "provider", "wrong"], optional: ["app", "result"] },
   "Oversized prompt": { required: ["ask", "attached", "paid", "wrong"], optional: [] },
+  "Error saved as the answer": { required: ["request", "reply", "saved", "wrong"], optional: ["app"] },
+  "Detail lost on the way": { required: ["source", "step", "result", "wrong"], optional: [] },
+  "Cache billed at full price": { required: ["call", "reports", "price", "wrong"], optional: ["app"] },
 };
 
 /** The diagram's strings: one entry per key of the kind's template. */

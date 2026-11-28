@@ -27,7 +27,7 @@ summary: >-
 headline: "A gateway that keeps your cache marks, then bills cached tokens at full price"
 subtitle: >-
   A self-hosted gateway that passes native requests through byte for byte and reads every provider's usage correctly, derived from One API.
-kind: Blind spend meter
+kind: Cache billed at full price
 figure:
   finding: "responses-claude-no-marks"
   label: "billed uncached on Studio's agent legs to Claude, which carry no cache mark (call mix assumed)"
@@ -38,5 +38,5 @@ illustration:
 diagram:
   call: "Request with a cached part of the prompt"
   reports: "Input includes cache reads and cache writes"
-  meter: "Charged at the full input price"
+  price: "Charged at the full input price"
   wrong: "Cache reads are billed like fresh input"

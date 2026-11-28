@@ -450,6 +450,9 @@ describe("audit diagrams", () => {
     "Wrong text summarised": "wrong text summarised",
     "Retired model": "retired model",
     "Oversized prompt": "oversized prompt",
+    "Error saved as the answer": "error saved as the answer",
+    "Detail lost on the way": "detail lost on the way",
+    "Cache billed at full price": "cache billed at full price",
   };
   const pageOf = (slug: string) => html.get(`leanprompt/audits/${slug}/index.html`)!;
 

@@ -69,12 +69,30 @@ const TEMPLATES: Record<Kind, (d: D, appName: string) => Step[]> = {
     { cap: "App", text: d.app ?? app },
     { cap: "Asks for", text: d.model! },
     { cap: "Provider", text: d.provider!, wrong: true },
-    { cap: "Result", text: d.result! },
+    // The result is optional: left out when the audit could not see what the provider now returns.
+    ...(d.result ? [{ cap: "Result", text: d.result }] : []),
   ],
   "Oversized prompt": (d) => [
     { cap: "Small ask", text: d.ask! },
     { cap: "Prompt carries", text: d.attached!, wrong: true },
     { cap: "You pay", text: d.paid! },
+  ],
+  "Error saved as the answer": (d, app) => [
+    { cap: "App", text: d.app ?? app },
+    { cap: "Request", text: d.request! },
+    { cap: "Reply", text: d.reply! },
+    { cap: "Saved as", text: d.saved!, wrong: true },
+  ],
+  "Detail lost on the way": (d) => [
+    { cap: "Source has", text: d.source! },
+    { cap: "On the way", text: d.step!, wrong: true },
+    { cap: "Result", text: d.result! },
+  ],
+  "Cache billed at full price": (d, app) => [
+    { cap: "App", text: d.app ?? app },
+    { cap: "Call", text: d.call! },
+    { cap: "Usage reported", text: d.reports! },
+    { cap: "Price applied", text: d.price!, wrong: true },
   ],
 };
 
