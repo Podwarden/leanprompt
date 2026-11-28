@@ -1,0 +1,22 @@
+repo: https://github.com/KristopherKubicki/glimpser
+visibility: public
+commit: 6378d2e1323a26bf3bcd11b33465847be257ca3c
+leanprompt: 0.1.0-dev.15
+date: 2026-11-28
+status: notified
+headline: "Camera summaries are cached without checking whether the answer was cut off"
+subtitle: >-
+  A real-time camera, timelapse and summary system for IP cameras and NVRs, whose caption path
+  already sizes its token budget for models that count hidden reasoning.
+kind: Cut-off answer
+figure:
+  label: no token figure; the problems found are about broken or missing summaries, not token cost
+  unit: calls
+maintainer:
+  issue: https://github.com/KristopherKubicki/glimpser/issues/2392
+# The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
+diagram:
+  app: "scheduled summary"
+  cap: "4,096 tokens, hidden reasoning included"
+  then: "Stored in the summary cache and served again"
+  wrong: "finish_reason is never read"

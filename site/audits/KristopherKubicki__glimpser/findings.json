@@ -1,0 +1,315 @@
+{
+  "v": 1,
+  "unattended": true,
+  "run": "one summarize/caption/question call",
+  "findings": [],
+  "notes": [
+    {
+      "title": "Default gpt-5-mini is deprecated for 2026-12-11 and the allowlist blocks switching",
+      "file": "app/config.py",
+      "line": 404,
+      "rule": "LP-GE-13",
+      "severity": "medium",
+      "quote": "ALLOWED_LLM_MODELS = [",
+      "problem": "The default model gpt-5-mini (config.py:410) is listed on OpenAI's deprecations page with shutdown Dec 11, 2026 (checked on 2026-11-28). ALLOWED_LLM_MODELS holds only gpt-5-mini, gpt-4.1 and gpt-4, and any other LLM_MODEL_VERSION raises ValueError at import (config.py:426-427), so an operator cannot set the replacement the page names without editing code. The list also offers gpt-4, whose shutdown on the same page was Oct 23, 2026, and gpt-4.1, listed as deprecated for Jan 14, 2027.",
+      "change": "Replace the closed list with a check that only rejects an empty value (or make the list a warning), update the default and the list to models the page still serves, and mark retired ids in docs/configuration_guide.md:207.",
+      "verify": "Set LLM_MODEL_VERSION to a current model id and start the app: it should start and the requests should carry that id."
+    },
+    {
+      "title": "Summaries are cached without reading the finish reason",
+      "file": "app/utils/llm.py",
+      "line": 312,
+      "rule": "LP-GE-12",
+      "severity": "high",
+      "quote": "result[\"choices\"][0][\"message\"][\"content\"].replace(\"\\n\\n\", \"\\t\").strip()",
+      "problem": "summarize() never reads choices[0].finish_reason. The text is turned into JSON lines (llm.py:312-320) and persisted by llm_cache.store, whether the model finished or stopped at the token limit. With a reasoning model, an empty or partial visible reply is possible when the budget is used up (the repo says so itself at image_processing.py:229), and an empty reply becomes the stored JSON object {}. summarize() runs from scheduled jobs (scheduling.py:1892), so nobody reads the result before it is saved. The caption path already logs finish_reason on an empty caption (image_processing.py:491).",
+      "change": "Read finish_reason; on 'length' or empty text, do not store the result, and retry once with a larger budget or fall back to the local model.",
+      "verify": "Mock a response with finish_reason 'length' and assert nothing is written to llm_cache."
+    },
+    {
+      "title": "The summary and question paths send token caps that the repo's own caption path knows are wrong for gpt-5",
+      "file": "app/utils/llm.py",
+      "line": 253,
+      "quote": "\"max_tokens\": tokens,",
+      "problem": "image_processing.py chooses max_completion_tokens for gpt-5 and o-series models, raises the budget to max(1024, tokens*8) because hidden reasoning counts against it, and sets reasoning_effort (lines 215-258). llm.py has its own request helper without that logic: summarize() (line 253, 4096) and ask_question() (line 355, 512) send max_tokens first. The helper expects that to be rejected and resends with the same raw cap and no reasoning_effort (llm.py:151-154), so if the API rejects it, each call is sent twice and ask_question leaves 512 tokens for reasoning and answer together. Not measured.",
+      "change": "Reuse _chat_completion_token_payload from image_processing.py (or move it to a shared module) in both llm.py call sites, so the first request is already accepted and the budget leaves room for the answer.",
+      "verify": "With the default model, one summarize() call should show one request in the provider log instead of two, and ask_question() should return a non-empty answer on a short history."
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "summarize() chat completions (OpenAI)",
+      "file": "app/utils/llm.py",
+      "line": 229,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "app/utils/llm.py:229",
+        "note": "OpenAI caches implicitly (fact openai-prompt-caching: 'Only implicit caching is supported'); no marker exists to send"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "app/utils/llm.py:314",
+        "note": "reads usage.total_tokens only, which is prompt plus completion tokens; cached tokens are part of the prompt side and are not added again",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "app/utils/llm.py:314",
+        "note": "only total_tokens is stored in llm_cache and logged; cached share not recorded"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "app/utils/llm.py:312",
+        "note": "finish_reason never read; cut-off or empty text is turned into JSON and cached at line 320 (note n-truncated)"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "app/utils/api_utils.py:35",
+        "note": "request_with_retry retries only on exceptions (bounded by retries=2, backoff); the max_tokens 400 retry changes the payload (llm.py:154)"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "app/utils/llm.py:253",
+        "note": "max_tokens=4096 sent first; for gpt-5 family the repo's own helper uses max_completion_tokens (image_processing.py:219), so the first request is rejected and resent (note n-budget)"
+      }
+    },
+    {
+      "binding": "ask_question() chat completions (OpenAI)",
+      "file": "app/utils/llm.py",
+      "line": 340,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "app/utils/llm.py:340",
+        "note": "OpenAI caches implicitly (fact openai-prompt-caching: 'Only implicit caching is supported'); no marker exists to send"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "app/utils/llm.py:367",
+        "note": "usage is not read at all on this path; no counter",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "app/utils/llm.py:367",
+        "note": "no counter on this path"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "app/utils/llm.py:367",
+        "note": "finish_reason not read; empty content returned as the answer"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "app/utils/llm.py:358",
+        "note": "retries=2 only on exceptions; payload changed on max_tokens rejection"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "app/utils/llm.py:355",
+        "note": "max_tokens=512 first, then max_completion_tokens=512 with no reasoning effort set (note n-budget)"
+      }
+    },
+    {
+      "binding": "ChatGPTImageComparison.compare_images vision caption (OpenAI)",
+      "file": "app/utils/image_processing.py",
+      "line": 335,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "app/utils/image_processing.py:335",
+        "note": "OpenAI caches implicitly (fact openai-prompt-caching: 'Only implicit caching is supported'); no marker exists to send"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "app/utils/image_processing.py:487",
+        "note": "reads usage.total_tokens only; cached tokens are inside the prompt count",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "app/utils/image_processing.py:487",
+        "note": "only total_tokens kept and passed to record_llm_usage; cached share not recorded"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "app/utils/image_processing.py:491",
+        "note": "finish_reason is logged when the caption is empty and a local fallback is tried; a cut-off non-empty caption is accepted"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "app/utils/image_processing.py:269",
+        "note": "retries only on exceptions; the 400 resend changes the payload"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "app/utils/image_processing.py:231",
+        "note": "model-aware: max(1024, tokens*8) for gpt-5/o-series with reasoning_effort set; reaches the request at line 441"
+      }
+    },
+    {
+      "binding": "recovery.search_alternatives (OpenAI Responses API with web_search)",
+      "file": "app/utils/recovery.py",
+      "line": 114,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "app/utils/recovery.py:114",
+        "note": "OpenAI caches implicitly (fact openai-prompt-caching: 'Only implicit caching is supported'); no marker exists to send"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "app/utils/recovery.py:121",
+        "note": "usage not read; no counter on this path",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "app/utils/recovery.py:121",
+        "note": "no counter on this path"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "app/utils/recovery.py:121",
+        "note": "status/incomplete_details not read; a cut-off reply fails JSON extraction and raises 'No JSON candidates returned' (visible error, not stored)"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "app/utils/recovery.py:114",
+        "note": "single request, no retry"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "app/utils/recovery.py:107",
+        "note": "no max_output_tokens sent; model is RECOVERY_SEARCH_MODEL (default gpt-5-mini) with temperature 0.2 at line 110, whose acceptance by that model was not verified"
+      }
+    },
+    {
+      "binding": "local Ollama /api/chat (caption, OCR, summary fallback)",
+      "file": "app/utils/local_llm.py",
+      "line": 31,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "app/utils/local_llm.py:31",
+        "note": "self-hosted Ollama; no cache marker option in this request"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "app/utils/local_llm.py:42",
+        "note": "no token counters kept for local calls"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "app/utils/local_llm.py:42",
+        "note": "no counters"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "app/utils/local_llm.py:42",
+        "note": "done_reason not read; fallback only, 90 s timeout"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "app/utils/local_llm.py:39",
+        "note": "retries=0"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "app/utils/local_llm.py:123",
+        "note": "no num_predict option sent; Ollama default applies"
+      }
+    },
+    {
+      "binding": "MCP stub server (openai_agents_python import)",
+      "file": "app/utils/mcp.py",
+      "line": 10,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "imports an MCP server class and defines an echo stub; builds no model request in this repo"
+    },
+    {
+      "binding": "Twilio SMS alert",
+      "file": "app/utils/sms_alerts.py",
+      "line": 42,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "client.messages.create sends an SMS, not an LLM request (vet gate false positive)"
+    },
+    {
+      "binding": "Housebot Codex web console model id",
+      "file": "scripts/glimpser_codex_web.py",
+      "line": 44,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "model id is passed to an external codex CLI service and shown in the UI; this script builds no provider request"
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "f1-reasoning-budget",
+      "terms": "max_tokens,max_completion_tokens,finish_reason,truncated summary,reasoning,ask_question",
+      "files": [
+        "app/utils/llm.py",
+        "app/utils/image_processing.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#1055"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 8, prs 1500, discussions 1, commits 300, capped=True"
+    },
+    {
+      "finding": "f2-model-allowlist",
+      "terms": "ALLOWED_LLM_MODELS,gpt-5-mini,deprecated model,LLM_MODEL_VERSION,gpt-4.1",
+      "files": [
+        "app/config.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#636",
+        "pr#400",
+        "pr#76"
+      ],
+      "pr_file_hits": [
+        "#2351",
+        "#2345"
+      ],
+      "coverage": "issues 8, prs 1500, discussions 1, commits 300, capped=True"
+    },
+    {
+      "finding": "n3-usage-meter",
+      "terms": "total_tokens,cached tokens,cost,token usage",
+      "files": [
+        "app/utils/llm.py",
+        "app/utils/image_processing.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#1072",
+        "pr#1209",
+        "pr#1174",
+        "pr#392",
+        "pr#1091",
+        "pr#1197",
+        "pr#1364",
+        "pr#1409",
+        "pr#1206",
+        "pr#1768"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 8, prs 1500, discussions 1, commits 300, capped=True"
+    }
+  ],
+  "average_call": {
+    "prompt_tokens": 1500,
+    "output_tokens": 200
+  }
+}

@@ -4,7 +4,7 @@
 
 Effective, efficient and affordable: your coding assistant makes prompts cacheable, cuts dead weight, stops wasted output and speeds up first tokens, without changing the answers. leanprompt is a set of skills for coding agents, by the LM Warden Team. It is not a prompt-compression library, and it works on the app the assistant is building, not on the assistant's own bill.
 
-**We audited 30 open-source apps that call LLMs. Every one had a problem, and 25 pay for tokens they do not need.** [See the audits](https://lmwarden.com/leanprompt/audits/).
+**We audited 32 open-source apps that call LLMs. Every one had a problem, and 26 pay for tokens they do not need.** [See the audits](https://lmwarden.com/leanprompt/audits/).
 
 [![license: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![ci](https://github.com/Podwarden/leanprompt/actions/workflows/ci.yml/badge.svg)](https://github.com/Podwarden/leanprompt/actions/workflows/ci.yml)
@@ -30,9 +30,9 @@ Works with Claude Code, Codex, Cursor, OpenCode and any agent that reads `AGENTS
 
 The same example app, [`examples/dated-chat`](examples/dated-chat/README.md), audited before and after one fix. Before, the system prompt starts with the time to the second, so no call can reuse the handbook that follows it. After, the time moves to the newest message and the prompt head stays the same on every call. Both pages show estimates from the code, not measurements; `/leanprompt measure` turns a fix into a before and after number.
 
-## 25 of 30 audited apps pay for tokens they do not need
+## 26 of 32 audited apps pay for tokens they do not need
 
-We run leanprompt on popular public repositories and publish what it finds at **[lmwarden.com/leanprompt/audits](https://lmwarden.com/leanprompt/audits/)**. As of 2026-11-28, each of the 30 apps audited had at least one problem in how it calls an LLM. In 25 of them it costs tokens: prompts the cache can never reuse, cut-off answers sent again unchanged, whole histories resent on every turn. Others break outright, such as a default model the provider has already shut down. Two projects have fixed theirs since.
+We run leanprompt on popular public repositories and publish what it finds at **[lmwarden.com/leanprompt/audits](https://lmwarden.com/leanprompt/audits/)**. As of 2026-11-28, each of the 32 apps audited had at least one problem in how it calls an LLM. In 26 of them it costs tokens: prompts the cache can never reuse, cut-off answers sent again unchanged, whole histories resent on every turn. Others break outright, such as a default model the provider has already shut down. Two projects have fixed theirs since.
 
 Each audit names the commit and the leanprompt version it ran on, draws the mistake as a diagram and links the maintainers' issue. The token figures are estimates from reading the code, not measurements.
 

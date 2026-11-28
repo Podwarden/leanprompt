@@ -1,0 +1,817 @@
+{
+  "v": 1,
+  "unattended": true,
+  "average_call": {
+    "prompt_tokens": 800,
+    "output_tokens": 250
+  },
+  "findings": [
+    {
+      "id": "glossary-full",
+      "rule": "LP-PD-04",
+      "file": "backend/translation/llm_base.py",
+      "line": 481,
+      "saves": "prefill",
+      "severity": "medium",
+      "share": 0.4,
+      "tokens_per_1k": {
+        "prompt": 395000
+      },
+      "status": "frequency-unknown",
+      "confirm": "how many approved glossary terms a typical series has in a real install (the cap is glossary_max_terms, default 100)",
+      "reach": "series with a large glossary, on the Claude, ChatGPT, Gemini, Mistral or DeepSeek backends",
+      "problem": "The five hosted backends (Claude, ChatGPT, Gemini, Mistral, DeepSeek) put every glossary term into the system prompt of every batch, up to 100 terms. The Ollama and OpenAI-compatible path already keeps only terms that occur in the batch and at most 15.",
+      "change": "In LLMBackend._assemble_messages, reuse the filter from build_prompt_with_glossary: keep an entry only when its source term occurs in the escaped lines being translated, and cap the count.",
+      "why": "A default batch is 15 lines, about 180 tokens of subtitle text, while 100 terms are about 800 tokens that are sent again for every batch of the file. Terms that do not occur in the batch cannot change the output.",
+      "estimate": "about 790 prompt tokens per call on a series with a full 100-term glossary; about 395k per 1,000 calls if half the calls run with one (estimate)",
+      "assumptions": "about 8 tokens per 'source -> target' pair (estimated from character count, not tokenised); batch_size 15 and lookback 10 / lookahead 5 as in config_settings.py; 1 to 3 terms occur per batch; half of all calls carry a full glossary, which is a guess.",
+      "verify": "Log tokens_in for one batch before and after on a series with 100 terms: it should drop by roughly the size of the terms that do not occur in the batch.",
+      "quote": "if glossary_entries:"
+    },
+    {
+      "id": "trunc-retry",
+      "rule": "LP-GE-05",
+      "file": "backend/translation/llm_base.py",
+      "line": 338,
+      "saves": "both",
+      "severity": "high",
+      "share_prefill": 0.005,
+      "share_output": 0.016,
+      "tokens_per_1k": {
+        "prompt": 4000,
+        "output": 4000
+      },
+      "status": "frequency-unknown",
+      "confirm": "how often finish_reason is length / max_tokens / MAX_TOKENS on translation calls, from the translation_events or provider logs",
+      "reach": "only batches whose answer reaches the output cap",
+      "problem": "When an answer is cut off at the output cap it comes back with too few lines, and the line-count retry sends the same batch again with the same cap, because the cap is computed from the source lines only. The retry that fails the same way is followed by a batch split.",
+      "change": "Read the stop reason in _attempt. On a length stop, retry with a larger max_tokens (or go straight to splitting the batch) instead of resending with the same cap.",
+      "why": "A repeated cut-off pays for the whole prompt and the whole generated answer a second time and still ends short.",
+      "estimate": "about 4k prompt and 4k output tokens per 1,000 calls if 1 percent of calls are cut off (estimate; the real rate is not known)",
+      "assumptions": "1 percent of calls reach the cap; about 400 prompt and 400 output tokens per affected attempt; average call 800 prompt and 250 output tokens.",
+      "verify": "Force a small cap on one batch: before, two calls end at the same cap and the batch is split; after, the second call carries a larger cap or the split happens at once.",
+      "quote": "resp_retry = self._attempt("
+    },
+    {
+      "id": "claude-mark",
+      "rule": "LP-PC-01",
+      "file": "backend/translation/claude.py",
+      "line": 94,
+      "saves": "prefill",
+      "severity": "low",
+      "share": 0,
+      "tokens_per_1k": {},
+      "status": "size-unknown",
+      "confirm": "the system block size on a real install with a large glossary or series context (the mark only matters above 1,024 tokens for claude-sonnet-4-6)",
+      "reach": "Claude users whose system block exceeds 1,024 tokens",
+      "problem": "The cache mark covers the whole system block, and that block changes with every batch (line count, previous and following lines, glossary, strict flag), so it cannot be read back. Below the provider's minimum it does nothing; above it every batch pays the cache-write price and never gets a read.",
+      "change": "Keep the mark only on a block that is identical across the batches of a file, and put the per-batch parts after it, or remove the mark.",
+      "why": "A cache write is billed above the normal input price and a block that differs on every call is never read.",
+      "estimate": "no tokens lost today on a typical block of a few hundred tokens (estimate); about 25 percent extra on the system tokens once the block exceeds the minimum",
+      "assumptions": "typical system block of a few hundred tokens with 15 lines, 10 previous and 5 following lines; the 1,024-token minimum for claude-sonnet-4-6 is from the captured Anthropic page.",
+      "verify": "Send two consecutive batches of one file and compare cache_creation_input_tokens and cache_read_input_tokens: before, reads stay 0.",
+      "quote": "\"cache_control\": {\"type\": \"ephemeral\"},"
+    }
+  ],
+  "notes": [
+    {
+      "title": "A cut-off answer is stored as a complete translation",
+      "rule": "LP-GE-12",
+      "severity": "high",
+      "finding": "trunc-retry",
+      "file": "backend/translation/llm_base.py",
+      "line": 307,
+      "problem": "_attempt reads the finish reason only to catch content_filter. Claude's max_tokens, OpenAI-style length, Gemini's MAX_TOKENS and Ollama's done_reason are mapped into LLMResponse.finish_reason and then never read. If the cap is hit inside the last line, the line count is still right and the batch passes _verify_batch, so the cut-off last line is written to the translation memory and the subtitle file.",
+      "change": "Treat a length stop as a failed attempt in _attempt (raise a TranslationContentError subclass), so the batch is split or retried with a larger cap and nothing partial reaches the cache.",
+      "verify": "Force a tiny max_tokens on a 3-line batch: before, 3 lines come back and the last one is cut; after, the attempt is rejected and nothing is cached.",
+      "quote": "if resp.finish_reason == \"content_filter\":"
+    },
+    {
+      "title": "The Gemini default and a shipped Claude preset name models that are scheduled or retired",
+      "rule": "LP-GE-13",
+      "severity": "medium",
+      "file": "backend/translation/gemini.py",
+      "line": 24,
+      "problem": "GeminiBackend defaults to gemini-2.5-pro (also gemini.py:40 and the price sheet), which our retirements table lists as scheduled to shut down on 2026-12-01 (table checked 2026-11-27; the Gemini deprecations page itself would not render for our fetcher, so this needs confirming there). The claude_haiku preset in routes/translate/_helpers.py:44 uses claude-3-haiku-20240307, which Anthropic's deprecations page lists as retired.",
+      "change": "Change the Gemini default and price-sheet entries to a model Google still serves, and replace the claude_haiku preset id with a current Haiku id.",
+      "verify": "Send the health check from the settings page after the change; with the old ids the provider answers with a model-not-found error once the shutdown date has passed.",
+      "quote": "default_model = \"gemini-2.5-pro\""
+    },
+    {
+      "title": "Cost is recorded as zero for every model that is not in the price sheet, including the shipped presets",
+      "rule": "LP-GE-11",
+      "severity": "medium",
+      "file": "backend/translation/price_sheet.py",
+      "line": 70,
+      "problem": "get_llm_price returns (0, 0) for an unknown backend and model pair. The presets in routes/translate/_helpers.py use openai_compat with deepseek-chat, gemini-1.5-flash, claude-3-haiku and mistral-medium-latest, and the sheet has openai_compat entries only for gpt-4o and gpt-4o-mini, so their events record cost_micro_usd 0.",
+      "change": "Add the preset models to the sheet, or show the cost as unknown rather than 0.",
+      "verify": "Translate a batch with the deepseek_v3 preset and compare cost_micro_usd with tokens times the provider price.",
+      "quote": "return (Decimal(\"0\"), Decimal(\"0\"))"
+    },
+    {
+      "title": "Per-line quality scoring cannot run on hosted backends and reports 50",
+      "file": "backend/translation/__init__.py",
+      "line": 327,
+      "problem": "evaluate_line_quality asks only ollama and openai_compat, and _call_backend_raw calls backend._call_openai, which OpenAICompatBackend does not define. For an openai_compat chain the raw call returns None and the line gets DEFAULT_QUALITY_SCORE (50). With translation_quality_threshold above 50 every line would then be re-translated twice.",
+      "change": "Implement _call_openai (or route through _call_api) or hide the setting for chains without Ollama.",
+      "verify": "Run the scoring pass on an openai_compat-only chain and check that scores differ from 50.",
+      "quote": "if hasattr(backend, \"_call_openai\"):"
+    },
+    {
+      "title": "The openai_compat max_retries setting is never read",
+      "rule": "LP-GE-17",
+      "severity": "low",
+      "file": "backend/translation/openai_compat.py",
+      "line": 152,
+      "problem": "The settings page offers 'Number of retry attempts on failure' and the client is built with max_retries=0 'We handle retries ourselves', but _max_retries has no caller, so no retry happens on a transient API error; the batch goes straight to the next backend.",
+      "change": "Use the setting with backoff for 429 and 5xx, or remove the field.",
+      "verify": "Return a 503 once from a stub server and check that a second request is sent.",
+      "quote": "def _max_retries(self) -> int:"
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "Claude translation (Anthropic SDK messages.create)",
+      "file": "backend/translation/claude.py",
+      "line": 110,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "backend/translation/claude.py:94",
+        "note": "cache_control ephemeral on the whole system block, which changes per batch; block is far below the 1,024-token minimum for claude-sonnet-4-6 at default sizes (finding claude-mark)"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "backend/translation/claude.py:129",
+        "note": "reads input_tokens, cache_read_input_tokens and cache_creation_input_tokens separately; cost_tracker.py:38 bills each at its own rate",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "backend/translation/llm_base.py:243",
+        "note": "cost uses the split, but the stored event row keeps tokens_in as the fresh input only and has no cache columns"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/translation/claude.py:134",
+        "note": "stop_reason is read only to map refusal; max_tokens is never acted on (note trunc-accept)"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "backend/translation/llm_base.py:338",
+        "note": "line-count and alignment retries resend the same cap: _estimate_max_tokens depends only on the lines (finding trunc-retry); up to 3 attempts, plus the SDK's own default retries"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "backend/translation/llm_base.py:520",
+        "note": "max_tokens = max(200, 0.375 * source chars + 200), sent at claude.py:114; it can be too small for token-heavy target languages"
+      }
+    },
+    {
+      "binding": "Claude health_check ping",
+      "file": "backend/translation/claude.py",
+      "line": 153,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/translation/claude.py:153",
+        "note": "one-word ping with no system block"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/translation/claude.py:153",
+        "note": "usage is not read; the call is a key check",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/translation/claude.py:153",
+        "note": "usage is not read"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "backend/translation/claude.py:153",
+        "note": "the reply is discarded"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "backend/translation/claude.py:153",
+        "note": "single call, no retry in the app"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "backend/translation/claude.py:157",
+        "note": "max_tokens=10, intended for a ping"
+      }
+    },
+    {
+      "binding": "ChatGPT (requests.post chat/completions)",
+      "file": "backend/translation/chatgpt.py",
+      "line": 71,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/translation/chatgpt.py:71",
+        "note": "no marker sent; the host caches automatically above its minimum length and these prompts are a few hundred tokens"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "backend/translation/chatgpt.py:90",
+        "note": "reads prompt_tokens and completion_tokens only; cached_tokens is not read, so a cache hit would be billed at the full input price in the app's cost; prompts are below the minimum so no hit is expected",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/translation/chatgpt.py:90",
+        "note": "no cached share is read, see usage_counts_cache; nothing to break out at these sizes"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/translation/chatgpt.py:93",
+        "note": "finish_reason is stored but only content_filter is acted on (note trunc-accept)"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "backend/translation/llm_base.py:338",
+        "note": "same retry with the same cap as the base class (finding trunc-retry)"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "backend/translation/chatgpt.py:67",
+        "note": "max_tokens from the source-length heuristic, sent in _build_request"
+      }
+    },
+    {
+      "binding": "ChatGPT health_check ping",
+      "file": "backend/translation/chatgpt.py",
+      "line": 99,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/translation/chatgpt.py:99",
+        "note": "one-word ping"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/translation/chatgpt.py:99",
+        "note": "usage not read",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/translation/chatgpt.py:99",
+        "note": "usage not read"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "backend/translation/chatgpt.py:99",
+        "note": "reply discarded"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "backend/translation/chatgpt.py:99",
+        "note": "single call"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "backend/translation/chatgpt.py:105",
+        "note": "max_tokens 10 for a ping"
+      }
+    },
+    {
+      "binding": "Mistral (requests.post chat/completions)",
+      "file": "backend/translation/mistral.py",
+      "line": 71,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/translation/mistral.py:71",
+        "note": "no marker sent; the host caches automatically above its minimum length and these prompts are a few hundred tokens"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "backend/translation/mistral.py:90",
+        "note": "reads prompt_tokens and completion_tokens only; cached_tokens is not read, so a cache hit would be billed at the full input price in the app's cost; prompts are below the minimum so no hit is expected",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/translation/mistral.py:90",
+        "note": "no cached share is read, see usage_counts_cache; nothing to break out at these sizes"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/translation/mistral.py:93",
+        "note": "finish_reason is stored but only content_filter is acted on (note trunc-accept)"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "backend/translation/llm_base.py:338",
+        "note": "same retry with the same cap as the base class (finding trunc-retry)"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "backend/translation/mistral.py:67",
+        "note": "max_tokens from the source-length heuristic, sent in _build_request"
+      }
+    },
+    {
+      "binding": "Mistral health_check ping",
+      "file": "backend/translation/mistral.py",
+      "line": 99,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/translation/mistral.py:99",
+        "note": "one-word ping"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/translation/mistral.py:99",
+        "note": "usage not read",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/translation/mistral.py:99",
+        "note": "usage not read"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "backend/translation/mistral.py:99",
+        "note": "reply discarded"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "backend/translation/mistral.py:99",
+        "note": "single call"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "backend/translation/mistral.py:105",
+        "note": "max_tokens 10 for a ping"
+      }
+    },
+    {
+      "binding": "DeepSeek (requests.post chat/completions)",
+      "file": "backend/translation/deepseek.py",
+      "line": 71,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/translation/deepseek.py:71",
+        "note": "no marker sent; the host caches automatically above its minimum length and these prompts are a few hundred tokens"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "backend/translation/deepseek.py:90",
+        "note": "reads prompt_tokens and completion_tokens only; cached_tokens is not read, so a cache hit would be billed at the full input price in the app's cost; prompts are below the minimum so no hit is expected",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/translation/deepseek.py:90",
+        "note": "no cached share is read, see usage_counts_cache; nothing to break out at these sizes"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/translation/deepseek.py:93",
+        "note": "finish_reason is stored but only content_filter is acted on (note trunc-accept)"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "backend/translation/llm_base.py:338",
+        "note": "same retry with the same cap as the base class (finding trunc-retry)"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "backend/translation/deepseek.py:67",
+        "note": "max_tokens from the source-length heuristic, sent in _build_request"
+      }
+    },
+    {
+      "binding": "DeepSeek health_check ping",
+      "file": "backend/translation/deepseek.py",
+      "line": 99,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/translation/deepseek.py:99",
+        "note": "one-word ping"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/translation/deepseek.py:99",
+        "note": "usage not read",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/translation/deepseek.py:99",
+        "note": "usage not read"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "backend/translation/deepseek.py:99",
+        "note": "reply discarded"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "backend/translation/deepseek.py:99",
+        "note": "single call"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "backend/translation/deepseek.py:105",
+        "note": "max_tokens 10 for a ping"
+      }
+    },
+    {
+      "binding": "Gemini translation (requests.post generateContent)",
+      "file": "backend/translation/gemini.py",
+      "line": 90,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/translation/gemini.py:90",
+        "note": "no cachedContent is sent; the Gemini caching page capture was not readable (NOT PROOF), so whether implicit caching applies is not claimed; the prompt is a few hundred tokens"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "backend/translation/gemini.py:116",
+        "note": "reads promptTokenCount and candidatesTokenCount only; cachedContentTokenCount and thoughts tokens are not read; what the totals include is not stated on a readable capture",
+        "fact": "gemini-context-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/translation/gemini.py:116",
+        "note": "no cached share is read, see usage_counts_cache"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/translation/gemini.py:106",
+        "note": "finishReason is stored; SAFETY is mapped, MAX_TOKENS is never acted on (note trunc-accept)"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "backend/translation/llm_base.py:338",
+        "note": "same retry with the same cap (finding trunc-retry)"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "backend/translation/gemini.py:81",
+        "note": "maxOutputTokens from the heuristic; whether thinking tokens of gemini-2.5-pro count against it could not be confirmed from a readable page, so no claim is made"
+      }
+    },
+    {
+      "binding": "Gemini health_check ping",
+      "file": "backend/translation/gemini.py",
+      "line": 127,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/translation/gemini.py:127",
+        "note": "one-word ping"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/translation/gemini.py:127",
+        "note": "usage not read",
+        "fact": "gemini-context-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/translation/gemini.py:127",
+        "note": "usage not read"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "backend/translation/gemini.py:127",
+        "note": "reply discarded"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "backend/translation/gemini.py:127",
+        "note": "single call"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "backend/translation/gemini.py:131",
+        "note": "maxOutputTokens 1 for a ping"
+      }
+    },
+    {
+      "binding": "OpenAI-compatible (OpenAI SDK chat.completions.create; presets for DeepSeek, Gemini, Claude 3 Haiku, Mistral, LM Studio, vLLM)",
+      "file": "backend/translation/openai_compat.py",
+      "line": 249,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/translation/openai_compat.py:249",
+        "note": "no marker; OpenAI-style hosts cache automatically above their minimum; one user message of a few hundred tokens"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "backend/translation/openai_compat.py:286",
+        "note": "reads prompt_tokens and completion_tokens only, cached_tokens is not read; the sheet has no price for the preset models, so cost is 0 (note price-zero)",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/translation/openai_compat.py:286",
+        "note": "no cached share is read, see usage_counts_cache"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/translation/openai_compat.py:292",
+        "note": "finish_reason read into the response but never acted on (note trunc-accept)"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "backend/translation/llm_base.py:338",
+        "note": "same retry with the same cap; the max_retries setting is unused (note inert-max-retries)"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "backend/translation/openai_compat.py:237",
+        "note": "max_tokens from the heuristic; the glossary is already filtered and capped here, unlike the hosted five"
+      }
+    },
+    {
+      "binding": "OpenAI-compatible health_check (models.list)",
+      "file": "backend/translation/openai_compat.py",
+      "line": 307,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "lists models, no prompt or completion is sent, so no request body exists to audit"
+    },
+    {
+      "binding": "Ollama translation (/api/generate or /api/chat)",
+      "file": "backend/translation/ollama.py",
+      "line": 339,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/translation/ollama.py:339",
+        "note": "self-hosted engine with its own prefix reuse; no marker exists in the API"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/translation/ollama.py:412",
+        "note": "prompt_eval_count and eval_count are read; Ollama has no billed cache tokens and the price is 0",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/translation/ollama.py:412",
+        "note": "no cached count is reported"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/translation/ollama.py:422",
+        "note": "done_reason is stored and never acted on (note trunc-accept)"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/translation/ollama.py:283",
+        "note": "the strict retry changes the user prompt (the code says an identical resend was a bug); the CJK retry is also strict"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/translation/ollama.py:308",
+        "note": "num_predict = max(max_tokens, 4096), so the heuristic cap never applies; the 4096 floor is the cap"
+      }
+    },
+    {
+      "binding": "Ollama quality scoring, one call per line (_call_ollama)",
+      "file": "backend/translation/ollama.py",
+      "line": 527,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/translation/ollama.py:527",
+        "note": "self-hosted, no marker"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/translation/ollama.py:527",
+        "note": "usage is not read",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/translation/ollama.py:527",
+        "note": "no usage read"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/translation/ollama.py:558",
+        "note": "only the text is read; response is stripped"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "backend/translator/quality.py:123",
+        "note": "a line below the threshold is re-translated and re-scored up to translation_quality_max_retries (2) times, bounded; the quality scoring feature is on by default"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "backend/translation/ollama.py:524",
+        "note": "num_predict 4096 for a one-integer answer; a cap of a few tokens would do"
+      }
+    },
+    {
+      "binding": "Ollama _call_ollama_chat legacy helper",
+      "file": "backend/translation/ollama.py",
+      "line": 571,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "defined but has no caller in backend code outside tests, so it is not a reachable call path"
+    },
+    {
+      "binding": "AI subtitle quality verdict (Ollama /api/chat, services/ai_quality.py)",
+      "file": "backend/services/ai_quality.py",
+      "line": 120,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/services/ai_quality.py:120",
+        "note": "self-hosted Ollama, no marker; opt-in feature (ai_quality_enabled default False)"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/services/ai_quality.py:120",
+        "note": "usage not read or metered; Ollama has no billed tokens",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/services/ai_quality.py:120",
+        "note": "usage not read"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/services/ai_quality.py:129",
+        "note": "only message.content is read; done_reason is not, a cut-off JSON reply is dropped as 'no verdict'"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/services/ai_quality.py:203",
+        "note": "any exception returns None; no retry"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "backend/services/ai_quality.py:118",
+        "note": "num_predict 400, sufficient for the small JSON object"
+      }
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "glossary-full",
+      "terms": "glossary,glossary_max_terms,token,hosted,claude",
+      "files": [
+        "backend/translation/llm_base.py",
+        "backend/translator/manager.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#81",
+        "pr#233",
+        "pr#2",
+        "issue#252",
+        "pr#174",
+        "pr#165",
+        "commit#b2f8db81",
+        "commit#43dfded7",
+        "commit#fcdd1812",
+        "commit#30f737ac"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 49, prs 207, discussions 0, commits 300, capped=False"
+    },
+    {
+      "finding": "trunc-retry",
+      "terms": "truncat,max_tokens,finish_reason,cut off,line count",
+      "files": [
+        "backend/translation/llm_base.py"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [],
+      "coverage": "issues 49, prs 207, discussions 0, commits 300, capped=False"
+    },
+    {
+      "finding": "model-ids",
+      "terms": "gemini-2.5,gemini 2.5,claude-3-haiku,deprecat,retired,model",
+      "files": [
+        "backend/translation/gemini.py",
+        "backend/routes/translate/_helpers.py"
+      ],
+      "before": null,
+      "matches": [
+        "commit#0d075f74",
+        "pr#217",
+        "issue#254",
+        "pr#60",
+        "pr#74",
+        "pr#73",
+        "pr#81",
+        "pr#97",
+        "pr#109",
+        "pr#127"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 49, prs 207, discussions 0, commits 300, capped=False"
+    },
+    {
+      "finding": "claude-mark",
+      "terms": "cache_control,prompt cache,claude cache,caching",
+      "files": [
+        "backend/translation/claude.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#61",
+        "pr#1",
+        "pr#27"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 49, prs 207, discussions 0, commits 300, capped=False"
+    },
+    {
+      "finding": "spend-meter-zero",
+      "terms": "price,cost,price sheet,cost will be 0,micro_usd",
+      "files": [
+        "backend/translation/price_sheet.py"
+      ],
+      "before": null,
+      "matches": [
+        "issue#160",
+        "issue#198",
+        "issue#200"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 49, prs 207, discussions 0, commits 300, capped=False"
+    },
+    {
+      "finding": "quality-eval-hosted",
+      "terms": "quality,evaluate_line_quality,openai_compat,_call_openai,score",
+      "files": [
+        "backend/translation/__init__.py",
+        "backend/translator/quality.py"
+      ],
+      "before": null,
+      "matches": [
+        "issue#255",
+        "pr#52",
+        "pr#106",
+        "commit#7b321a2c",
+        "pr#173",
+        "issue#196",
+        "pr#51",
+        "pr#170",
+        "commit#c5cd7b49",
+        "commit#6740d9ca"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 49, prs 207, discussions 0, commits 300, capped=False"
+    },
+    {
+      "finding": "inert-max-retries",
+      "terms": "max_retries,retry,num_predict,openai_compat",
+      "files": [
+        "backend/translation/openai_compat.py",
+        "backend/translation/ollama.py"
+      ],
+      "before": null,
+      "matches": [
+        "issue#184",
+        "issue#214",
+        "commit#3c2614dc",
+        "issue#254",
+        "pr#14",
+        "pr#56",
+        "pr#93",
+        "pr#101",
+        "pr#179",
+        "pr#243"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 49, prs 207, discussions 0, commits 300, capped=False"
+    }
+  ]
+}

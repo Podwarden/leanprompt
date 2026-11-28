@@ -1,0 +1,23 @@
+repo: https://github.com/Abrechen2/sublarr
+visibility: public
+commit: 76d1c0878efff6e6e8abfb424cc3c858f27bd3a5
+leanprompt: 0.1.0-dev.15
+date: 2026-11-28
+status: notified
+headline: "Every subtitle batch carries the whole glossary, up to 100 terms"
+subtitle: >-
+  A subtitle manager for Sonarr and Radarr that translates with hosted or local models, and
+  already sends only the glossary terms a batch uses on its local and OpenAI-compatible path.
+kind: Oversized prompt
+figure:
+  finding: glossary-full
+  label: for glossary terms that do not occur in the batch, if half the calls carry a full glossary
+  unit: calls
+maintainer:
+  issue: https://github.com/Abrechen2/sublarr/issues/258
+# The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
+diagram:
+  ask: "Translate a batch of 15 subtitle lines"
+  attached: "Every glossary term, up to 100, on every batch"
+  paid: "about 790 extra prompt tokens per call"
+  wrong: "Terms that do not occur in the batch are sent anyway"
