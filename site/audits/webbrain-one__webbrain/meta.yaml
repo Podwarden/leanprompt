@@ -6,6 +6,7 @@ date: 2026-11-28
 status: notified
 maintainer:
   issue: https://github.com/webbrain-one/webbrain/issues/3418
+  pr: https://github.com/webbrain-one/webbrain/pull/3419
 headline: "Claude requests have no cache mark, so each agent step pays for the whole prompt"
 subtitle: "An open-source AI browser agent for Chrome and Firefox; its spend meter already counts cache reads and writes, and it retries cut-off answers with a larger cap."
 kind: Cache never hits
