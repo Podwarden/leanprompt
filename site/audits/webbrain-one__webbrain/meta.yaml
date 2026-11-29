@@ -1,0 +1,20 @@
+repo: https://github.com/webbrain-one/webbrain
+visibility: public
+commit: c40d1076eac26f4ac85bf4a6445739806e876984
+leanprompt: 0.1.0-dev.15
+date: 2026-11-28
+status: notified
+maintainer:
+  issue: https://github.com/webbrain-one/webbrain/issues/3418
+headline: "Claude requests have no cache mark, so each agent step pays for the whole prompt"
+subtitle: "An open-source AI browser agent for Chrome and Firefox; its spend meter already counts cache reads and writes, and it retries cut-off answers with a larger cap."
+kind: Cache never hits
+figure:
+  finding: f1
+  label: of prompt read at full price on the Anthropic and Vertex Claude paths
+# The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
+diagram:
+  prompt: "About 12,000-token system prompt, then tools and history"
+  cache: "No cache_control on the request: nothing is reused"
+  bill: "about 12M full-price prompt tokens per 1,000 calls"
+  wrong: "The request never asks Anthropic to cache the prompt"

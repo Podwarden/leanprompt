@@ -1,0 +1,908 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 20000,
+  "output_tokens": 600
+ },
+ "findings": [
+  {
+   "id": "f1",
+   "rule": "LP-PC-01",
+   "file": "src/chrome/src/providers/anthropic.js",
+   "line": 435,
+   "saves": "prefill",
+   "severity": "high",
+   "share": 0.5,
+   "tokens_per_1k": {
+    "uncached": 12000000,
+    "cache_write": 800000
+   },
+   "quote": "if (system) body.system = system;",
+   "problem": "The Anthropic, Claude-subscription and Vertex AI paths build the /v1/messages body (and rawPredict body) with no cache_control field, anywhere in the extension. Anthropic only caches when a mark is sent, so the whole Act system prompt (about 48,800 characters in SYSTEM_PROMPT_ACT, roughly 12,000 tokens) plus the tool list and the growing history is read at full input price on every step of the agent loop. A comment at agent.js:38667 says the prompt is ordered so Anthropic hits the cache, but no mark is sent. The Firefox build has the same code (src/firefox/src/providers/anthropic.js:433).",
+   "change": "Send a cache mark on the request: one top-level cache_control {\"type\":\"ephemeral\"} for automatic caching on api.anthropic.com, or an explicit cache_control on the last system block and the last tool for the Vertex path. The prompt is already stable first and volatile last, and runtime context is kept out of the system prompt (agent/runtime-context.js:90).",
+   "why": "An agent run makes many calls within seconds of each other, so each new call can read the prompt prefix at the cache-read price instead of the full input price; the mark costs a one-time write premium per run.",
+   "estimate": "about 12M prompt tokens per 1,000 Anthropic-path calls read at full price instead of cache price (estimate)",
+   "assumptions": "system prompt about 12,000 tokens from 48,835 characters at 4 chars per token (estimate, not tokenizer-counted); average call about 20,000 prompt tokens; about 15 steps per run so about 67 cache writes per 1,000 calls; reaches only users on Anthropic, Claude-subscription or Vertex Claude; minimum cacheable length is 512 tokens on current models per the Anthropic page, well below the prompt size.",
+   "verify": "Run two steps of one task, then check usage.cache_creation_input_tokens is about the prompt size on step 1 and cache_read_input_tokens on step 2.",
+   "reach": "only users on the Anthropic, Claude-subscription or Vertex Claude providers",
+   "overlaps": [
+    "f2"
+   ]
+  },
+  {
+   "id": "f2",
+   "rule": "LP-PC-01",
+   "file": "src/chrome/src/providers/aws-bedrock.js",
+   "line": 164,
+   "saves": "prefill",
+   "severity": "medium",
+   "share": 0.1,
+   "tokens_per_1k": {
+    "uncached": 3000000,
+    "cache_write": 200000
+   },
+   "quote": "const payload = {",
+   "problem": "The Bedrock Converse payload has no cachePoint block, so Claude models on Bedrock also re-read the full system prompt and tools on every step. The cost meter already reads cacheReadInputTokens and cacheWriteInputTokens, but nothing ever writes a cache.",
+   "change": "Add a {\"cachePoint\":{\"type\":\"default\"}} entry after the system text and after the tool list in _toBedrockPayload.",
+   "why": "Same loop as f1; Bedrock charges the discounted cache-read rate only for tokens before a cache checkpoint.",
+   "estimate": "about 3M prompt tokens per 1,000 Bedrock-path calls (estimate)",
+   "assumptions": "same prompt size as f1; Bedrock users are a small share of calls; the model must support caching and the prefix meets its minimum (512 to 4,096 tokens per the Bedrock page).",
+   "verify": "Check cacheWriteInputTokens is non-zero on step 1 and cacheReadInputTokens on step 2.",
+   "reach": "only users on AWS Bedrock Claude models",
+   "overlaps": [
+    "f1"
+   ]
+  }
+ ],
+ "notes": [
+  {
+   "title": "Helicone preset defaults to a model OpenAI retired in February 2026",
+   "file": "src/chrome/src/providers/provider-catalog.js",
+   "line": 105,
+   "quote": "provider('helicone', 'Helicone', 'https://ai-gateway.helicone.ai/v1', 'chatgpt-4o-latest', 128000, { apiKeyUrl: 'https://helicone.ai/', supportsVision: true, inputCostPerMillionUsd: 5, cacheReadCostPerMillionUsd: 2.5, outputCostPerMillionUsd: 20 }),",
+   "problem": "The Helicone catalogue entry uses chatgpt-4o-latest as its default model. The OpenAI deprecations page lists chatgpt-4o-latest as shut down on Feb 17, 2026 with gpt-5.1-chat-latest as replacement. If the gateway forwards the id unchanged, a new Helicone setup fails until the user picks another model. The same entry exists in src/firefox/src/providers/provider-catalog.js:105.",
+   "change": "Change the default (and its price fields) to a current model id, for example gpt-5.1-chat-latest or another from the suggestions list.",
+   "verify": "Select Helicone in Settings, press Test connection with an empty model field and a valid key; the test should pass."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "chrome: Anthropic Messages API (chat)",
+   "file": "src/chrome/src/providers/anthropic.js",
+   "line": 348,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/chrome/src/providers/anthropic.js:357",
+    "note": "Body is model, max_tokens, messages, system (plain string), tools; no cache_control anywhere in the tree (grep). Finding f1."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/anthropic.js:333",
+    "fact": "anthropic-prompt-caching",
+    "note": "Reads input_tokens, cache_read_input_tokens, cache_creation_input_tokens and sums all three into total_tokens; agent cost meter (agent.js _usageTokenCounts) prices the cache fields separately."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/anthropic.js:325",
+    "note": "Forwards cache_read_input_tokens, cache_creation_input_tokens and the 5m/1h cache_creation split in the normalized usage."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/chrome/src/agent/model-output-diagnostics.js:21",
+    "note": "Stream path keeps delta.stop_reason as finishReason; non-stream chat returns raw so modelOutputDiagnostics reads raw.stop_reason; cut-offs (max_tokens) are acted on (agent.js 26454 retry with larger cap)."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Only 429/529 (and cloud upstream errors) are retried, 3 tries 5/15/30 s, hard 60 s total budget, billing-quota 429s fail at once; text already streamed is never replayed. Bounded."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/anthropic.js:353",
+    "note": "max_tokens = options.maxTokens ?? 4096; the agent passes _providerMaxOutputTokens(provider) so the configured cap reaches the request."
+   }
+  },
+  {
+   "binding": "chrome: Anthropic Messages API (chatStream)",
+   "file": "src/chrome/src/providers/anthropic.js",
+   "line": 425,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/chrome/src/providers/anthropic.js:435",
+    "note": "Body is model, max_tokens, messages, system (plain string), tools; no cache_control anywhere in the tree (grep). Finding f1."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/anthropic.js:333",
+    "fact": "anthropic-prompt-caching",
+    "note": "Reads input_tokens, cache_read_input_tokens, cache_creation_input_tokens and sums all three into total_tokens; agent cost meter (agent.js _usageTokenCounts) prices the cache fields separately."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/anthropic.js:325",
+    "note": "Forwards cache_read_input_tokens, cache_creation_input_tokens and the 5m/1h cache_creation split in the normalized usage."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/anthropic.js:563",
+    "note": "Stream path keeps delta.stop_reason as finishReason; non-stream chat returns raw so modelOutputDiagnostics reads raw.stop_reason; cut-offs (max_tokens) are acted on (agent.js 26454 retry with larger cap)."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Only 429/529 (and cloud upstream errors) are retried, 3 tries 5/15/30 s, hard 60 s total budget, billing-quota 429s fail at once; text already streamed is never replayed. Bounded."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/anthropic.js:430",
+    "note": "max_tokens = options.maxTokens ?? 4096; the agent passes _providerMaxOutputTokens(provider) so the configured cap reaches the request."
+   }
+  },
+  {
+   "binding": "chrome: AnthropicOAuthProvider (Claude subscription token)",
+   "file": "src/chrome/src/providers/anthropic.js",
+   "line": 722,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/chrome/src/providers/anthropic.js:357",
+    "note": "Subclass wraps chat/chatStream and prefixes the Claude Code preamble to system; body builder is the base one, no cache_control. Finding f1."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/anthropic.js:333",
+    "fact": "anthropic-prompt-caching",
+    "note": "Reads input_tokens, cache_read_input_tokens, cache_creation_input_tokens and sums all three into total_tokens; agent cost meter (agent.js _usageTokenCounts) prices the cache fields separately."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/anthropic.js:325",
+    "note": "Forwards cache_read_input_tokens, cache_creation_input_tokens and the 5m/1h cache_creation split in the normalized usage."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/anthropic.js:563",
+    "note": "Stream path keeps delta.stop_reason as finishReason; non-stream chat returns raw so modelOutputDiagnostics reads raw.stop_reason; cut-offs (max_tokens) are acted on (agent.js 26454 retry with larger cap)."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Only 429/529 (and cloud upstream errors) are retried, 3 tries 5/15/30 s, hard 60 s total budget, billing-quota 429s fail at once; text already streamed is never replayed. Bounded."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/anthropic.js:353",
+    "note": "max_tokens = options.maxTokens ?? 4096; the agent passes _providerMaxOutputTokens(provider) so the configured cap reaches the request."
+   }
+  },
+  {
+   "binding": "chrome: Vertex AI Anthropic (rawPredict, extends AnthropicProvider)",
+   "file": "src/chrome/src/providers/vertex-anthropic.js",
+   "line": 55,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/chrome/src/providers/anthropic.js:357",
+    "note": "Reuses the Anthropic body (only drops model/stream and adds anthropic_version); no cache_control. Finding f1."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/anthropic.js:333",
+    "fact": "anthropic-prompt-caching",
+    "note": "Reads input_tokens, cache_read_input_tokens, cache_creation_input_tokens and sums all three into total_tokens; agent cost meter (agent.js _usageTokenCounts) prices the cache fields separately."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/anthropic.js:325",
+    "note": "Forwards cache_read_input_tokens, cache_creation_input_tokens and the 5m/1h cache_creation split in the normalized usage."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/anthropic.js:563",
+    "note": "Stream path keeps delta.stop_reason as finishReason; non-stream chat returns raw so modelOutputDiagnostics reads raw.stop_reason; cut-offs (max_tokens) are acted on (agent.js 26454 retry with larger cap)."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Only 429/529 (and cloud upstream errors) are retried, 3 tries 5/15/30 s, hard 60 s total budget, billing-quota 429s fail at once; text already streamed is never replayed. Bounded."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/anthropic.js:353",
+    "note": "max_tokens = options.maxTokens ?? 4096; the agent passes _providerMaxOutputTokens(provider) so the configured cap reaches the request."
+   }
+  },
+  {
+   "binding": "chrome: AWS Bedrock Converse (chat, chatStream)",
+   "file": "src/chrome/src/providers/aws-bedrock.js",
+   "line": 285,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/chrome/src/providers/aws-bedrock.js:164",
+    "note": "Converse payload is messages, system [{text}], inferenceConfig, toolConfig; no cachePoint block anywhere. Finding f2."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/aws-bedrock.js:247",
+    "fact": "bedrock-converse-usage",
+    "note": "Forwards cacheReadInputTokens, cacheWriteInputTokens and cacheDetails; the agent cost meter adds cacheReadInputTokens/cacheWriteInputTokens on top of inputTokens (agent.js _usageTokenCounts)."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/aws-bedrock.js:238",
+    "note": "Cache read, write and per-TTL details kept as separate fields."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/aws-bedrock.js:323",
+    "note": "raw.stopReason is passed on as finishReason and read by modelOutputDiagnostics."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Shared bounded retry (429/529 only, 60 s budget)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/aws-bedrock.js:168",
+    "note": "inferenceConfig.maxTokens = options.maxTokens ?? 4096; agent passes the configured cap."
+   }
+  },
+  {
+   "binding": "chrome: Azure OpenAI chat/completions (chat, chatStream)",
+   "file": "src/chrome/src/providers/azure-openai.js",
+   "line": 113,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/chrome/src/providers/azure-openai.js:72",
+    "note": "Azure OpenAI deployments of OpenAI models cache implicitly (fact openai-prompt-caching: implicit breakpoints, no marker needed on GPT-5.6 and earlier); a deployment name can hide a non-OpenAI model, not claimed."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/azure-openai.js:140",
+    "fact": "openai-prompt-caching",
+    "note": "Raw usage forwarded; agent _usageTokenCounts treats prompt_tokens_details.cached_tokens as a subset of prompt_tokens (OpenAI semantics)."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/azure-openai.js:140",
+    "note": "Raw usage object (with prompt_tokens_details) is forwarded unchanged, so the cached share reaches the counter."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/azure-openai.js:236",
+    "note": "Stream terminal finish_reason is kept; content_filter raises."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Shared bounded retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/azure-openai.js:72",
+    "note": "Configured max_tokens / max_completion_tokens field reaches the body."
+   }
+  },
+  {
+   "binding": "chrome: llama.cpp server /v1/chat/completions",
+   "file": "src/chrome/src/providers/llamacpp.js",
+   "line": 61,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/chrome/src/providers/llamacpp.js:52",
+    "note": "Self-hosted engine on the user machine; the API has no cache marker, prefix reuse is server-side."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/chrome/src/providers/llamacpp.js:95",
+    "fact": "openai-prompt-caching",
+    "note": "No billed tokens on a local engine; usage forwarded raw."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/chrome/src/providers/llamacpp.js:95",
+    "note": "Local engine, no cached-token billing."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/llamacpp.js:200",
+    "note": "Terminal finish_reason kept."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Shared bounded retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/llamacpp.js:52",
+    "note": "Configured max tokens field reaches the body."
+   }
+  },
+  {
+   "binding": "chrome: OpenAI-compatible Chat Completions (OpenAI, OpenRouter, DeepSeek, Groq and ~100 catalogue hosts; chat, chatStream)",
+   "file": "src/chrome/src/providers/openai.js",
+   "line": 651,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/chrome/src/providers/openai.js:651",
+    "note": "OpenAI caches implicitly (fact openai-prompt-caching); DeepSeek caches automatically on disk per docs/providers-and-models.md:1355 (app doc, not a provider fact). Claude/Gemini models reached through a router are not claimed here."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/openai.js:1236",
+    "fact": "openai-prompt-caching",
+    "note": "Raw usage forwarded; agent _usageTokenCounts reads prompt_tokens_details.cached_tokens and DeepSeek prompt_cache_hit_tokens as subsets of prompt_tokens."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/openai.js:1236",
+    "note": "Raw usage object kept, cached share priced at the cache-read rate in the cost meter."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/openai.js:1384",
+    "note": "finish_reason kept on stream and read in non-stream via raw.choices[0].finish_reason; length is acted on."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Shared bounded retry (429/529, 60 s)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/openai.js:666",
+    "note": "Configured max-token field is added to the body."
+   }
+  },
+  {
+   "binding": "chrome: OpenAI Responses API path",
+   "file": "src/chrome/src/providers/openai.js",
+   "line": 874,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/chrome/src/providers/openai.js:874",
+    "note": "Implicit caching (fact openai-prompt-caching); no marker required."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/openai.js:878",
+    "fact": "openai-prompt-caching",
+    "note": "Spreads the whole usage (input_tokens_details.cached_tokens kept) and maps input/output_tokens to prompt/completion; cost meter reads input_tokens_details.cached_tokens as a subset."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/openai.js:878",
+    "note": "input_tokens_details preserved by the spread."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/openai.js:1151",
+    "note": "finish_reason ?? stop_reason of the response kept as finishReason."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Shared bounded retry (429/529, 60 s)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/openai.js:791",
+    "note": "max_output_tokens set from _responsesMaxOutputTokens."
+   }
+  },
+  {
+   "binding": "firefox: Anthropic Messages API (chat)",
+   "file": "src/firefox/src/providers/anthropic.js",
+   "line": 346,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/firefox/src/providers/anthropic.js:355",
+    "note": "Body is model, max_tokens, messages, system (plain string), tools; no cache_control anywhere in the tree (grep). Finding f1."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/anthropic.js:331",
+    "fact": "anthropic-prompt-caching",
+    "note": "Reads input_tokens, cache_read_input_tokens, cache_creation_input_tokens and sums all three into total_tokens; agent cost meter (agent.js _usageTokenCounts) prices the cache fields separately."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/anthropic.js:323",
+    "note": "Forwards cache_read_input_tokens, cache_creation_input_tokens and the 5m/1h cache_creation split in the normalized usage."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/chrome/src/agent/model-output-diagnostics.js:21",
+    "note": "Stream path keeps delta.stop_reason as finishReason; non-stream chat returns raw so modelOutputDiagnostics reads raw.stop_reason; cut-offs (max_tokens) are acted on (agent.js 26454 retry with larger cap)."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Only 429/529 (and cloud upstream errors) are retried, 3 tries 5/15/30 s, hard 60 s total budget, billing-quota 429s fail at once; text already streamed is never replayed. Bounded."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/anthropic.js:351",
+    "note": "max_tokens = options.maxTokens ?? 4096; the agent passes _providerMaxOutputTokens(provider) so the configured cap reaches the request."
+   }
+  },
+  {
+   "binding": "firefox: Anthropic Messages API (chatStream)",
+   "file": "src/firefox/src/providers/anthropic.js",
+   "line": 423,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/firefox/src/providers/anthropic.js:433",
+    "note": "Body is model, max_tokens, messages, system (plain string), tools; no cache_control anywhere in the tree (grep). Finding f1."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/anthropic.js:331",
+    "fact": "anthropic-prompt-caching",
+    "note": "Reads input_tokens, cache_read_input_tokens, cache_creation_input_tokens and sums all three into total_tokens; agent cost meter (agent.js _usageTokenCounts) prices the cache fields separately."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/anthropic.js:323",
+    "note": "Forwards cache_read_input_tokens, cache_creation_input_tokens and the 5m/1h cache_creation split in the normalized usage."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/anthropic.js:561",
+    "note": "Stream path keeps delta.stop_reason as finishReason; non-stream chat returns raw so modelOutputDiagnostics reads raw.stop_reason; cut-offs (max_tokens) are acted on (agent.js 26454 retry with larger cap)."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Only 429/529 (and cloud upstream errors) are retried, 3 tries 5/15/30 s, hard 60 s total budget, billing-quota 429s fail at once; text already streamed is never replayed. Bounded."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/anthropic.js:428",
+    "note": "max_tokens = options.maxTokens ?? 4096; the agent passes _providerMaxOutputTokens(provider) so the configured cap reaches the request."
+   }
+  },
+  {
+   "binding": "firefox: AnthropicOAuthProvider (Claude subscription token)",
+   "file": "src/firefox/src/providers/anthropic.js",
+   "line": 710,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/firefox/src/providers/anthropic.js:355",
+    "note": "Subclass wraps chat/chatStream and prefixes the Claude Code preamble to system; body builder is the base one, no cache_control. Finding f1."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/anthropic.js:331",
+    "fact": "anthropic-prompt-caching",
+    "note": "Reads input_tokens, cache_read_input_tokens, cache_creation_input_tokens and sums all three into total_tokens; agent cost meter (agent.js _usageTokenCounts) prices the cache fields separately."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/anthropic.js:323",
+    "note": "Forwards cache_read_input_tokens, cache_creation_input_tokens and the 5m/1h cache_creation split in the normalized usage."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/anthropic.js:561",
+    "note": "Stream path keeps delta.stop_reason as finishReason; non-stream chat returns raw so modelOutputDiagnostics reads raw.stop_reason; cut-offs (max_tokens) are acted on (agent.js 26454 retry with larger cap)."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Only 429/529 (and cloud upstream errors) are retried, 3 tries 5/15/30 s, hard 60 s total budget, billing-quota 429s fail at once; text already streamed is never replayed. Bounded."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/anthropic.js:351",
+    "note": "max_tokens = options.maxTokens ?? 4096; the agent passes _providerMaxOutputTokens(provider) so the configured cap reaches the request."
+   }
+  },
+  {
+   "binding": "firefox: Vertex AI Anthropic (rawPredict, extends AnthropicProvider)",
+   "file": "src/firefox/src/providers/vertex-anthropic.js",
+   "line": 55,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/firefox/src/providers/anthropic.js:355",
+    "note": "Reuses the Anthropic body (only drops model/stream and adds anthropic_version); no cache_control. Finding f1."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/anthropic.js:331",
+    "fact": "anthropic-prompt-caching",
+    "note": "Reads input_tokens, cache_read_input_tokens, cache_creation_input_tokens and sums all three into total_tokens; agent cost meter (agent.js _usageTokenCounts) prices the cache fields separately."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/anthropic.js:323",
+    "note": "Forwards cache_read_input_tokens, cache_creation_input_tokens and the 5m/1h cache_creation split in the normalized usage."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/anthropic.js:561",
+    "note": "Stream path keeps delta.stop_reason as finishReason; non-stream chat returns raw so modelOutputDiagnostics reads raw.stop_reason; cut-offs (max_tokens) are acted on (agent.js 26454 retry with larger cap)."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Only 429/529 (and cloud upstream errors) are retried, 3 tries 5/15/30 s, hard 60 s total budget, billing-quota 429s fail at once; text already streamed is never replayed. Bounded."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/anthropic.js:351",
+    "note": "max_tokens = options.maxTokens ?? 4096; the agent passes _providerMaxOutputTokens(provider) so the configured cap reaches the request."
+   }
+  },
+  {
+   "binding": "firefox: AWS Bedrock Converse (chat, chatStream)",
+   "file": "src/firefox/src/providers/aws-bedrock.js",
+   "line": 266,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/firefox/src/providers/aws-bedrock.js:159",
+    "note": "Converse payload is messages, system [{text}], inferenceConfig, toolConfig; no cachePoint block anywhere. Finding f2."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/aws-bedrock.js:234",
+    "fact": "bedrock-converse-usage",
+    "note": "Forwards cacheReadInputTokens, cacheWriteInputTokens and cacheDetails; the agent cost meter adds cacheReadInputTokens/cacheWriteInputTokens on top of inputTokens (agent.js _usageTokenCounts)."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/aws-bedrock.js:225",
+    "note": "Cache read, write and per-TTL details kept as separate fields."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/aws-bedrock.js:302",
+    "note": "raw.stopReason is passed on as finishReason and read by modelOutputDiagnostics."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Shared bounded retry (429/529 only, 60 s budget)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/aws-bedrock.js:163",
+    "note": "inferenceConfig.maxTokens = options.maxTokens ?? 4096; agent passes the configured cap."
+   }
+  },
+  {
+   "binding": "firefox: Azure OpenAI chat/completions (chat, chatStream)",
+   "file": "src/firefox/src/providers/azure-openai.js",
+   "line": 111,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/firefox/src/providers/azure-openai.js:70",
+    "note": "Azure OpenAI deployments of OpenAI models cache implicitly (fact openai-prompt-caching: implicit breakpoints, no marker needed on GPT-5.6 and earlier); a deployment name can hide a non-OpenAI model, not claimed."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/azure-openai.js:138",
+    "fact": "openai-prompt-caching",
+    "note": "Raw usage forwarded; agent _usageTokenCounts treats prompt_tokens_details.cached_tokens as a subset of prompt_tokens (OpenAI semantics)."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/azure-openai.js:138",
+    "note": "Raw usage object (with prompt_tokens_details) is forwarded unchanged, so the cached share reaches the counter."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/azure-openai.js:234",
+    "note": "Stream terminal finish_reason is kept; content_filter raises."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Shared bounded retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/azure-openai.js:70",
+    "note": "Configured max_tokens / max_completion_tokens field reaches the body."
+   }
+  },
+  {
+   "binding": "firefox: llama.cpp server /v1/chat/completions",
+   "file": "src/firefox/src/providers/llamacpp.js",
+   "line": 61,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/firefox/src/providers/llamacpp.js:52",
+    "note": "Self-hosted engine on the user machine; the API has no cache marker, prefix reuse is server-side."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/firefox/src/providers/llamacpp.js:95",
+    "fact": "openai-prompt-caching",
+    "note": "No billed tokens on a local engine; usage forwarded raw."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/firefox/src/providers/llamacpp.js:95",
+    "note": "Local engine, no cached-token billing."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/llamacpp.js:200",
+    "note": "Terminal finish_reason kept."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Shared bounded retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/llamacpp.js:52",
+    "note": "Configured max tokens field reaches the body."
+   }
+  },
+  {
+   "binding": "firefox: OpenAI-compatible Chat Completions (OpenAI, OpenRouter, DeepSeek, Groq and ~100 catalogue hosts; chat, chatStream)",
+   "file": "src/firefox/src/providers/openai.js",
+   "line": 668,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/firefox/src/providers/openai.js:668",
+    "note": "OpenAI caches implicitly (fact openai-prompt-caching); DeepSeek caches automatically on disk per docs/providers-and-models.md:1355 (app doc, not a provider fact). Claude/Gemini models reached through a router are not claimed here."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/openai.js:1253",
+    "fact": "openai-prompt-caching",
+    "note": "Raw usage forwarded; agent _usageTokenCounts reads prompt_tokens_details.cached_tokens and DeepSeek prompt_cache_hit_tokens as subsets of prompt_tokens."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/openai.js:1253",
+    "note": "Raw usage object kept, cached share priced at the cache-read rate in the cost meter."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/openai.js:1401",
+    "note": "finish_reason kept on stream and read in non-stream via raw.choices[0].finish_reason; length is acted on."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Shared bounded retry (429/529, 60 s)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/openai.js:683",
+    "note": "Configured max-token field is added to the body."
+   }
+  },
+  {
+   "binding": "firefox: OpenAI Responses API path",
+   "file": "src/firefox/src/providers/openai.js",
+   "line": 891,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/firefox/src/providers/openai.js:891",
+    "note": "Implicit caching (fact openai-prompt-caching); no marker required."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/openai.js:895",
+    "fact": "openai-prompt-caching",
+    "note": "Spreads the whole usage (input_tokens_details.cached_tokens kept) and maps input/output_tokens to prompt/completion; cost meter reads input_tokens_details.cached_tokens as a subset."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/openai.js:895",
+    "note": "input_tokens_details preserved by the spread."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/openai.js:1168",
+    "note": "finish_reason ?? stop_reason of the response kept as finishReason."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Shared bounded retry (429/529, 60 s)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/firefox/src/providers/openai.js:808",
+    "note": "max_output_tokens set from _responsesMaxOutputTokens."
+   }
+  },
+  {
+   "binding": "chrome and firefox: DeepSeekProvider (extends OpenAI-compatible)",
+   "file": "src/chrome/src/providers/deepseek.js",
+   "line": 23,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Thin subclass of the OpenAI-compatible provider covered in the Chat Completions row; Firefox copy identical, checked by diff (0 lines)."
+  },
+  {
+   "binding": "chrome: WebGPU local text model (webgpu.js)",
+   "file": "src/chrome/src/providers/webgpu.js",
+   "line": 463,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Runs in the browser on the user GPU; no provider request and no billed tokens. Firefox has no webgpu.js (only webgpu-decision.js)."
+  },
+  {
+   "binding": "chrome and firefox: D1 local vision model host (d1*.js)",
+   "file": "src/chrome/src/providers/d1.js",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Offscreen on-device model; the only fetch is the weights download (d1-cache.js:52, :80), no LLM request body."
+  },
+  {
+   "binding": "chrome: speech-to-text POST /audio/transcriptions (agent/transcribe.js)",
+   "file": "src/chrome/src/agent/transcribe.js",
+   "line": 151,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Audio transcription upload, not a token-priced chat request; Firefox tree has no transcribe.js."
+  },
+  {
+   "binding": "chrome and firefox: fal.ai media generation (agent/fal-media.js)",
+   "file": "src/chrome/src/agent/fal-media.js",
+   "line": 10,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Image/video generation queue calls, no chat tokens or prompt cache; Firefox copy identical, checked by diff (0 lines)."
+  },
+  {
+   "binding": "chrome and firefox: agent side calls (verifiers, planners, compaction, JEV form values) in agent.js",
+   "file": "src/chrome/src/agent/agent.js",
+   "line": 45764,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/chrome/src/agent/agent.js:45764",
+    "note": "Each goes through provider.chat of the rows above, so the missing cache mark applies to them too; their prompts are short one-shots (below the cacheable size), so no separate finding."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/chrome/src/agent/agent.js:9470",
+    "fact": "anthropic-prompt-caching",
+    "note": "All pass through _chatWithCostAllowance and _usageTokenCounts, which add Anthropic cache read and write tokens on top of input_tokens."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/chrome/src/agent/agent.js:9470",
+    "note": "Cache read, write (5m/1h) are priced separately."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/chrome/src/agent/agent.js:26454",
+    "note": "Cut-off finish reasons trigger a retry with a larger cap on the main path; side calls use _semanticReply (agent.js:9968) that reports truncated_response."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/chrome/src/providers/model-retry.js:55",
+    "note": "Not identical-failure retries: only rate-limit class errors are retried, bounded."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/chrome/src/agent/agent.js:45764",
+    "note": "Explicit small maxTokens per call (e.g. 300, 400, 768)."
+   }
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "f1",
+   "terms": "cache_control,prompt caching,cache,anthropic cache",
+   "files": [
+    "src/chrome/src/providers/anthropic.js",
+    "src/chrome/src/providers/aws-bedrock.js",
+    "src/firefox/src/providers/anthropic.js"
+   ],
+   "before": null,
+   "matches": [
+    "pr#441",
+    "pr#2866",
+    "pr#2",
+    "pr#38",
+    "pr#77",
+    "pr#445",
+    "issue#442",
+    "pr#66",
+    "pr#2776",
+    "issue#2735"
+   ],
+   "pr_file_hits": [
+    "#3393"
+   ],
+   "coverage": "issues 805, prs 1137, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "n1",
+   "terms": "chatgpt-4o-latest,helicone,retired model",
+   "files": [
+    "src/chrome/src/providers/provider-catalog.js",
+    "src/firefox/src/providers/provider-catalog.js"
+   ],
+   "before": null,
+   "matches": [
+    "pr#3035"
+   ],
+   "pr_file_hits": [
+    "#3417",
+    "#3412",
+    "#3406",
+    "#3403",
+    "#3402",
+    "#3400",
+    "#3393",
+    "#3392",
+    "#3391",
+    "#3389",
+    "#3363",
+    "#3341",
+    "#3324",
+    "#3302",
+    "#3287",
+    "#3277",
+    "#3278",
+    "#3268"
+   ],
+   "coverage": "issues 805, prs 1137, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "f2",
+   "terms": "bedrock cachePoint,bedrock cache,converse cache",
+   "files": [
+    "src/chrome/src/providers/aws-bedrock.js",
+    "src/firefox/src/providers/aws-bedrock.js"
+   ],
+   "before": null,
+   "matches": [
+    "pr#441"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 805, prs 1137, discussions 0, commits 300, capped=True"
+  }
+ ]
+}
