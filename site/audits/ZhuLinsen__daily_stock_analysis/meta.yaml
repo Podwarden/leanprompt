@@ -1,0 +1,19 @@
+repo: https://github.com/ZhuLinsen/daily_stock_analysis
+visibility: public
+commit: 88b577ea1c8a94599ae5748b5b71c77ceb542bc0
+leanprompt: 0.1.0-dev.15
+date: 2026-11-30
+status: notified
+maintainer:
+  issue: https://github.com/ZhuLinsen/daily_stock_analysis/issues/2699
+headline: "The Claude max-tokens setting can be edited, but no request reads it"
+subtitle: "An LLM-driven multi-market stock analysis system with news and dashboards; its transports already parse each provider's stop reason."
+kind: Setting that does nothing
+figure:
+  label: no token figure; the problems found cost no tokens of their own
+# The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
+diagram:
+  setting: "ANTHROPIC_MAX_TOKENS, editable 256 to 8192"
+  request: "Analysis sends a fixed 8192; the agent sends none"
+  result: "Native Anthropic agent calls get 4096"
+  wrong: "No request path reads the setting"

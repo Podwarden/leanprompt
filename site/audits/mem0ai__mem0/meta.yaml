@@ -1,0 +1,19 @@
+repo: https://github.com/mem0ai/mem0
+visibility: public
+commit: cae3d8cda89437863e047a311688d7f44cceef60
+leanprompt: 0.1.0-dev.15
+date: 2026-11-30
+status: notified
+maintainer:
+  issue: https://github.com/mem0ai/mem0/issues/8089
+headline: "Most TypeScript LLM providers never send the configured maxTokens"
+subtitle: "A memory layer for AI agents in Python and TypeScript; its Anthropic and Bedrock providers already send the configured limits."
+kind: Setting that does nothing
+figure:
+  label: no token figure; the problems found cost no tokens of their own
+# The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
+diagram:
+  setting: "maxTokens, temperature and topP in LLMConfig"
+  request: "OpenAI and 13 other providers leave them out"
+  result: "Each provider's own defaults apply instead"
+  wrong: "Only Anthropic and Bedrock send them"

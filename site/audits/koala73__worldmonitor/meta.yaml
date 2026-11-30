@@ -1,0 +1,19 @@
+repo: https://github.com/koala73/worldmonitor
+visibility: public
+commit: 32833c8ffb6de34662b65fef2c61210461ab41ad
+leanprompt: 0.1.0-dev.15
+date: 2026-11-30
+status: notified
+maintainer:
+  issue: https://github.com/koala73/worldmonitor/issues/11589
+headline: "News summaries cut off at 100 tokens are cached for a day as if complete"
+subtitle: "A real-time global intelligence dashboard with AI news summaries; its shared LLM chain already checks for answers that stop at the limit."
+kind: Cut-off answer
+figure:
+  label: no token figure; how often the cut-off happens is not known
+# The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
+diagram:
+  app: "Article summaries, 28 languages"
+  cap: "max_tokens 100 for every summary"
+  then: "Saved and cached for 24 hours as a full summary"
+  wrong: "finish_reason is never read"

@@ -25,6 +25,10 @@
       "type": "Organization",
       "file": "basecamp.png"
     },
+    "career-ops-hq": {
+      "type": "Organization",
+      "file": "career-ops-hq.png"
+    },
     "ChatGPTBox-dev": {
       "type": "Organization",
       "file": "chatgptbox-dev.png"
@@ -69,8 +73,15 @@
       "type": "Organization",
       "file": "keinsaasforever.png"
     },
+    "koala73": {
+      "type": "User"
+    },
     "KristopherKubicki": {
       "type": "User"
+    },
+    "mem0ai": {
+      "type": "Organization",
+      "file": "mem0ai.png"
     },
     "Mintplex-Labs": {
       "type": "Organization",
@@ -119,6 +130,9 @@
       "type": "User"
     },
     "yihong0618": {
+      "type": "User"
+    },
+    "ZhuLinsen": {
       "type": "User"
     }
   }

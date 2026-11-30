@@ -17,8 +17,9 @@ illustration:
   alt: "A long paper ribbon has had its end cut off by scissors, the short piece sits in a sealed envelope and the offcut curls on the floor."
 maintainer:
   issue: https://github.com/JoshuaC215/agent-service-toolkit/issues/410
+  pr: https://github.com/JoshuaC215/agent-service-toolkit/pull/412
   response: >-
-    The maintainer confirmed both points, fixed the date part in #411 and asked for a small pull request that sets the Bedrock output limit explicitly, with a test that checks the request body.
+    The maintainer confirmed both points, fixed the date part in #411 and asked for a small pull request that sets the Bedrock output limit explicitly, with a test that checks the request body. That pull request is #412, linked below.
   response_date: 2026-11-29
 # The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
 diagram:

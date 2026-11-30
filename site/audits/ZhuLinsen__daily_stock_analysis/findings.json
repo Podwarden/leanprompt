@@ -1,0 +1,1061 @@
+{
+  "v": 1,
+  "unattended": true,
+  "average_call": {
+    "prompt_tokens": 6000,
+    "output_tokens": 4500
+  },
+  "findings": [
+    {
+      "id": "trunc-retry",
+      "rule": "LP-GE-05",
+      "file": "src/analyzer.py",
+      "line": 4862,
+      "saves": "both",
+      "severity": "high",
+      "share": 0,
+      "quote": "if retry_count < max_retries:",
+      "known": {
+        "kind": "reported",
+        "url": "https://github.com/ZhuLinsen/daily_stock_analysis/pull/2526",
+        "note": "closed PR 2526 (2026-11-14) measured completion_tokens=8192 and an integrity retry that resent the cut-off output with the same cap; the owner asked for a redesign inside report_integrity, not a separate layer"
+      },
+      "problem": "When the first reply is cut off at the fixed 8192 cap, the integrity retry resends the prompt plus the cut-off reply with the same cap, so it can be cut off again.",
+      "change": "Known to the project; not proposed again here.",
+      "why": "The retry pays for the full prompt and the previous output again.",
+      "estimate": "not estimated; the project already tracks it",
+      "assumptions": "none",
+      "verify": "See PR 2526."
+    }
+  ],
+  "notes": [
+    {
+      "title": "Usage of earlier attempts is never recorded when a retry or fallback runs",
+      "rule": "LP-GE-11",
+      "severity": "medium",
+      "file": "src/analyzer.py",
+      "line": 4889,
+      "quote": "persist_llm_usage(llm_usage, model_used, call_type=\"analysis\", stock_code=code)",
+      "problem": "analyze() calls the model in a loop (integrity retry), and each pass overwrites llm_usage. persist_llm_usage runs once after the loop, so the first call of a retried report is billed by the provider but never written to llm_usage. The same happens inside _call_litellm_impl: a model whose reply fails the JSON check is dropped, and only the model that finally answers returns its usage. The screening ranker and the vision extractor never persist usage at all.",
+      "change": "Persist usage inside the loop and inside the model fallback, after each call returns, with the call_type already used, so every billed call has a row.",
+      "why": "get_llm_usage_summary (src/storage.py:4636) sums these rows for the usage report, so retries and fallbacks, the most expensive calls, are the ones missing from it.",
+      "verify": "Force one integrity retry (REPORT_INTEGRITY_RETRY=1 with a reply missing stop_loss) and check that llm_usage gets two rows for that stock, or one row per fallback model tried."
+    },
+    {
+      "title": "ANTHROPIC_MAX_TOKENS is documented and editable but no request path reads it",
+      "rule": "LP-GE-17",
+      "severity": "medium",
+      "file": "src/config.py",
+      "line": 2295,
+      "quote": "anthropic_max_tokens=parse_env_int(os.getenv('ANTHROPIC_MAX_TOKENS'), 8192, field_name='ANTHROPIC_MAX_TOKENS', minimum=1),",
+      "problem": "The setting is in the settings page (validation 256 to 8192) and docs/full-guide.md:298 calls it the maximum response tokens for Claude. config.anthropic_max_tokens is read nowhere else in src. The analysis call uses the literal 8192 (src/analyzer.py:4784) and the single-agent loop sends no cap at all (src/agent/runner.py:563), so the native Anthropic request falls back to 4096 (src/llm/anthropic_transport.py:465).",
+      "change": "Either send config.anthropic_max_tokens as max_tokens on the Anthropic route (analysis and agent), or remove the field and say in the docs that the cap is fixed.",
+      "why": "The agent's final answer is the same dashboard JSON the analysis call writes, which the maintainers' own PR 2526 measured at 5,900 to 8,800 characters. A fixed 4096 cap on the Anthropic agent route cuts it with no setting that helps.",
+      "verify": "Set ANTHROPIC_MAX_TOKENS=2048, run one agent analysis against a stub server and read max_tokens in the request body: today it is absent (or 4096 after the transport default), not 2048."
+    },
+    {
+      "title": "The agent loop drops the finish reason, so a cut-off answer is a success",
+      "rule": "LP-GE-12",
+      "severity": "medium",
+      "file": "src/agent/llm_adapter.py",
+      "line": 1133,
+      "quote": "return LLMResponse(",
+      "problem": "The transports parse the stop reason into finish_reason (src/llm/anthropic_transport.py:116, src/llm/openai_transport.py:476), but LLMResponse has no field for it. The runner's final-answer branch (src/agent/runner.py:681) returns success=True with whatever text arrived. A reply stopped by the cap, or tool arguments cut mid-JSON (src/agent/llm_adapter.py:1094 falls back to {\"raw\": ...}), is treated as finished.",
+      "change": "Add finish_reason to LLMResponse and, in the runner, treat length as unfinished: fail the step or retry once with a larger cap instead of returning the text as the final answer.",
+      "why": "Nothing fails: the call succeeds and the report is stored without its last sections.",
+      "verify": "Stub a reply with finish_reason length and check that the run reports an unfinished answer instead of success."
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "Analysis call (stock report, native transport, all providers)",
+      "file": "src/analyzer.py",
+      "line": 4117,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "src/llm/provider_cache.py:520",
+        "note": "cache hints are sent only when LLM_PROMPT_CACHE_HINTS_ENABLED is true (default false, src/config.py:1316); the app documents this choice and the agent path only logs diagnostics, so it is a known design choice, not a finding"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/analyzer.py:4889",
+        "note": "usage of the final call is persisted with cache read/write; see note on dropped attempts",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/llm/usage.py:376",
+        "note": "normalized_cache_read_tokens and normalized_cache_write_tokens are stored separately in llm_usage (src/storage.py:851)"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "src/analyzer.py:4374",
+        "note": "neither the stream nor the non-stream branch reads finish_reason; a cut-off reply is caught only because the JSON no longer parses (known to the project, PR 2526)"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/analyzer.py:4862",
+        "note": "Router num_retries=2 (src/analyzer.py:3222) on transport errors, one integrity retry that resends the prompt plus the previous output with the same 8192 cap; known (PR 2526)"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/analyzer.py:4784",
+        "note": "max_output_tokens 8192 is a literal, not LLM_ANALYSIS_MAX_OUTPUT_TOKENS-style setting; it reaches the request at src/analyzer.py:4227"
+      }
+    },
+    {
+      "binding": "Single-agent tool loop (LLMToolAdapter._call_litellm_model)",
+      "file": "src/agent/llm_adapter.py",
+      "line": 833,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "src/agent/llm_adapter.py:891",
+        "note": "the agent path never calls apply_prompt_cache_hints; docs/full-guide.md says the agent path only records diagnostics"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/agent/runner.py:576",
+        "note": "each step persists usage with the same normaliser",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/llm/usage.py:376",
+        "note": "normalized_cache_read_tokens and normalized_cache_write_tokens are stored separately in llm_usage (src/storage.py:851)"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "src/agent/llm_adapter.py:1133",
+        "note": "LLMResponse has no finish reason field, so a cut-off final answer or cut-off tool arguments are not seen"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/agent/llm_adapter.py:590",
+        "note": "Router num_retries=2 on transport errors; fallback loop at src/agent/llm_adapter.py:772 tries each fallback model once"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "src/agent/runner.py:563",
+        "note": "call_with_tools is called without max_tokens, so the request carries no cap and the native Anthropic request falls back to 4096 (src/llm/anthropic_transport.py:465)"
+      }
+    },
+    {
+      "binding": "Anthropic native transport request builder",
+      "file": "src/llm/anthropic_transport.py",
+      "line": 461,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "src/llm/anthropic_transport.py:216",
+        "note": "cache_control on content parts is passed through when the caller supplies it; only the analysis path with hints enabled supplies it"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/llm/usage.py:380",
+        "note": "anthropic branch sets prompt_tokens = input_tokens + cache_read + cache_write; native parse_anthropic_usage (src/llm/anthropic_transport.py:129) does the same",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/llm/usage.py:376",
+        "note": "normalized_cache_read_tokens and normalized_cache_write_tokens are stored separately in llm_usage (src/storage.py:851)"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/llm/anthropic_transport.py:116",
+        "note": "stop_reason is mapped to finish_reason (max_tokens to length); the callers above do not act on it"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "src/llm/native_engine.py:588",
+        "note": "retry is in the engine, bounded to 1 + num_retries; 400/413/422/404 are not retried"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/llm/anthropic_transport.py:461",
+        "note": "max_tokens from kwargs, else 4096; raised to budget+1024 when thinking is enabled"
+      }
+    },
+    {
+      "binding": "OpenAI-compatible chat completions request builder",
+      "file": "src/llm/openai_transport.py",
+      "line": 296,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/llm/openai_transport.py:296",
+        "note": "OpenAI caches automatically and has no cache marker for chat completions on earlier models (fact); prompt_cache_key is added by the hint path when enabled",
+        "fact": "openai-prompt-caching"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/llm/usage.py:360",
+        "note": "openai branch reads prompt_tokens_details.cached_tokens and keeps prompt_tokens as reported, which already includes the cached part",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/llm/usage.py:360",
+        "note": "cache reads stored in normalized_cache_read_tokens; no write counter is read for OpenAI because the app sends no prompt_cache_options"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/llm/openai_transport.py:476",
+        "note": "finish_reason is parsed into the response; callers above do not act on it"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "src/llm/native_engine.py:588",
+        "note": "same bounded engine retry as the other transports"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/llm/openai_transport.py:404",
+        "note": "max_tokens is mapped to max_completion_tokens for reasoning families; value comes from the caller"
+      }
+    },
+    {
+      "binding": "OpenAI Responses API request builder",
+      "file": "src/llm/openai_transport.py",
+      "line": 722,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/llm/openai_transport.py:722",
+        "note": "no prompt_cache_options is sent; implicit caching applies and no marker is required on earlier models (fact)",
+        "fact": "openai-prompt-caching"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/llm/usage.py:360",
+        "note": "openai branch reads prompt_tokens_details.cached_tokens and keeps prompt_tokens as reported, which already includes the cached part",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/llm/usage.py:360",
+        "note": "cache reads stored in normalized_cache_read_tokens; no write counter is read for OpenAI because the app sends no prompt_cache_options"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/llm/openai_transport.py:1074",
+        "note": "status incomplete is mapped to finish_reason length"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "src/llm/native_engine.py:588",
+        "note": "same bounded engine retry"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/llm/openai_transport.py:956",
+        "note": "max_output_tokens set only when a caller or deployment default supplies one"
+      }
+    },
+    {
+      "binding": "Gemini generateContent request builder",
+      "file": "src/llm/gemini_transport.py",
+      "line": 1372,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/llm/gemini_transport.py:56",
+        "note": "implicit caching on supported models; cachedContent is only passed through when a deployment supplies it",
+        "fact": "fetch:c64e0822"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/llm/gemini_transport.py:315",
+        "note": "cachedContentTokenCount is read as cached_tokens and promptTokenCount stays the total; thoughts tokens are added to completion",
+        "fact": "fetch:c64e0822"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/llm/usage.py:393",
+        "note": "cached count stored in normalized_cache_read_tokens"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/llm/gemini_transport.py:1215",
+        "note": "finishReason is parsed and a stream without a terminal reason raises; callers above do not act on length"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "src/llm/native_engine.py:588",
+        "note": "same bounded engine retry"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/llm/gemini_transport.py:705",
+        "note": "maxOutputTokens set only when a caller or deployment default supplies one"
+      }
+    },
+    {
+      "binding": "Screening ranker (LLM stock ranking, two request sites)",
+      "file": "src/services/screening/ranker.py",
+      "line": 703,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "src/services/screening/ranker.py:703",
+        "note": "no cache marker or hint on this path; prompts are per-run data lists"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "src/services/screening/ranker.py:703",
+        "note": "no persist_llm_usage call on this path, so tokens are not recorded",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "src/services/screening/ranker.py:703",
+        "note": "no usage record at all, so no cache breakdown"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "src/services/screening/ranker.py:720",
+        "note": "_extract_completion_text returns the text; finish_reason is not read"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/services/screening/ranker.py:701",
+        "note": "num_retries 0 per attempt; attempts loop over candidate models and a coverage retry (max_retries=1, src/services/screening/ranker.py:243); an open PR 2690 changes these defaults"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/services/screening/ranker.py:703",
+        "note": "max_tokens 2048 default reaches the request"
+      }
+    },
+    {
+      "binding": "Vision stock extractor (image to stock codes)",
+      "file": "src/services/image_stock_extractor.py",
+      "line": 577,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "src/services/image_stock_extractor.py:577",
+        "note": "no cache marker; one-shot image prompt, nothing repeats"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "src/services/image_stock_extractor.py:671",
+        "note": "no persist_llm_usage on this path",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "src/services/image_stock_extractor.py:671",
+        "note": "no usage record at all"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "src/services/image_stock_extractor.py:672",
+        "note": "only message.content is read; finish_reason is not"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/services/image_stock_extractor.py:716",
+        "note": "up to 3 attempts on any exception except NativeConfigError, identical request including the image"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/services/image_stock_extractor.py:577",
+        "note": "max_tokens 1024 reaches the request"
+      }
+    },
+    {
+      "binding": "Market review (MarketAnalyzer via generate_text_with_metadata)",
+      "file": "src/market_analyzer.py",
+      "line": 1191,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "src/llm/provider_cache.py:520",
+        "note": "cache hints are sent only when LLM_PROMPT_CACHE_HINTS_ENABLED is true (default false, src/config.py:1316); the app documents this choice and the agent path only logs diagnostics, so it is a known design choice, not a finding"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/analyzer.py:4496",
+        "note": "usage persisted with call_type market_review",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/llm/usage.py:376",
+        "note": "normalized_cache_read_tokens and normalized_cache_write_tokens are stored separately in llm_usage (src/storage.py:851)"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "src/analyzer.py:4488",
+        "note": "generate_text_with_metadata returns text and usage; finish_reason is not read"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/analyzer.py:3222",
+        "note": "same Router num_retries=2 and fallback loop as the analysis call"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/market_analyzer.py:1191",
+        "note": "max_tokens 8192 reaches the request"
+      }
+    },
+    {
+      "binding": "Agent adapter call_text callers (chat summary, research, web intent, bot dispatcher)",
+      "file": "src/agent/llm_adapter.py",
+      "line": 716,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "src/agent/llm_adapter.py:891",
+        "note": "the agent path never calls apply_prompt_cache_hints; docs/full-guide.md says the agent path only records diagnostics"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/agent/chat_context.py:347",
+        "note": "chat summary persists usage; the other callers (research, web intent, bot) do not call persist_llm_usage",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/agent/chat_context.py:347",
+        "note": "summary usage uses the same normaliser which stores the read/write split"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "src/agent/llm_adapter.py:1133",
+        "note": "LLMResponse carries no finish reason"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/agent/llm_adapter.py:772",
+        "note": "fallback loop, one try per model; Router num_retries=2"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/agent/chat_context.py:462",
+        "note": "callers pass explicit max_tokens (summary preset, 400, 2000, 5000)"
+      }
+    },
+    {
+      "binding": "LocalCliGenerationBackend (claude, codex, opencode CLIs)",
+      "file": "src/llm/local_cli_backend.py",
+      "line": 2058,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "spawns a third-party CLI as a subprocess; the repo builds no request body, so there is no cache marker, usage or cap to audit"
+    },
+    {
+      "binding": "Hermes local channel",
+      "file": "src/llm/hermes.py",
+      "line": 21,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "reserved local OpenAI-compatible channel that reuses the openai transport row above; no request builder of its own"
+    },
+    {
+      "binding": "Settings page connectivity and capability probes",
+      "file": "src/services/system_config_service.py",
+      "line": 2268,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "admin-triggered probes with max_tokens 32 to 64 that run on a button press, not part of any report or agent run"
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "pc-anthropic-cache",
+      "terms": "cache_control,prompt caching,anthropic cache,cache",
+      "files": [
+        "mem0/llms/anthropic.py",
+        "mem0-ts/src/oss/src/llms/anthropic.ts"
+      ],
+      "before": null,
+      "matches": [
+        "issue#7675",
+        "issue#8071",
+        "pr#6324",
+        "pr#6457",
+        "pr#7570",
+        "issue#7614",
+        "pr#7674",
+        "pr#6781",
+        "pr#6320",
+        "issue#6181"
+      ],
+      "pr_file_hits": [
+        "#5820"
+      ],
+      "coverage": "issues 526, prs 1500, discussions 170, commits 300, capped=True"
+    },
+    {
+      "finding": "default-gpt5mini",
+      "terms": "gpt-5-mini,deprecated,retire,default model,gpt-6.1-terra",
+      "files": [
+        "mem0/llms/openai.py",
+        "mem0-ts/src/oss/src/llms/openai.ts",
+        "mem0-ts/src/oss/src/config/defaults.ts"
+      ],
+      "before": null,
+      "matches": [
+        "pr#7976",
+        "issue#7974",
+        "issue#7794",
+        "pr#7932",
+        "pr#6703",
+        "pr#6704",
+        "pr#6691",
+        "pr#7357",
+        "issue#6085",
+        "pr#5347"
+      ],
+      "pr_file_hits": [
+        "#7748",
+        "#6921"
+      ],
+      "coverage": "issues 526, prs 1500, discussions 170, commits 300, capped=True"
+    },
+    {
+      "finding": "rerank-fanout",
+      "terms": "rerank,reranker,llm reranker,per document,batch rerank",
+      "files": [
+        "mem0/reranker/llm_reranker.py",
+        "mem0-ts/src/oss/src/rerankers/llm.ts"
+      ],
+      "before": null,
+      "matches": [
+        "pr#7427",
+        "issue#7857",
+        "pr#7858",
+        "pr#6706",
+        "pr#7134",
+        "pr#7854",
+        "issue#7880",
+        "pr#5837",
+        "pr#6703",
+        "pr#6363"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 526, prs 1500, discussions 170, commits 300, capped=True"
+    },
+    {
+      "finding": "ts-cap-ignored",
+      "terms": "maxTokens,max_tokens,temperature,ignored,not forwarded,topP",
+      "files": [
+        "mem0-ts/src/oss/src/llms/openai.ts",
+        "mem0-ts/src/oss/src/config/manager.ts"
+      ],
+      "before": null,
+      "matches": [
+        "issue#7523",
+        "pr#7436",
+        "issue#6241",
+        "issue#7417",
+        "issue#7836",
+        "issue#5428",
+        "issue#6920",
+        "issue#7211",
+        "issue#7559",
+        "pr#6921"
+      ],
+      "pr_file_hits": [
+        "#7748"
+      ],
+      "coverage": "issues 526, prs 1500, discussions 170, commits 300, capped=True"
+    },
+    {
+      "finding": "reasoning-cap-dropped",
+      "terms": "max_tokens,max_completion_tokens,reasoning,gpt-5,dropped,omit max_tokens",
+      "files": [
+        "mem0/llms/base.py",
+        "mem0/llms/openai.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#5628",
+        "issue#7836",
+        "issue#7523",
+        "pr#6090",
+        "pr#6242",
+        "pr#6594",
+        "issue#6241",
+        "pr#7116",
+        "pr#6921",
+        "pr#7939"
+      ],
+      "pr_file_hits": [
+        "#7015",
+        "#7937",
+        "#7939",
+        "#7291",
+        "#7649",
+        "#6921"
+      ],
+      "coverage": "issues 526, prs 1500, discussions 170, commits 300, capped=True"
+    },
+    {
+      "finding": "truncation-silent",
+      "terms": "finish_reason,truncated,truncation,max_tokens,invalid json,empty memories,length",
+      "files": [
+        "mem0/memory/main.py",
+        "mem0-ts/src/oss/src/memory/index.ts"
+      ],
+      "before": null,
+      "matches": [
+        "issue#5428",
+        "pr#5429",
+        "pr#7274",
+        "pr#5281",
+        "issue#6920",
+        "pr#6537",
+        "pr#6921",
+        "issue#6448",
+        "pr#6449",
+        "issue#7836"
+      ],
+      "pr_file_hits": [
+        "#4435",
+        "#7016",
+        "#6493",
+        "#6244",
+        "#8007",
+        "#6261",
+        "#7827",
+        "#5949",
+        "#7776",
+        "#7787",
+        "#7788",
+        "#7748",
+        "#5926",
+        "#6516",
+        "#5940",
+        "#6299",
+        "#7727",
+        "#4460",
+        "#7647",
+        "#7702",
+        "#7600",
+        "#6449",
+        "#7046",
+        "#6997",
+        "#7658",
+        "#4883",
+        "#6882",
+        "#7562",
+        "#7606",
+        "#7599",
+        "#7566",
+        "#6797",
+        "#7282",
+        "#6794"
+      ],
+      "coverage": "issues 526, prs 1500, discussions 170, commits 300, capped=True"
+    },
+    {
+      "finding": "embed-fallback",
+      "terms": "embed_batch,fallback,embed individually,rate limit,429",
+      "files": [
+        "mem0/memory/main.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#5673",
+        "issue#7201",
+        "pr#6628",
+        "pr#6862",
+        "pr#6363",
+        "pr#6842",
+        "pr#6886",
+        "pr#7215",
+        "issue#5245",
+        "issue#7469"
+      ],
+      "pr_file_hits": [
+        "#4435",
+        "#7016",
+        "#6493",
+        "#6244",
+        "#8007",
+        "#7827",
+        "#5949",
+        "#7776",
+        "#7787",
+        "#7748",
+        "#6516",
+        "#5940",
+        "#7727",
+        "#4460",
+        "#7647",
+        "#7702",
+        "#7600",
+        "#6449",
+        "#7046",
+        "#6997",
+        "#7658",
+        "#4883",
+        "#6882",
+        "#7562",
+        "#7606",
+        "#7599",
+        "#7282"
+      ],
+      "coverage": "issues 526, prs 1500, discussions 170, commits 300, capped=True"
+    },
+    {
+      "finding": "ts-cap-ignored2",
+      "terms": "maxTokens ignored,typescript maxTokens,ts-oss temperature,not forwarded to the provider,temperature ignored",
+      "files": [
+        "mem0-ts/src/oss/src/llms/openai.ts",
+        "mem0-ts/src/oss/src/llms/xai.ts"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [],
+      "coverage": "issues 526, prs 1500, discussions 170, commits 300, capped=True"
+    },
+    {
+      "finding": "truncation-retry",
+      "terms": "truncated,finish_reason length,max_output_tokens 8192,cut off JSON,integrity retry",
+      "files": [
+        "src/analyzer.py",
+        "src/agent/llm_adapter.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#1116",
+        "pr#1150",
+        "pr#1241",
+        "pr#1519",
+        "pr#1751",
+        "pr#1850",
+        "pr#1989",
+        "pr#1965",
+        "pr#2526",
+        "pr#2569"
+      ],
+      "pr_file_hits": [
+        "#2696",
+        "#2693",
+        "#2689",
+        "#2680",
+        "#2652",
+        "#2683",
+        "#2682",
+        "#2664",
+        "#2681",
+        "#2629",
+        "#2603",
+        "#2551",
+        "#2542",
+        "#2572",
+        "#2524",
+        "#2479",
+        "#2446",
+        "#2450"
+      ],
+      "coverage": "issues 401, prs 1500, discussions 0, commits 300, capped=True"
+    },
+    {
+      "finding": "usage-retry",
+      "terms": "llm_usage,usage undercount,token usage retry,persist_llm_usage",
+      "files": [
+        "src/analyzer.py",
+        "src/storage.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#570",
+        "pr#1648",
+        "pr#1698",
+        "pr#1667",
+        "pr#1660",
+        "pr#1716",
+        "pr#2526"
+      ],
+      "pr_file_hits": [
+        "#2696",
+        "#2568",
+        "#2693",
+        "#2689",
+        "#2680",
+        "#2652",
+        "#2683",
+        "#2682",
+        "#2664",
+        "#2681",
+        "#2565",
+        "#2629",
+        "#2603",
+        "#2551",
+        "#2538",
+        "#2542",
+        "#2572",
+        "#2549",
+        "#2446",
+        "#2450",
+        "#2438"
+      ],
+      "coverage": "issues 401, prs 1500, discussions 0, commits 300, capped=True"
+    },
+    {
+      "finding": "anthropic-max-tokens",
+      "terms": "ANTHROPIC_MAX_TOKENS,anthropic max tokens,max_tokens ignored,8192",
+      "files": [
+        "src/config.py",
+        "src/core/config_registry.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#923",
+        "pr#1680",
+        "pr#1714",
+        "pr#2326",
+        "pr#2516",
+        "pr#2526",
+        "pr#2551"
+      ],
+      "pr_file_hits": [
+        "#2693",
+        "#2689",
+        "#2685",
+        "#2692",
+        "#2652",
+        "#2683",
+        "#2682",
+        "#2670",
+        "#2668",
+        "#2661",
+        "#2521",
+        "#2603",
+        "#2587",
+        "#2491",
+        "#2542",
+        "#2572",
+        "#2578",
+        "#2562",
+        "#2576",
+        "#2558",
+        "#2556",
+        "#2534",
+        "#2489",
+        "#2504",
+        "#2484",
+        "#2450",
+        "#2445"
+      ],
+      "coverage": "issues 401, prs 1500, discussions 0, commits 300, capped=True"
+    },
+    {
+      "finding": "trunc-summary",
+      "terms": "finish_reason,truncated summary,max_tokens 100,length limit,cut off,retryOnLengthLimit",
+      "files": [
+        "server/worldmonitor/news/v1/summarize-article.ts",
+        "server/worldmonitor/intelligence/v1/deduct-situation.ts",
+        "server/_shared/llm.ts"
+      ],
+      "before": null,
+      "matches": [
+        "pr#10442",
+        "pr#11180",
+        "issue#6475",
+        "pr#10073",
+        "pr#10249",
+        "issue#10464",
+        "issue#10843",
+        "pr#10971",
+        "pr#11028",
+        "pr#11135"
+      ],
+      "pr_file_hits": [
+        "#11446"
+      ],
+      "coverage": "issues 397, prs 1500, discussions 98, commits 300, capped=True"
+    },
+    {
+      "finding": "widget-toolchoice",
+      "terms": "tool_choice,cache_control,widget cache,cache read,prompt cache",
+      "files": [
+        "scripts/ais-relay.cjs"
+      ],
+      "before": null,
+      "matches": [
+        "pr#9776",
+        "pr#9936",
+        "pr#10251",
+        "pr#10524",
+        "pr#10953",
+        "pr#10930"
+      ],
+      "pr_file_hits": [
+        "#11583",
+        "#11535",
+        "#11531",
+        "#11527",
+        "#11520",
+        "#11471",
+        "#11438",
+        "#11436",
+        "#11437",
+        "#11427"
+      ],
+      "coverage": "issues 397, prs 1500, discussions 98, commits 300, capped=True"
+    },
+    {
+      "finding": "batch-gemini-default-models",
+      "terms": "spendTierToModel,gemini-2.5-flash,gemini-2.5-pro,spend_tier gemini,batch-evaluate-gemini model default,deprecated gemini",
+      "files": [
+        "batch-evaluate-gemini.mjs",
+        "utils/token-tracker.mjs"
+      ],
+      "before": null,
+      "matches": [
+        "pr#8011"
+      ],
+      "pr_file_hits": [
+        "#7954",
+        "#7877"
+      ],
+      "coverage": "issues 340, prs 1500, discussions 275, commits 300, capped=True"
+    },
+    {
+      "finding": "gemini-usage-thoughts",
+      "terms": "thoughtsTokenCount,thinking tokens,gemini token usage,batch-evaluate-gemini token,gemini cost estimate,usageMetadata",
+      "files": [
+        "gemini-eval.mjs",
+        "batch-evaluate-gemini.mjs",
+        "utils/token-tracker.mjs"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [
+        "#8011",
+        "#7954",
+        "#7877"
+      ],
+      "coverage": "issues 340, prs 1500, discussions 275, commits 300, capped=True"
+    },
+    {
+      "finding": "trunc-summary",
+      "terms": "summary truncated,mid-sentence,clipped,token clip,finish_reason length,summaries cut",
+      "files": [
+        "server/worldmonitor/news/v1/summarize-article.ts",
+        "server/worldmonitor/intelligence/v1/deduct-situation.ts"
+      ],
+      "before": null,
+      "matches": [
+        "issue#10464",
+        "discussion#3447",
+        "pr#10070",
+        "pr#10074",
+        "pr#10078",
+        "pr#10091",
+        "pr#10115",
+        "pr#10120",
+        "pr#10142",
+        "pr#10214"
+      ],
+      "pr_file_hits": [
+        "#11446"
+      ],
+      "coverage": "issues 397, prs 1500, discussions 98, commits 300, capped=True"
+    },
+    {
+      "finding": "agent-finish-reason",
+      "terms": "agent truncated,finish_reason,stop_reason max_tokens,agent max_tokens 4096,Anthropic max_tokens default",
+      "files": [
+        "src/agent/llm_adapter.py",
+        "src/agent/runner.py",
+        "src/llm/anthropic_transport.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2690",
+        "pr#1081",
+        "pr#2326",
+        "pr#2551"
+      ],
+      "pr_file_hits": [
+        "#2696",
+        "#2689",
+        "#2680",
+        "#2685",
+        "#2683",
+        "#2682",
+        "#2664",
+        "#2551",
+        "#2572",
+        "#2562",
+        "#2524",
+        "#2479",
+        "#2450"
+      ],
+      "coverage": "issues 401, prs 1500, discussions 0, commits 300, capped=True"
+    },
+    {
+      "finding": "vision-extract",
+      "terms": "image extract truncated,vision max_tokens 1024,image_stock_extractor retry",
+      "files": [
+        "src/services/image_stock_extractor.py"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [
+        "#2689",
+        "#2652",
+        "#2683",
+        "#2682",
+        "#2603",
+        "#2450"
+      ],
+      "coverage": "issues 401, prs 1500, discussions 0, commits 300, capped=True"
+    },
+    {
+      "finding": "ts-vision-openai",
+      "terms": "vision,image_url,get_image_description,parse_vision_messages,image description openai",
+      "files": [
+        "mem0-ts/src/oss/src/utils/memory.ts"
+      ],
+      "before": null,
+      "matches": [
+        "pr#6702",
+        "pr#6131",
+        "issue#7352",
+        "pr#7645",
+        "pr#6545",
+        "pr#6146",
+        "issue#8081",
+        "pr#7571",
+        "pr#7353",
+        "issue#7929"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 526, prs 1500, discussions 170, commits 300, capped=True"
+    },
+    {
+      "finding": "retired-default-model",
+      "terms": "gpt-3.5-turbo,LLM_MODEL,generic provider,retired model",
+      "files": [
+        "server/_shared/llm.ts"
+      ],
+      "before": null,
+      "matches": [
+        "pr#11504"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 397, prs 1500, discussions 98, commits 300, capped=True"
+    }
+  ]
+}

@@ -1,0 +1,947 @@
+{
+  "v": 1,
+  "unattended": true,
+  "run": "one widget-agent request (1 to 10 model turns)",
+  "average_call": {
+    "prompt_tokens": 1500,
+    "output_tokens": 200
+  },
+  "findings": [
+    {
+      "id": "widget-toolchoice",
+      "rule": "LP-PC-05",
+      "file": "scripts/ais-relay.cjs",
+      "line": 16204,
+      "saves": "prefill",
+      "severity": "medium",
+      "share": 0.01,
+      "status": "frequency-unknown",
+      "confirm": "On a widget request that reaches a tool_choice none turn, whether usage.cacheRead drops to the system and tools prefix only; the request already logs cacheWrite and cacheRead per request at ais-relay.cjs:16134.",
+      "unit": "run",
+      "tokens_per_run": {
+        "uncached": 10000,
+        "cache_write": 10000
+      },
+      "quote": "tool_choice: { type: finalizing ? 'none' : 'auto' },",
+      "problem": "The widget agent switches tool_choice from auto to none on its last turns, after the tools have run. The Anthropic caching doc says a tool_choice change invalidates the cached messages, so that turn reads none of the conversation from cache and writes it again.",
+      "change": "Keep tool_choice at auto for the whole request. The loop already rejects any tool call made while finalizing (ais-relay.cjs:16266) and sends a 'Tools are now disabled' message, so enforcement does not need the switch.",
+      "why": "On the turn after the switch, the system prompt and tools still hit the cache but the search and page results, history and any modified HTML are processed again at the cache-write price instead of the cache-read price. That prefix can be 5k to 40k tokens.",
+      "estimate": "about 10,000 prompt tokens per widget request that reaches a tool_choice none turn, read at the write price instead of the read price (estimate)",
+      "assumptions": "one affected turn per request; tool results are capped at 20,000 characters each (ais-relay.cjs:15440), up to 3 or 4 results, plus up to 12 history lines of 500 characters; requests that finish before the tool budget or the last two turns never switch; widget requests are a small share of the app's prompt tokens, so share is 0.01 (estimate).",
+      "verify": "Compare cache_read_input_tokens on the none turn before and after keeping tool_choice at auto; the none turn should read the earlier turns from cache."
+    }
+  ],
+  "notes": [
+    {
+      "title": "Summaries cut off at the 100-token limit are cached for 24 hours as if whole",
+      "rule": "LP-GE-12",
+      "severity": "high",
+      "file": "server/worldmonitor/news/v1/summarize-article.ts",
+      "line": 579,
+      "quote": "const rawText = typeof message?.content === 'string' ? message.content.trim() : '';",
+      "problem": "summarize-article sends max_tokens 100 (summarize-article.ts:555 and :532) for summaries in 28 output languages and never reads finish_reason. A reply that stops at the limit is checked only for length over 20 characters and for reasoning preamble, then stored for 24 hours (CACHE_TTL_SECONDS, _shared.ts:5) and served as a finished summary. The same shape is in deduct-situation.ts:192 (1,500 tokens, stored 3,600 s) and in the non-English country brief at get-country-intel-brief.ts:656.",
+      "change": "Read choices[0].finish_reason on the direct path and treat 'length' as a failed attempt (do not cache it), and pass retryOnLengthLimit: true on the callLlm path at summarize-article.ts:527 and in the other two callers. The repo already does this in llm-chain.cjs:272 and brief-why-matters.ts:266.",
+      "why": "A truncated 'two sentence' summary looks complete to the reader and is then served from the cache for a day to every caller with the same headlines. Prompts ask for under 60 words, which is close to 100 tokens in English and above it in many of the other output languages.",
+      "verify": "Force a 20-token limit in a test, check that a length-stopped reply is not written to the cache and that the next provider is tried."
+    },
+    {
+      "title": "The generic provider falls back to gpt-3.5-turbo, which OpenAI retired on 2026-10-23",
+      "rule": "LP-GE-13",
+      "severity": "medium",
+      "file": "server/_shared/llm.ts",
+      "line": 186,
+      "quote": "model: overrides.model || process.env.LLM_MODEL || 'gpt-3.5-turbo',",
+      "problem": "With LLM_API_URL and LLM_API_KEY set and LLM_MODEL left empty, which is how .env.example:383 ships it, the request names gpt-3.5-turbo. The OpenAI deprecations page, captured 2026-11-28, lists gpt-3.5-turbo with a shutdown of Oct 23, 2026 and gpt-5.6-terra as the replacement.",
+      "change": "Require LLM_MODEL when LLM_API_URL is set (return null and log once), or default to a model that is still served.",
+      "why": "An OpenAI-compatible endpoint that is OpenAI itself will refuse the model, and the provider chain records a failed attempt on every call instead of saying the model name is missing.",
+      "verify": "Set only LLM_API_URL and LLM_API_KEY and check that the provider is skipped with a clear log line, or that a current model id is sent."
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "callLlm OpenAI-compatible chain (ollama, openrouter, openrouter-free, generic)",
+      "file": "server/_shared/llm.ts",
+      "line": 822,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "server/_shared/llm.ts:825",
+        "note": "No cache marker is sent; the default models are not Anthropic or Gemini behind a router, so no marker option applies (no captured fact for DeepSeek, so this is not claimed as proof)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "server/_shared/llm.ts:862",
+        "note": "prompt_tokens, completion_tokens and total_tokens are recorded as the provider reports them; no cache fields are added up. The captured OpenAI page does not state whether prompt_tokens includes cached tokens (not stated on the page).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "server/_shared/llm.ts:862",
+        "note": "The default models (DeepSeek and Gemma through OpenRouter, Ollama) are not on the captured cache tables; no cached count is read, and none is claimed missing."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "server/_shared/llm.ts:878",
+        "note": "finish_reason is read and returned; it is acted on only when a caller sets retryOnLengthLimit (default false), and only brief-why-matters does.",
+        "note_ref": "Summaries cut off at the 100-token limit are cached for 24 hours as if whole"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "server/_shared/llm.ts:822",
+        "note": "A failure moves to the next provider or model, never resends the identical request; one attempt per provider."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "server/_shared/llm.ts:830",
+        "note": "max_tokens is sent from the caller's maxTokens (default 1500) on every attempt."
+      }
+    },
+    {
+      "binding": "callLlmReasoningStream OpenAI-compatible SSE",
+      "file": "server/_shared/llm.ts",
+      "line": 570,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "server/_shared/llm.ts:573",
+        "note": "No cache marker is sent; the default models are not Anthropic or Gemini behind a router, so no marker option applies (no captured fact for DeepSeek, so this is not claimed as proof)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "server/_shared/llm.ts:620",
+        "note": "Token counts are not available on the SSE path; the code records prompt_chars and duration only.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "server/_shared/llm.ts:620",
+        "note": "No usage is read on the stream path."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "server/_shared/llm.ts:622",
+        "note": "The stream loop reads delta.content only; a chunk's finish_reason is typed but never checked, so a length-cut stream ends with done:true. Anthropic stream path throws on max_tokens."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "server/_shared/llm.ts:570",
+        "note": "No identical retry; the chain moves to the next provider only if nothing was streamed."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "server/_shared/llm.ts:578",
+        "note": "max_tokens is sent (chat-analyst passes 600)."
+      }
+    },
+    {
+      "binding": "anthropicComplete (opt-in Anthropic Messages adapter)",
+      "file": "server/_shared/llm-anthropic.ts",
+      "line": 131,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "server/_shared/llm-anthropic.ts:84",
+        "note": "No cache_control is sent; system is one plain string. Opt-in routing-policy path only; the shared prompts are near the 512-token minimum for the default model, so no finding is raised."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "server/_shared/llm-anthropic.ts:139",
+        "note": "Counts input_tokens + output_tokens (and usage.iterations) only. With no cache mark sent the cache fields are 0 today, so the total is right; adding a mark later would make it undercount, because input_tokens leaves out cache reads and writes.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "server/_shared/llm-anthropic.ts:139",
+        "note": "cache_read_input_tokens and cache_creation_input_tokens are not forwarded; moot while no mark is sent.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "server/_shared/llm-anthropic.ts:135",
+        "note": "stop_reason is returned; refusal blanks the content; llm-chain-style length retry is available through retryOnLengthLimit."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "server/_shared/llm-anthropic.ts:70",
+        "note": "maxRetries: 0 on the SDK client; no identical retry."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "server/_shared/llm-anthropic.ts:84",
+        "note": "max_tokens = caller's cap + 4096 thinking headroom, so a caller cap of 100 becomes 4196 on this binding and does not bound the answer length."
+      }
+    },
+    {
+      "binding": "anthropicStream (opt-in Anthropic streaming adapter)",
+      "file": "server/_shared/llm-anthropic.ts",
+      "line": 154,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "server/_shared/llm-anthropic.ts:84",
+        "note": "No cache_control; same shared buildParams as anthropicComplete."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "server/_shared/llm-anthropic.ts:154",
+        "note": "The stream path reads no usage at all.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "server/_shared/llm-anthropic.ts:154",
+        "note": "No usage is read on the stream path."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "server/_shared/llm-anthropic.ts:172",
+        "note": "max_tokens and refusal both throw, which sends the call down the truncated-stream path."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "server/_shared/llm-anthropic.ts:70",
+        "note": "No retry."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "server/_shared/llm-anthropic.ts:84",
+        "note": "Same cap plus 4096 headroom."
+      }
+    },
+    {
+      "binding": "summarize-article direct OpenAI-format fetch",
+      "file": "server/worldmonitor/news/v1/summarize-article.ts",
+      "line": 545,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "server/worldmonitor/news/v1/summarize-article.ts:552",
+        "note": "No cache marker is sent; the default models are not Anthropic or Gemini behind a router, so no marker option applies (no captured fact for DeepSeek, so this is not claimed as proof)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "server/worldmonitor/news/v1/summarize-article.ts:575",
+        "note": "prompt_tokens, completion_tokens and total_tokens are recorded as the provider reports them; no cache fields are added up. The captured OpenAI page does not state whether prompt_tokens includes cached tokens (not stated on the page).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "server/worldmonitor/news/v1/summarize-article.ts:575",
+        "note": "The default models (DeepSeek and Gemma through OpenRouter, Ollama) are not on the captured cache tables; no cached count is read, and none is claimed missing."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "server/worldmonitor/news/v1/summarize-article.ts:579",
+        "note": "Only the text is read; finish_reason is never read, and the answer is cached for 24 hours.",
+        "note_ref": "Summaries cut off at the 100-token limit are cached for 24 hours as if whole"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "server/worldmonitor/news/v1/summarize-article.ts:545",
+        "note": "One request per cache miss; the client walks its own provider chain."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "server/worldmonitor/news/v1/summarize-article.ts:555",
+        "note": "max_tokens: 100 on every language."
+      }
+    },
+    {
+      "binding": "summarize-article policy path via callLlm",
+      "file": "server/worldmonitor/news/v1/summarize-article.ts",
+      "line": 527,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "server/_shared/llm-anthropic.ts:84",
+        "note": "Anthropic is reachable here through an account routing policy; no cache_control is sent."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "server/_shared/llm-anthropic.ts:139",
+        "note": "Anthropic usage adds input_tokens + output_tokens only; no mark is sent, so the cache fields are 0 today.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "server/_shared/llm-anthropic.ts:139",
+        "note": "Not forwarded; moot while no mark is sent.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "server/worldmonitor/news/v1/summarize-article.ts:532",
+        "note": "retryOnLengthLimit is not set, so a length-cut answer that passes validate is cached.",
+        "note_ref": "Summaries cut off at the 100-token limit are cached for 24 hours as if whole"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "server/worldmonitor/news/v1/summarize-article.ts:527",
+        "note": "No identical retry."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "server/worldmonitor/news/v1/summarize-article.ts:532",
+        "note": "maxTokens 100, which becomes 4196 on the Anthropic adapter (headroom)."
+      }
+    },
+    {
+      "binding": "llm-chain callAnthropic (opt-in)",
+      "file": "scripts/lib/llm-chain.cjs",
+      "line": 45,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "scripts/lib/llm-chain.cjs:48",
+        "note": "No cache_control sent; opt-in routing-policy path only."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "scripts/lib/llm-chain.cjs:70",
+        "note": "Sums input_tokens and output_tokens across usage.iterations; no cache fields, correct while no mark is sent.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "scripts/lib/llm-chain.cjs:70",
+        "note": "Not forwarded; moot while no mark is sent.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "scripts/lib/llm-chain.cjs:226",
+        "note": "max_tokens and refusal are read and acted on (next provider)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "scripts/lib/llm-chain.cjs:41",
+        "note": "maxRetries: 0."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "scripts/lib/llm-chain.cjs:48",
+        "note": "maxTokens + 4096 headroom."
+      }
+    },
+    {
+      "binding": "llm-chain OpenAI-compatible chain (ollama, openrouter x3)",
+      "file": "scripts/lib/llm-chain.cjs",
+      "line": 243,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "scripts/lib/llm-chain.cjs:246",
+        "note": "No cache marker is sent; the default models are not Anthropic or Gemini behind a router, so no marker option applies (no captured fact for DeepSeek, so this is not claimed as proof)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "scripts/lib/llm-chain.cjs:267",
+        "note": "prompt_tokens, completion_tokens and total_tokens are recorded as the provider reports them; no cache fields are added up. The captured OpenAI page does not state whether prompt_tokens includes cached tokens (not stated on the page).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "scripts/lib/llm-chain.cjs:267",
+        "note": "The default models (DeepSeek and Gemma through OpenRouter, Ollama) are not on the captured cache tables; no cached count is read, and none is claimed missing."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "scripts/lib/llm-chain.cjs:272",
+        "note": "finish_reason === 'length' is rejected and the next provider is tried."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "scripts/lib/llm-chain.cjs:243",
+        "note": "One attempt per provider."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "scripts/lib/llm-chain.cjs:252",
+        "note": "max_tokens sent."
+      }
+    },
+    {
+      "binding": "widget agent tool loop (claude-sonnet-5-5 pro, claude-haiku-4-5 basic)",
+      "file": "scripts/ais-relay.cjs",
+      "line": 16198,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "scripts/ais-relay.cjs:16205",
+        "note": "Top-level cache_control ephemeral on every turn; but tool_choice flips to none on the final turns, which the captured doc says invalidates the messages cache.",
+        "fact": "anthropic-prompt-caching",
+        "finding": "widget-toolchoice"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "scripts/ais-relay.cjs:16142",
+        "note": "addUsage sums input, cache_creation_input_tokens, cache_read_input_tokens and output over usage.iterations.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "scripts/ais-relay.cjs:16142",
+        "note": "cacheWrite and cacheRead are kept in separate counters."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "scripts/ais-relay.cjs:16381",
+        "note": "Switch on stop_reason handles max_tokens (one regenerate), pause_turn, refusal, others."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "scripts/ais-relay.cjs:16154",
+        "note": "maxRetries: 0 on the client; the loop does not resend a failed turn."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "scripts/ais-relay.cjs:16200",
+        "note": "max_tokens 4096 basic, 8192 pro; truncation is handled."
+      }
+    },
+    {
+      "binding": "widget source check (verifyWidgetAgainstSources)",
+      "file": "scripts/ais-relay.cjs",
+      "line": 15859,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "scripts/ais-relay.cjs:15859",
+        "note": "No cache_control; a single call per web-sourced widget over up to 60k chars of per-request source text, so there is no shared prefix to cache."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "scripts/ais-relay.cjs:15865",
+        "note": "onUsage passes response.usage into addUsage, which counts cache fields.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "scripts/ais-relay.cjs:15865",
+        "note": "Same addUsage, separate counters."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "scripts/ais-relay.cjs:15867",
+        "note": "Reply is parsed with JSON.parse; stop_reason is not read, a cut-off reply fails the parse and the draft is served unverified (documented fallback)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "scripts/ais-relay.cjs:15859",
+        "note": "One call, no retry."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "scripts/ais-relay.cjs:15861",
+        "note": "max_tokens 4096."
+      }
+    },
+    {
+      "binding": "relay classify chain (classifyFetchLlmSingle)",
+      "file": "scripts/ais-relay.cjs",
+      "line": 5667,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "scripts/ais-relay.cjs:5657",
+        "note": "No cache marker is sent; the default models are not Anthropic or Gemini behind a router, so no marker option applies (no captured fact for DeepSeek, so this is not claimed as proof)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "scripts/ais-relay.cjs:5682",
+        "note": "Usage is not read at all on this path.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "scripts/ais-relay.cjs:5682",
+        "note": "No usage read."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "scripts/ais-relay.cjs:5682",
+        "note": "finish_reason not read; a length-cut array has no closing bracket, so the regex match fails and the next provider is tried (the failure is covered by the parse)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "scripts/ais-relay.cjs:5705",
+        "note": "One attempt per provider."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "scripts/ais-relay.cjs:5661",
+        "note": "max_tokens = titles x 40 (or the caller's per-item value)."
+      }
+    },
+    {
+      "binding": "seed-insights brief chain",
+      "file": "scripts/seed-insights.mjs",
+      "line": 620,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "scripts/seed-insights.mjs:623",
+        "note": "No cache marker is sent; the default models are not Anthropic or Gemini behind a router, so no marker option applies (no captured fact for DeepSeek, so this is not claimed as proof)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "scripts/seed-insights.mjs:651",
+        "note": "prompt_tokens, completion_tokens and total_tokens are recorded as the provider reports them; no cache fields are added up. The captured OpenAI page does not state whether prompt_tokens includes cached tokens (not stated on the page).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "scripts/seed-insights.mjs:651",
+        "note": "The default models (DeepSeek and Gemma through OpenRouter, Ollama) are not on the captured cache tables; no cached count is read, and none is claimed missing."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "scripts/seed-insights.mjs:655",
+        "note": "finish_reason is not read; editorial accept gates and JSON parse follow."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "scripts/seed-insights.mjs:505",
+        "note": "withRetry up to 2 retries on transient HTTP errors honouring Retry-After within a 60s budget; a gate rejection resamples once at temperature 0.7 with the gate's correction appended, so it is not an identical resend."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "scripts/seed-insights.mjs:629",
+        "note": "max_tokens 300 default, 900 for the synthesis call."
+      }
+    },
+    {
+      "binding": "seed-forecasts callForecastLLM chain",
+      "file": "scripts/seed-forecasts.mjs",
+      "line": 15920,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "scripts/seed-forecasts.mjs:15928",
+        "note": "No cache marker is sent; the default models are not Anthropic or Gemini behind a router, so no marker option applies (no captured fact for DeepSeek, so this is not claimed as proof)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "scripts/seed-forecasts.mjs:15994",
+        "note": "prompt_tokens, completion_tokens and total_tokens are recorded as the provider reports them; no cache fields are added up. The captured OpenAI page does not state whether prompt_tokens includes cached tokens (not stated on the page).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "scripts/seed-forecasts.mjs:15994",
+        "note": "The default models (DeepSeek and Gemma through OpenRouter, Ollama) are not on the captured cache tables; no cached count is read, and none is claimed missing."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "scripts/seed-forecasts.mjs:15998",
+        "note": "finish_reason is not read; JSON payload extraction and validation follow, and a validate-to-zero result is re-called once."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "scripts/seed-forecasts.mjs:15982",
+        "note": "withRetry with per-provider maxRetries, Retry-After honoured, bounded by stage budgets; a validation-failed scenario call is re-sent once with the failing provider moved to the back."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "scripts/seed-forecasts.mjs:15934",
+        "note": "max_tokens options.maxTokens || 1500; stage values 700 to 2500."
+      }
+    },
+    {
+      "binding": "regional-snapshot narrative",
+      "file": "scripts/regional-snapshot/narrative.mjs",
+      "line": 365,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "scripts/regional-snapshot/narrative.mjs:368",
+        "note": "No cache marker is sent; the default models are not Anthropic or Gemini behind a router, so no marker option applies (no captured fact for DeepSeek, so this is not claimed as proof)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "scripts/regional-snapshot/narrative.mjs:394",
+        "note": "prompt_tokens, completion_tokens and total_tokens are recorded as the provider reports them; no cache fields are added up. The captured OpenAI page does not state whether prompt_tokens includes cached tokens (not stated on the page).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "scripts/regional-snapshot/narrative.mjs:394",
+        "note": "The default models (DeepSeek and Gemma through OpenRouter, Ollama) are not on the captured cache tables; no cached count is read, and none is claimed missing."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "scripts/regional-snapshot/narrative.mjs:365",
+        "note": "finish_reason not read; response_format json_object plus parse and validation follow."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "scripts/regional-snapshot/narrative.mjs:362",
+        "note": "withRetry on transient HTTP errors, budget-bounded."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "scripts/regional-snapshot/narrative.mjs:374",
+        "note": "max_tokens NARRATIVE_MAX_TOKENS."
+      }
+    },
+    {
+      "binding": "regional-snapshot weekly-brief",
+      "file": "scripts/regional-snapshot/weekly-brief.mjs",
+      "line": 251,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "scripts/regional-snapshot/weekly-brief.mjs:254",
+        "note": "No cache marker is sent; the default models are not Anthropic or Gemini behind a router, so no marker option applies (no captured fact for DeepSeek, so this is not claimed as proof)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "scripts/regional-snapshot/weekly-brief.mjs:274",
+        "note": "prompt_tokens, completion_tokens and total_tokens are recorded as the provider reports them; no cache fields are added up. The captured OpenAI page does not state whether prompt_tokens includes cached tokens (not stated on the page).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "scripts/regional-snapshot/weekly-brief.mjs:274",
+        "note": "The default models (DeepSeek and Gemma through OpenRouter, Ollama) are not on the captured cache tables; no cached count is read, and none is claimed missing."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "scripts/regional-snapshot/weekly-brief.mjs:251",
+        "note": "finish_reason not read; json_object plus parse follows."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "scripts/regional-snapshot/weekly-brief.mjs:251",
+        "note": "One attempt per provider."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "scripts/regional-snapshot/weekly-brief.mjs:260",
+        "note": "max_tokens BRIEF_MAX_TOKENS."
+      }
+    },
+    {
+      "binding": "company-monitoring classifier",
+      "file": "scripts/lib/company-monitoring-classifier-client.mjs",
+      "line": 328,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "scripts/lib/company-monitoring-classifier-client.mjs:338",
+        "note": "No cache marker is sent; the default models are not Anthropic or Gemini behind a router, so no marker option applies (no captured fact for DeepSeek, so this is not claimed as proof)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "scripts/lib/company-monitoring-classifier-client.mjs:328",
+        "note": "Token usage is not counted here; the response is validated against a strict schema.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "scripts/lib/company-monitoring-classifier-client.mjs:328",
+        "note": "No usage read."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "scripts/lib/company-monitoring-classifier-client.mjs:213",
+        "note": "choice.finish_reason must equal 'stop' or the response is rejected."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "scripts/lib/company-monitoring-classifier-client.mjs:328",
+        "note": "One request; the caller owns retries."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "scripts/lib/company-monitoring-classifier-client.mjs:328",
+        "note": "The request body comes from buildCompanyMonitoringClassificationRequest; cap is set there."
+      }
+    },
+    {
+      "binding": "translate-locales dev script (Anthropic)",
+      "file": "scripts/translate-locales.mjs",
+      "line": 184,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "scripts/translate-locales.mjs:164",
+        "note": "Shared rules plus glossary are about 2k tokens, under the 4096-token minimum the captured page gives for claude-haiku-4-5, so a mark could not cache them.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "scripts/translate-locales.mjs:184",
+        "note": "Usage is not counted; a dev script run by hand.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "scripts/translate-locales.mjs:184",
+        "note": "No usage read."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "scripts/translate-locales.mjs:196",
+        "note": "stop_reason max_tokens is detected and warned; the re-run resends only missing keys."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "scripts/translate-locales.mjs:724",
+        "note": "maxRetries: 0; the re-run is a manual resend of the missing keys only."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "scripts/translate-locales.mjs:186",
+        "note": "max_tokens 8192."
+      }
+    },
+    {
+      "binding": "brief embeddings (OpenRouter /embeddings)",
+      "file": "scripts/lib/brief-embedding.mjs",
+      "line": 146,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "scripts/lib/brief-embedding.mjs:146",
+        "note": "Embeddings have no prompt cache."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "scripts/lib/brief-embedding.mjs:203",
+        "note": "Embeddings; prompt_tokens and cost are counted as reported.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "scripts/lib/brief-embedding.mjs:203",
+        "note": "No cached share for embeddings."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "scripts/lib/brief-embedding.mjs:146",
+        "note": "No generation."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "scripts/lib/brief-embedding.mjs:146",
+        "note": "One batched call for the missing titles; hits come from a cache."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "scripts/lib/brief-embedding.mjs:146",
+        "note": "No output cap for embeddings."
+      }
+    },
+    {
+      "binding": "verification-desk demo anchor (Anthropic)",
+      "file": "demos/verification-desk/lib/anchor.mjs",
+      "line": 46,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "demos/verification-desk/lib/anchor.mjs:38",
+        "note": "No cache_control; demo with two calls per check and short prompts."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "demos/verification-desk/lib/anchor.mjs:46",
+        "note": "Usage is not counted in the demo.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "demos/verification-desk/lib/anchor.mjs:46",
+        "note": "No usage read."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "demos/verification-desk/lib/anchor.mjs:51",
+        "note": "refusal is read; JSON.parse covers a cut reply."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "demos/verification-desk/lib/anchor.mjs:31",
+        "note": "maxRetries: 0; a BadRequest falls back once to the non-beta call, which is not an identical resend of a failing request."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "demos/verification-desk/lib/anchor.mjs:38",
+        "note": "max_tokens 1000 to 2000."
+      }
+    },
+    {
+      "binding": "eval scripts (classify labels, Saudi posts)",
+      "file": "scripts/eval-classify-labels.mjs",
+      "line": 134,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "scripts/eval-classify-labels.mjs:134",
+        "note": "No cache marker is sent; the default models are not Anthropic or Gemini behind a router, so no marker option applies (no captured fact for DeepSeek, so this is not claimed as proof)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "scripts/eval-classify-labels.mjs:134",
+        "note": "Dev eval: cost is read from usage.cost.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "scripts/eval-classify-labels.mjs:134",
+        "note": "Dev eval script run by hand, not production; no cached count is read and none is needed for its cost total (usage.cost)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "scripts/eval-classify-labels.mjs:134",
+        "note": "Dev eval; not read."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "scripts/eval-classify-labels.mjs:129",
+        "note": "Three attempts on any failure, with a growing wait; a shipped eval, not production."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "scripts/eval-classify-labels.mjs:138",
+        "note": "max_tokens sent."
+      }
+    },
+    {
+      "binding": "callers: classify-event, analyze-stock, country intel brief, deduct-situation, chat-analyst, brief-why-matters",
+      "file": "server/worldmonitor/intelligence/v1/deduct-situation.ts",
+      "line": 186,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "server/worldmonitor/intelligence/v1/deduct-situation.ts:186",
+        "note": "These build messages and go through callLlm rows above; no provider-specific request is built here."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "server/worldmonitor/intelligence/v1/deduct-situation.ts:186",
+        "note": "Through callLlm.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "server/worldmonitor/intelligence/v1/deduct-situation.ts:186",
+        "note": "Through callLlm."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "server/worldmonitor/intelligence/v1/deduct-situation.ts:206",
+        "note": "The 1,500-token free-text analysis is stored for 3600 s without reading finishReason; classify-event and analyze-stock pass validate, brief-why-matters sets retryOnLengthLimit.",
+        "note_ref": "Summaries cut off at the 100-token limit are cached for 24 hours as if whole"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "server/worldmonitor/intelligence/v1/deduct-situation.ts:186",
+        "note": "Provider chain only."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "server/worldmonitor/intelligence/v1/deduct-situation.ts:192",
+        "note": "maxTokens per caller: 1500, 1100, 800, 200, 600, 260 and 120."
+      }
+    },
+    {
+      "binding": "src-tauri sidecar local-api-server",
+      "file": "src-tauri/sidecar/local-api-server.mjs",
+      "line": 2031,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Only fetches the OpenRouter models list; it builds no completion request and sends no prompt."
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "trunc-summary",
+      "terms": "summary truncated,mid-sentence,clipped,token clip,finish_reason length,summaries cut",
+      "files": [
+        "server/worldmonitor/news/v1/summarize-article.ts",
+        "server/worldmonitor/intelligence/v1/deduct-situation.ts"
+      ],
+      "before": null,
+      "matches": [
+        "issue#10464",
+        "discussion#3447",
+        "pr#10070",
+        "pr#10074",
+        "pr#10078",
+        "pr#10091",
+        "pr#10115",
+        "pr#10120",
+        "pr#10142",
+        "pr#10214"
+      ],
+      "pr_file_hits": [
+        "#11446"
+      ],
+      "coverage": "issues 397, prs 1500, discussions 98, commits 300, capped=True"
+    },
+    {
+      "finding": "widget-toolchoice",
+      "terms": "tool_choice,cache_control,widget cache,cache read,prompt cache",
+      "files": [
+        "scripts/ais-relay.cjs"
+      ],
+      "before": null,
+      "matches": [
+        "pr#9776",
+        "pr#9936",
+        "pr#10251",
+        "pr#10524",
+        "pr#10953",
+        "pr#10930"
+      ],
+      "pr_file_hits": [
+        "#11583",
+        "#11535",
+        "#11531",
+        "#11527",
+        "#11520",
+        "#11471",
+        "#11438",
+        "#11436",
+        "#11437",
+        "#11427"
+      ],
+      "coverage": "issues 397, prs 1500, discussions 98, commits 300, capped=True"
+    },
+    {
+      "finding": "retired-default-model",
+      "terms": "gpt-3.5-turbo,LLM_MODEL,generic provider,retired model",
+      "files": [
+        "server/_shared/llm.ts"
+      ],
+      "before": null,
+      "matches": [
+        "pr#11504"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 397, prs 1500, discussions 98, commits 300, capped=True"
+    }
+  ]
+}

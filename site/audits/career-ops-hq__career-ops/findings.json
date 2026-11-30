@@ -1,0 +1,463 @@
+{
+  "v": 1,
+  "unattended": true,
+  "run": "one CLI invocation: one evaluation, one scan, or one batch of offers",
+  "findings": [],
+  "notes": [
+    {
+      "title": "Batch Gemini evaluator defaults to models that retire on 2026-12-01",
+      "rule": "LP-GE-13",
+      "severity": "medium",
+      "file": "batch-evaluate-gemini.mjs",
+      "line": 150,
+      "quote": "return 'gemini-2.5-flash';",
+      "problem": "spendTierToModel() returns gemini-2.5-flash for the default spend_tier (standard, config/profile.example.yml:201) and gemini-2.5-pro for premium. The Gemini deprecations page says that from 2026-12-01 requests to both route automatically to other models (gemini-3.5-flash-lite and gemini-3.8-flash), billed at those models' rates (page checked on 2026-11-30). This script has no GEMINI_MODEL override, so a user who passes no --model gets the swap without a message. gemini-eval.mjs already defaults to gemini-3.6-flash and its header lists gemini-2.5-flash as deprecated.",
+      "change": "Point the standard and premium tiers at current ids (the ones gemini-eval.mjs uses), or read GEMINI_MODEL here as gemini-eval.mjs does, and update the 2.5 rows in utils/token-tracker.mjs:18 with them.",
+      "why": "From 2026-12-01 the model that runs, and its price, change with no line in the batch output saying so.",
+      "verify": "Run node batch-evaluate-gemini.mjs --limit 1 with spend_tier standard and check that the 'Calling Gemini (<model>)' line names a current id."
+    },
+    {
+      "title": "Gemini evaluator cost estimate leaves out thought tokens; Gemini batch records no usage",
+      "rule": "LP-GE-11",
+      "severity": "medium",
+      "file": "gemini-eval.mjs",
+      "line": 566,
+      "quote": "completion_tokens: result.response.usageMetadata?.candidatesTokenCount ?? 0,",
+      "problem": "gemini-eval.mjs sets completion_tokens from usageMetadata.candidatesTokenCount and never reads thoughtsTokenCount, which the API reference lists as its own field ('Number of tokens of thoughts for thinking models'). The pricing page says the output price includes thinking tokens (both pages checked on 2026-11-30). estimateCost (utils/token-tracker.mjs:134) prices only completion_tokens, so for a model that thinks the printed cost can be below the bill. batch-evaluate-gemini.mjs (line 424) reads no usage at all, so a batch run prints no token or cost figure.",
+      "change": "Add thoughtsTokenCount to completion_tokens at gemini-eval.mjs:566, and have the batch evaluator record usageMetadata through the same TokenAccumulator.",
+      "why": "The cost breakdown is the only spend figure a user sees for the Gemini paths; it may read low for a thinking model, and for batch runs it does not exist.",
+      "verify": "For one request, the printed completion count equals candidatesTokenCount plus thoughtsTokenCount from the response."
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "gemini-eval.mjs: Gemini SDK generateContent (single evaluation)",
+      "file": "gemini-eval.mjs",
+      "line": 557,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "gemini-eval.mjs:540",
+        "note": "Gemini caches a stable prefix implicitly (fact fetch:cc7e029b); the static context is sent as systemInstruction first and the per-JD text is the only user turn. Nothing to mark."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "gemini-eval.mjs:566",
+        "note": "promptTokenCount, candidatesTokenCount, totalTokenCount and cachedContentTokenCount are read; thoughtsTokenCount is not, so thought tokens are missing from completion_tokens and from the cost",
+        "fact": "fetch:829dabb8",
+        "note_ref": "Gemini evaluator cost estimate leaves out thought tokens; Gemini batch records no usage"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "gemini-eval.mjs:568",
+        "note": "cachedContentTokenCount is forwarded as cached_tokens and priced at the cachedInput rate (utils/token-tracker.mjs:133)"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "gemini-eval.mjs:557",
+        "note": "finishReason is not read; a cut-off reply is caught only because validateEvaluationShape (gemini-eval.mjs:340) needs the SCORE_SUMMARY block that ends the reply. Not raised: caught in practice."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "gemini-eval.mjs:557",
+        "note": "a single request, no retry"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "gemini-eval.mjs:546",
+        "note": "maxOutputTokens 8192 is sent in generationConfig"
+      }
+    },
+    {
+      "binding": "batch-evaluate-gemini.mjs: Gemini SDK generateContent (batch evaluation)",
+      "file": "batch-evaluate-gemini.mjs",
+      "line": 420,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "batch-evaluate-gemini.mjs:420",
+        "note": "Gemini caches a stable prefix implicitly (fact fetch:cc7e029b); the static system text is the first part of the request, the per-offer text the second. Nothing to mark."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "batch-evaluate-gemini.mjs:424",
+        "note": "usageMetadata is never read on this path and the file prints no token or cost total",
+        "fact": "fetch:829dabb8",
+        "note_ref": "Gemini evaluator cost estimate leaves out thought tokens; Gemini batch records no usage"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "batch-evaluate-gemini.mjs:424",
+        "note": "no usage is recorded on this path, so there is no counter to split"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "batch-evaluate-gemini.mjs:424",
+        "note": "finishReason is not read; the SCORE_SUMMARY check at batch-evaluate-gemini.mjs:495 rejects a reply without that block, so a cut-off reply is not saved"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "batch-evaluate-gemini.mjs:429",
+        "note": "only HTTP 429 and 503 are retried, up to 5 attempts with doubling delay; a failed request is not billed and no successful request is repeated"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "batch-evaluate-gemini.mjs:229",
+        "note": "maxOutputTokens 8192 in generationConfig"
+      }
+    },
+    {
+      "binding": "scan-hn.mjs: Gemini extraction, one HN post per call",
+      "file": "scan-hn.mjs",
+      "line": 104,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "scan-hn.mjs:162",
+        "note": "the system instruction is one short line, far under any minimum cacheable size, so no cache applies"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "scan-hn.mjs:104",
+        "note": "no usage is read or reported; the scan prints call and failure counts only"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "scan-hn.mjs:104",
+        "note": "no usage is recorded"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "scan-hn.mjs:104",
+        "note": "finishReason is not read; the reply is three YAML fields and a parse failure returns null"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "scan-hn.mjs:104",
+        "note": "no retry; a failed call is counted in aiFailures and the run exits 1 when every call failed"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "scan-hn.mjs:162",
+        "note": "no output cap is set; the reply is a three-field YAML, so the exposure is small"
+      }
+    },
+    {
+      "binding": "openai-eval.mjs: OpenAI-compatible streaming chat completion",
+      "file": "openai-eval.mjs",
+      "line": 467,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "openai-eval.mjs:373",
+        "note": "cache_control ephemeral on the system block for every host except api.openai.com, which caches automatically (fact openai-prompt-caching)"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "openai-eval.mjs:535",
+        "note": "prompt_tokens and completion_tokens are read and cached_tokens via normalizeOpenAIUsage (utils/token-tracker.mjs:76); prompt_tokens already includes cached tokens and estimateCost subtracts them once (utils/token-tracker.mjs:131)",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "utils/token-tracker.mjs:83",
+        "note": "prompt_tokens_details.cached_tokens is kept as cached_tokens in the tracker"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "openai-eval.mjs:550",
+        "note": "any finish_reason other than stop is an error"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "openai-eval.mjs:478",
+        "note": "one retry only, for a 400 or 422 that names stream_options, with a changed body"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "openai-eval.mjs:464",
+        "note": "buildTokenLimit(maxTokens, host) sends the cap (DEFAULT_MAX_TOKENS)"
+      }
+    },
+    {
+      "binding": "openai-tailor.mjs: OpenAI-compatible chat completion for CV tailoring",
+      "file": "openai-tailor.mjs",
+      "line": 360,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "openai-tailor.mjs:277",
+        "note": "cache_control ephemeral on the system block except on api.openai.com"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "openai-tailor.mjs:387",
+        "note": "the response usage is not read, so no counter exists to be wrong"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "openai-tailor.mjs:387",
+        "note": "no usage is recorded"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "openai-tailor.mjs:387",
+        "note": "finish_reason length and any other non-stop reason refuse to save the CV"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "openai-tailor.mjs:360",
+        "note": "a single request, no retry"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "openai-tailor.mjs:357",
+        "note": "buildTokenLimit(maxTokens, host) sends the cap"
+      }
+    },
+    {
+      "binding": "ollama-eval.mjs: Ollama /api/chat streaming",
+      "file": "ollama-eval.mjs",
+      "line": 379,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "ollama-eval.mjs:376",
+        "note": "a local engine reuses prefixes itself; this API has no cache field"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "ollama-eval.mjs:414",
+        "note": "prompt_eval_count and eval_count are read; a local engine has no price and reports no cached count"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "ollama-eval.mjs:414",
+        "note": "the local engine reports no cached count"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "ollama-eval.mjs:410",
+        "note": "done_reason other than stop is an error"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "ollama-eval.mjs:379",
+        "note": "a single request, no retry"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "ollama-eval.mjs:376",
+        "note": "options carry temperature and num_ctx and no num_predict, so output is bounded by the model default; local, so no money at stake"
+      }
+    },
+    {
+      "binding": "openrouter-runner.mjs: pinned model (CAREER_OPS_MODEL) chat completion",
+      "file": "openrouter-runner.mjs",
+      "line": 472,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "openrouter-runner.mjs:415",
+        "note": "cache_control ephemeral on the system block"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "openrouter-runner.mjs:496",
+        "note": "normalizeOpenAIUsage reads prompt_tokens, completion_tokens and prompt_tokens_details.cached_tokens",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "utils/token-tracker.mjs:83",
+        "note": "cached_tokens is kept in the tracker and shown in the breakdown"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "openrouter-runner.mjs:492",
+        "note": "assertReplyFinished refuses any finish_reason other than stop"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "openrouter-runner.mjs:472",
+        "note": "a single request on the pinned path, no retry"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "openrouter-runner.mjs:463",
+        "note": "max_tokens from getMaxTokens(), default 8192"
+      }
+    },
+    {
+      "binding": "openrouter-runner.mjs: free-model rotation chat completion",
+      "file": "openrouter-runner.mjs",
+      "line": 541,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "openrouter-runner.mjs:415",
+        "note": "cache_control ephemeral on the system block; rotation moves to the next model after every success (line 574), a design choice for free-tier rate limits that costs no money"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "openrouter-runner.mjs:572",
+        "note": "same normalizeOpenAIUsage as the pinned path",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "utils/token-tracker.mjs:83",
+        "note": "cached_tokens is kept"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "openrouter-runner.mjs:568",
+        "note": "assertReplyFinished refuses any finish_reason other than stop"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "openrouter-runner.mjs:518",
+        "note": "a failure moves on to a different model, not the same request again; 429s are capped at 3 per model and timeouts are not blacklisted"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "openrouter-runner.mjs:531",
+        "note": "max_tokens from getMaxTokens(), default 8192"
+      }
+    },
+    {
+      "binding": "batch/batch-runner.sh and batch-tailor.mjs: headless claude -p workers",
+      "file": "batch/batch-runner.sh",
+      "line": 738,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "batch/batch-runner.sh:738",
+        "note": "the app launches the Claude Code CLI, which builds the requests; this repo sends no request body of its own on this path"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "batch/batch-runner.sh:738",
+        "note": "usage is the CLI's own; this repo builds no usage counter on this path"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "batch/batch-runner.sh:738",
+        "note": "the CLI's request is not built in this repo"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "batch/batch-runner.sh:738",
+        "note": "the CLI decides; the runner sees only the exit status"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "batch/batch-runner.sh:129",
+        "note": "MAX_RETRIES=2 per offer on failure, with rate-limit backoff (rate_limit_delay, line 1081); a retry is a new CLI session, bounded"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "batch/batch-runner.sh:738",
+        "note": "no output cap flag is passed; the CLI owns it"
+      }
+    },
+    {
+      "binding": "evals/record-claude.mjs: headless claude -p eval recorder",
+      "file": "evals/record-claude.mjs",
+      "line": 786,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "evals/record-claude.mjs:786",
+        "note": "the Claude Code CLI builds the request"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "evals/record-claude.mjs:786",
+        "note": "cost and tokens come from the CLI's own JSON result"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "evals/record-claude.mjs:786",
+        "note": "the CLI reports its own metrics"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "evals/record-claude.mjs:786",
+        "note": "the CLI decides"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "evals/record-claude.mjs:786",
+        "note": "one run per case and repetition; no identical retry"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "evals/record-claude.mjs:778",
+        "note": "--max-budget-usd caps each run"
+      }
+    },
+    {
+      "binding": "lib/llm-outbound.mjs: privacy guard for outbound LLM requests",
+      "file": "lib/llm-outbound.mjs",
+      "line": 97,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Inspects request bodies for protected values before another file sends them; it sends no request itself."
+    },
+    {
+      "binding": "tests/*.test.mjs: test fixtures that name provider URLs",
+      "file": "tests/openrouter-runner-validation.test.mjs",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Test files script fetch() and send no real request; the call paths they cover are the rows above."
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "batch-gemini-default-models",
+      "terms": "spendTierToModel,gemini-2.5-flash,gemini-2.5-pro,spend_tier gemini,batch-evaluate-gemini model default,deprecated gemini",
+      "files": [
+        "batch-evaluate-gemini.mjs",
+        "utils/token-tracker.mjs"
+      ],
+      "before": null,
+      "matches": [
+        "pr#8011"
+      ],
+      "pr_file_hits": [
+        "#7954",
+        "#7877"
+      ],
+      "coverage": "issues 340, prs 1500, discussions 275, commits 300, capped=True"
+    },
+    {
+      "finding": "gemini-usage-thoughts",
+      "terms": "thoughtsTokenCount,thinking tokens,gemini token usage,batch-evaluate-gemini token,gemini cost estimate,usageMetadata",
+      "files": [
+        "gemini-eval.mjs",
+        "batch-evaluate-gemini.mjs",
+        "utils/token-tracker.mjs"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [
+        "#8011",
+        "#7954",
+        "#7877"
+      ],
+      "coverage": "issues 340, prs 1500, discussions 275, commits 300, capped=True"
+    }
+  ]
+}
