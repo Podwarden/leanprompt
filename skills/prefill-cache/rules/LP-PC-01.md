@@ -57,6 +57,8 @@ Partial marking: a mark on the tools or the system prompt and none on the messag
 
 Over-marking, the opposite finding: a mark on a block that holds per-request content (a timestamp, the user's question), or marks on a one-shot call whose prompt never repeats. Apply the break-even rule.
 
+Marks in one call path do not cover the others. When the repo already caches one loop or one binding (a helper that adds `cache_control`, a `supports_prompt_caching` check), list every other call path that reaches the same provider and check each one: agent loops, research loops, question generators and pre-passes often build their own request and skip the helper (DeepTutor at 122cd98: the chat loop set marks, the research, question and page-index loops did not).
+
 ## Fix
 Python, Anthropic SDK. The marks are added to copies at send time, so the stored history stays byte-identical (LP-PC-06).
 

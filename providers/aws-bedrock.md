@@ -43,3 +43,15 @@ All take checkpoints in system, messages and tools, at most 4, lifetime 5 minute
 Not in the table, so no `cachePoint`: Claude Sonnet 4.5, Sonnet 4, Opus 4.1, Opus 4, 3.7 Sonnet and older. A model can also be named in the page's prose and missing from a table (Sonnet 5 appears in the automatic-caching sentence as well); read the whole page before deciding a model is not covered.
 
 OpenAI models on Bedrock use `prompt_cache_breakpoint` and "Converse doesn't support explicit caching" for them (same table).
+
+## Output cap and quota (docs, checked 2026-11-30)
+
+Source: [Understanding token quota management](https://docs.aws.amazon.com/bedrock/latest/userguide/quotas-token-burndown.html).
+
+| Fact | Value | Basis |
+|---|---|---|
+| Reservation | "The max_tokens value is deducted from your quota at the beginning of each request." The deduction at the start is input tokens plus `max_tokens`; unused tokens are returned when the response ends | docs |
+| Consequence | a `max_tokens` far above real output (for example the model maximum on every call) lowers how many requests fit in the tokens-per-minute quota, so requests are throttled earlier; AWS: "try reducing max_tokens to better approximate the size of your completions" | docs |
+| Burndown | output tokens count several times against the quota for recent Claude models (10x for Claude Sonnet 5, Opus 5 and Opus 5.5; the page lists each model) | docs |
+| Unset limit (LangChain) | `langchain-aws` 1.9.0 sends `max_tokens=1024` on InvokeModel for Anthropic models when none is set, and a model-level `max_tokens` overrides a per-call `bind(max_tokens=...)` | code, langchain_aws/llms/bedrock.py, read 2026-11-30 |
+
