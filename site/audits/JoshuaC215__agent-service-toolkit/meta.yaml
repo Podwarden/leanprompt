@@ -3,7 +3,9 @@ visibility: public
 commit: 3d771312f01d0397da3bc0cd2c2db8d4e1786128
 leanprompt: 0.1.0-dev.15
 date: 2026-11-28
-status: notified
+status: acknowledged
+summary: >-
+  The maintainer confirmed both points. The fixed date in the system prompts was fixed in pull request #411 (merged 2026-11-29); the Bedrock output limit is still open, and passing the stop reason on to the client is out of scope for the project.
 headline: "Bedrock replies stop at 1,024 tokens and a cut-off one is passed on as complete"
 subtitle: "A LangGraph, FastAPI and Streamlit template for agent services that builds the model for each of its many providers in one place."
 kind: Cut-off answer
@@ -15,6 +17,9 @@ illustration:
   alt: "A long paper ribbon has had its end cut off by scissors, the short piece sits in a sealed envelope and the offcut curls on the floor."
 maintainer:
   issue: https://github.com/JoshuaC215/agent-service-toolkit/issues/410
+  response: >-
+    The maintainer confirmed both points, fixed the date part in #411 and asked for a small pull request that sets the Bedrock output limit explicitly, with a test that checks the request body.
+  response_date: 2026-11-29
 # The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
 diagram:
   cap: "1,024 tokens on Bedrock, none set in the app"

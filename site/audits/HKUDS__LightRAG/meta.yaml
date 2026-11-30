@@ -3,9 +3,9 @@ visibility: public
 commit: b3ca0ddb13268c2fc081be5841782a099bfed814
 leanprompt: 0.1.0-dev.15
 date: 2026-11-28
-status: notified
+status: fixed
 summary: >-
-  Three small pull requests were opened: Bedrock cache marks and cache token metering (#4743, linked below), a warning on the retired Claude 3 helpers (#4744) and cached-token metering for the OpenAI Responses binding (#4745).
+  All three pull requests were merged on 2026-11-30: Bedrock cache marks and cache token metering (#4743, linked below), a warning on the retired Claude 3 helpers (#4744) and cached-token metering for the OpenAI Responses binding (#4745).
 headline: "The Bedrock system prompt has no cache mark, so every call pays in full"
 subtitle: "A graph-based retrieval library that meters tokens per call and already has an open pull request adding prompt caching to its Anthropic binding."
 kind: Cache never hits
@@ -18,6 +18,9 @@ illustration:
   alt: "A tall stack of cream paper sheets with the top sheet folded up stands beside a small unused brass tag lying on the desk."
 maintainer:
   pr: https://github.com/HKUDS/LightRAG/pull/4743
+  response: >-
+    The maintainers merged all three pull requests. On #4743 they added cache-write metering, a server option that turns the Bedrock cache point on, and documentation that it should be used for the extraction role only, since the query roles put retrieved context into the system prompt.
+  response_date: 2026-11-30
 # The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
 diagram:
   prompt: "Entity-extraction system prompt, about 1.5k tokens"

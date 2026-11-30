@@ -25,7 +25,8 @@
       "assumptions": "system prompt about 1.5k tokens (the maintainers' own tiktoken estimate in #4464), chunk 1,200 tokens, one gleaning call per chunk; Bedrock Claude model whose minimum is at or below 1,024 tokens",
       "verify": "Send two extraction calls within five minutes with cache_system_prompt=True and read usage.cacheReadInputTokens on the second; it is non-zero.",
       "model": "anthropic.claude-* on Bedrock",
-      "confirm": "How many extraction calls the deployment sends to a Bedrock Claude model with a 512 or 1,024 token cache minimum."
+      "confirm": "How many extraction calls the deployment sends to a Bedrock Claude model with a 512 or 1,024 token cache minimum.",
+      "fixed": true
     }
   ],
   "notes": [

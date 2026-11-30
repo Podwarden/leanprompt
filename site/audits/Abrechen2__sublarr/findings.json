@@ -26,7 +26,8 @@
       "estimate": "about 790 prompt tokens per call on a series with a full 100-term glossary; about 395k per 1,000 calls if half the calls run with one (estimate)",
       "assumptions": "about 8 tokens per 'source -> target' pair (estimated from character count, not tokenised); batch_size 15 and lookback 10 / lookahead 5 as in config_settings.py; 1 to 3 terms occur per batch; half of all calls carry a full glossary, which is a guess.",
       "verify": "Log tokens_in for one batch before and after on a series with 100 terms: it should drop by roughly the size of the terms that do not occur in the batch.",
-      "quote": "if glossary_entries:"
+      "quote": "if glossary_entries:",
+      "fixed": true
     },
     {
       "id": "trunc-retry",
@@ -50,7 +51,8 @@
       "estimate": "about 4k prompt and 4k output tokens per 1,000 calls if 1 percent of calls are cut off (estimate; the real rate is not known)",
       "assumptions": "1 percent of calls reach the cap; about 400 prompt and 400 output tokens per affected attempt; average call 800 prompt and 250 output tokens.",
       "verify": "Force a small cap on one batch: before, two calls end at the same cap and the batch is split; after, the second call carries a larger cap or the split happens at once.",
-      "quote": "resp_retry = self._attempt("
+      "quote": "resp_retry = self._attempt(",
+      "fixed": true
     },
     {
       "id": "claude-mark",

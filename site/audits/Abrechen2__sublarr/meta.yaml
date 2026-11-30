@@ -3,7 +3,9 @@ visibility: public
 commit: 76d1c0878efff6e6e8abfb424cc3c858f27bd3a5
 leanprompt: 0.1.0-dev.15
 date: 2026-11-28
-status: notified
+status: fixed
+summary: >-
+  The maintainer confirmed all three reported points and fixed them in release 1.22.0 (2026-11-29). The cache mark on the changing system block was not part of the report and is still open.
 headline: "Every subtitle batch carries the whole glossary, up to 100 terms"
 subtitle: >-
   A subtitle manager for Sonarr and Radarr that translates with hosted or local models, and
@@ -15,6 +17,9 @@ figure:
   unit: calls
 maintainer:
   issue: https://github.com/Abrechen2/sublarr/issues/258
+  response: >-
+    The maintainer confirmed all three points and fixed them in release 1.22.0: the hosted backends now send only the glossary terms that occur in the batch, a cut-off answer is retried once with twice the limit and then split, and the Claude and Gemini presets name current models.
+  response_date: 2026-11-29
 # The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
 diagram:
   ask: "Translate a batch of 15 subtitle lines"
