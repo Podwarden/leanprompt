@@ -1,0 +1,20 @@
+repo: https://github.com/HKUDS/DeepTutor
+visibility: public
+commit: 122cd9846e692fe8e5637815a626e906d4f7dc9c
+leanprompt: 0.1.0-dev.15
+date: 2026-11-29
+status: notified
+maintainer:
+  issue: https://github.com/HKUDS/DeepTutor/issues/3087
+headline: "Research and question loops send Claude no cache marks; every round pays in full"
+subtitle: "An open-source AI tutor with research, question and chat agents; its chat loop already sets cache marks for Claude, and its TypeScript engine flags cut-off answers."
+kind: Cache never hits
+figure:
+  finding: pc-labeled
+  label: of prompt read at full price on OpenRouter Claude profiles
+# The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
+diagram:
+  prompt: "System prompt, tool schemas and earlier rounds, resent"
+  cache: "No cache_control in these loops: nothing is reused"
+  bill: "about 1.8M full-price prompt tokens per 1,000 calls"
+  wrong: "Only the chat loop got cache marks; these loops did not"

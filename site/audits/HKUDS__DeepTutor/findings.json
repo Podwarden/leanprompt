@@ -1,0 +1,1212 @@
+{
+  "v": 1,
+  "unattended": true,
+  "average_call": {
+    "prompt_tokens": 12000,
+    "output_tokens": 800
+  },
+  "findings": [
+    {
+      "id": "pc-labeled",
+      "rule": "LP-PC-01",
+      "file": "deeptutor/runtime/agentic/labeled_step.py",
+      "line": 184,
+      "quote": "kwargs: dict[str, Any] = {",
+      "saves": "prefill",
+      "severity": "high",
+      "share": 0.15,
+      "tokens_per_1k": {
+        "uncached": 1800000,
+        "cache_write": 300000
+      },
+      "status": "frequency-unknown",
+      "confirm": "how many calls per 1,000 run through run_agentic_loop, run_labeled_step or the explorer loop on an OpenRouter profile whose model id starts with anthropic/ or claude (usage.sqlite3 rows with cache_read_input_tokens = 0 for those sources)",
+      "reach": "only OpenRouter profiles that route anthropic/ or claude models; native Anthropic bindings get marks in their provider",
+      "overlaps": [
+        "pc-explorer"
+      ],
+      "problem": "The research, question and page-index loops, and the context pre-pass, call chat.completions.create themselves and never add cache_control. The chat loop got its breakpoints in #2081; these paths did not. A Claude model reached through OpenRouter caches nothing on them, so every round of a tool loop pays full price for the system prompt, tool schemas and all earlier rounds.",
+      "change": "In run_labeled_step (and the explorer's _call_llm) call the same helper agent_loop._apply_prompt_caching uses: OpenAICompatProvider.supports_prompt_caching_for(model), the binding check, then OpenAICompatProvider._apply_cache_control(messages, tools, stable_history_end=False).",
+      "why": "Anthropic caches a prefix only at a cache_control breakpoint. A loop of N rounds re-sends a growing prefix N times; with marks, rounds 2..N read it at the cached rate instead of the full input rate.",
+      "estimate": "about 1.8M prompt tokens per 1,000 calls not served from cache on affected profiles (estimate)",
+      "assumptions": "average_call 12,000 prompt tokens; 30% of calls run through these loops; about 8,000 reusable tokens per such call (system, tools, earlier rounds); one write per loop priced at 1.25x. Only OpenRouter-Claude profiles are affected.",
+      "verify": "Run one research or question turn on an OpenRouter anthropic/ model: on the second and later rounds cache_read_input_tokens rises from 0 to about the size of the system prompt plus earlier rounds."
+    },
+    {
+      "id": "pc-explorer",
+      "rule": "LP-PC-01",
+      "file": "deeptutor/capabilities/explore_context/explorer.py",
+      "line": 428,
+      "quote": "client.chat.completions.create(**kwargs),",
+      "saves": "prefill",
+      "severity": "medium",
+      "share": 0.02,
+      "tokens_per_1k": {
+        "uncached": 240000,
+        "cache_write": 40000
+      },
+      "status": "frequency-unknown",
+      "confirm": "how many chat turns attach sources that trigger the explore_context pre-pass on an OpenRouter-Claude profile",
+      "reach": "only OpenRouter-Claude profiles, only turns with attached sources",
+      "problem": "The context pre-pass lays its first messages out so the bytes before the question are stable (_cache_shaped_messages says 'becomes a cache hit'), but its request carries no cache_control, so on an OpenRouter Claude profile the stable prefix is never cached.",
+      "change": "Apply the shared cache-marking helper to kwargs before the create call, as agent_loop does.",
+      "why": "The layout work only pays when the provider is told where the prefix ends.",
+      "estimate": "about 240k prompt tokens per 1,000 calls (estimate)",
+      "assumptions": "4% of calls are exploration rounds; about 6,000 reusable tokens each.",
+      "verify": "cache_read_input_tokens on the second round of an exploration is above 0."
+    }
+  ],
+  "notes": [
+    {
+      "title": "reason tool returns an answer cut off at max_tokens as if complete",
+      "rule": "LP-GE-12",
+      "severity": "medium",
+      "file": "deeptutor/tools/reason.py",
+      "line": 104,
+      "quote": "async for _c in llm_stream(",
+      "problem": "reason() streams with llm_stream and no StreamOutcome, then returns the joined text. A reply the provider stopped at the 4096-token default cap (hidden reasoning tokens count against it) goes back to the calling loop as a finished analysis. The TypeScript engine's model tool flags the same case with truncated: true (packages/chat-engine/src/tools/model-tool.ts:83).",
+      "change": "Pass outcome=StreamOutcome() to llm_stream and add outcome.truncated to the returned dict and the ToolResult metadata; optionally append a one-line note to the answer.",
+      "verify": "Set the solve max_tokens to 50, call reason, and check the result says truncated."
+    },
+    {
+      "title": "brainstorm tool returns an answer cut off at max_tokens as if complete",
+      "rule": "LP-GE-12",
+      "severity": "medium",
+      "file": "deeptutor/tools/brainstorm.py",
+      "line": 89,
+      "quote": "async for _c in llm_stream(",
+      "problem": "Same shape as reason: llm_stream with no StreamOutcome; the 2048-token default cap can end the idea list mid-item and the result is returned as complete.",
+      "change": "Same as reason: pass outcome=StreamOutcome() and report outcome.truncated.",
+      "verify": "Set the brainstorm max_tokens to 50 and check the result reports truncated."
+    },
+    {
+      "title": "Research note summary accepts a cut-off reply",
+      "rule": "LP-GE-12",
+      "severity": "low",
+      "file": "deeptutor/agents/research/pipeline.py",
+      "line": 1272,
+      "quote": "return content.strip() or cleaned[:600]",
+      "problem": "The non-streaming note call reads choices[0].message.content and never looks at finish_reason; a reply cut at the note budget becomes the stored note.",
+      "change": "Read response.choices[0].finish_reason and fall back to cleaned[:600] when it is a truncation reason (finish_was_truncated).",
+      "verify": "With the note budget set to 20 tokens the stored note equals the raw-answer fallback."
+    },
+    {
+      "title": "Question tool summarizer accepts a cut-off summary",
+      "rule": "LP-GE-12",
+      "severity": "low",
+      "file": "deeptutor/agents/question/pipeline.py",
+      "line": 1122,
+      "quote": "response_stream = await client.chat.completions.create(**kwargs)",
+      "problem": "The streamed summary is joined and passed forward; finish_reason is never read, so a summary cut at tool_summarizer.max_tokens (default 800) replaces the raw tool result.",
+      "change": "Track the last chunk's finish_reason and pass the raw tool result forward when it is a truncation reason.",
+      "verify": "With max_tokens 20 the raw result is passed forward and a notice is shown."
+    },
+    {
+      "title": "Context exploration accepts a cut-off investigation",
+      "rule": "LP-GE-12",
+      "severity": "low",
+      "file": "deeptutor/capabilities/explore_context/explorer.py",
+      "line": 327,
+      "quote": "investigation = result.text",
+      "problem": "_call_llm never reads finish_reason; a final round stopped at the loop max_tokens is injected into the answer as the investigation.",
+      "change": "Record finish_reason in _CallResult and, when truncated, fall back to the single pass or mark the briefing as partial.",
+      "verify": "With a tiny loop budget the briefing header says it is partial."
+    },
+    {
+      "title": "Cache writes are never recorded for OpenAI GPT-5.6+ or OpenRouter",
+      "rule": "LP-GE-11",
+      "severity": "medium",
+      "file": "deeptutor/services/llm/usage_frame.py",
+      "line": 146,
+      "quote": "creation = frame.get(\"cache_creation_input_tokens\")",
+      "problem": "usage_breakdown reads cache writes only from cache_creation_input_tokens (Anthropic's field). OpenAI's Responses usage reports input_tokens_details.cache_write_tokens and OpenRouter reports prompt_tokens_details.cache_write_tokens, and neither is read, so the usage ledger and the chat usage footer show no cache write column for them even though DeepTutor itself turns on explicit caching for GPT-5.6+ (openai_compat_provider.py:962), where writes cost 1.25x the input rate (checked on 2026-11-28).",
+      "change": "Read cache_write_tokens from input_tokens_details and prompt_tokens_details as a second source for counts['cache_creation_input_tokens'].",
+      "verify": "Feed usage_breakdown a frame with input_tokens_details.cache_write_tokens = 7000 and check cache_creation_input_tokens is 7000."
+    },
+    {
+      "title": "Cost summary prices every unlisted model as gpt-4o-mini and ignores cache pricing",
+      "rule": "LP-GE-11",
+      "severity": "low",
+      "file": "deeptutor/logging/stats/llm_stats.py",
+      "line": 56,
+      "quote": "return MODEL_PRICING.get(\"gpt-4o-mini\", {\"input\": 0.00015, \"output\": 0.0006})",
+      "problem": "get_pricing falls back to the gpt-4o-mini rate for any model not in a table of nine older ids, and UsageTracker.summary multiplies all prompt tokens, cached ones included, by that one input rate. The CLI prints the result as cost=$ (deeptutor_cli/common.py:385). The number is a rough estimate for a current model.",
+      "change": "Label the figure as an estimate, or return None for an unlisted model instead of a gpt-4o-mini price.",
+      "verify": "A claude-sonnet-5-5 run prints no cost or a labelled estimate."
+    },
+    {
+      "title": "Codex OAuth responses drop the usage the parser can read",
+      "rule": "LP-GE-11",
+      "severity": "low",
+      "file": "deeptutor/services/llm/provider_core/openai_codex_provider.py",
+      "line": 318,
+      "quote": "return await consume_sse(response, on_content_delta)",
+      "problem": "_request_codex calls consume_sse(response, on_content_delta) without on_provider_event, so the usage the Responses parser reads from response.completed (parsing.py, _response_usage) is discarded and LLMResponse carries no usage for this binding. Whether the ChatGPT endpoint sends usage is not established here.",
+      "change": "Pass an on_provider_event hook that keeps the usage event and return it on LLMResponse.",
+      "verify": "With a Codex profile the usage ledger records prompt and completion tokens for a call."
+    },
+    {
+      "title": "Codex path ignores max_tokens",
+      "rule": "LP-GE-17",
+      "severity": "low",
+      "file": "deeptutor/services/llm/provider_core/openai_codex_provider.py",
+      "line": 169,
+      "quote": "del max_tokens, temperature",
+      "problem": "chat() does del max_tokens, temperature, so the per-stage budgets and the truncation handling built on them do nothing on this binding. May be a limit of the endpoint; not checked.",
+      "change": "Document it next to the del, or forward max_output_tokens if the endpoint accepts it.",
+      "verify": "A tiny budget on a Codex profile either ends the reply early or the code comment says why not."
+    },
+    {
+      "title": "Anthropic thinking raises the configured output cap",
+      "rule": "LP-GE-17",
+      "severity": "low",
+      "file": "deeptutor/services/llm/provider_core/anthropic_provider.py",
+      "line": 454,
+      "quote": "kwargs[\"max_tokens\"] = max(max_tokens, budget + 4096)",
+      "problem": "With thinking on for the older (budget-token) families, max_tokens becomes max(max_tokens, budget + 4096), so a stage configured at a few hundred tokens (topic naming sends 60) is sent at 5,120 to 8,192 when a reasoning effort is set. Not confirmed that task calls carry an effort.",
+      "change": "Skip thinking for calls whose cap is below the minimum budget, or document the override.",
+      "verify": "Log the final max_tokens for complete(max_tokens=60) on a claude-sonnet-4-5 profile with effort medium."
+    },
+    {
+      "title": "Wizard fallback model lists name retired and deprecated OpenAI models",
+      "rule": "LP-GE-13",
+      "severity": "low",
+      "file": "deeptutor_cli/init_wizard.py",
+      "line": 63,
+      "quote": "\"openai\": (\"gpt-4o-mini\", \"gpt-4o\", \"o4-mini\", \"gpt-4.1\", \"gpt-4.1-mini\"),",
+      "problem": "The OpenAI fallback list (used when GET /models fails) offers o4-mini, retired 2026-10-23, and gpt-4o-mini, gpt-4o, gpt-4.1 and gpt-4.1-mini, listed as Deprecated for 2027-01-14 (OpenAI deprecations page, checked on 2026-11-28).",
+      "change": "Replace them with models the page lists as active.",
+      "verify": "Every id in LLM_FALLBACK_MODELS['openai'] is absent from the deprecations table."
+    },
+    {
+      "title": "Anthropic default model id is retired",
+      "rule": "LP-GE-13",
+      "severity": "high",
+      "file": "deeptutor/runtime/agentic/client.py",
+      "line": 347,
+      "quote": "default_model=config.model or \"claude-sonnet-4-20250514\",",
+      "problem": "claude-sonnet-4-20250514 is retired since 2026-06-15 (Anthropic deprecations page, checked on 2026-11-28); used when no model is configured.",
+      "change": "Already proposed in #2888.",
+      "verify": "See #2888.",
+      "known": {
+        "kind": "in-progress",
+        "url": "https://github.com/HKUDS/DeepTutor/pull/2888",
+        "note": "open PR that moves both Anthropic fallbacks to a current model"
+      }
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "Anthropic native provider (chat, chat_stream)",
+      "file": "deeptutor/services/llm/provider_core/anthropic_provider.py",
+      "line": 407,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/anthropic_provider.py:407",
+        "note": "system, last message and up to the remaining tool markers get ephemeral cache_control (max 4)"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/anthropic_provider.py:520",
+        "note": "input_tokens + cache_creation + cache_read summed into prompt_tokens",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/anthropic_provider.py:523",
+        "note": "cache_read_input_tokens and cache_creation_input_tokens kept separately"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/anthropic_provider.py:513",
+        "note": "stop_reason mapped (max_tokens -> length); callers act on it in loops, not in every tool"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/base.py:366",
+        "note": "3 delays 1,2,4 s on 408/429/5xx/transient markers; bounded"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/anthropic_provider.py:454",
+        "note": "max_tokens sent; raised to budget+4096 when thinking is on"
+      }
+    },
+    {
+      "binding": "OpenAI-compatible chat completions provider",
+      "file": "deeptutor/services/llm/provider_core/openai_compat_provider.py",
+      "line": 558,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/openai_compat_provider.py:558",
+        "note": "ephemeral cache_control for anthropic/ and claude ids on caching bindings (OpenRouter); other hosts cache automatically"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/openai_compat_provider.py:1030",
+        "note": "usage_breakdown keeps prompt_tokens as the total and reads cached_tokens",
+        "fact": "fetch:461bdb74"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "deeptutor/services/llm/provider_core/openai_compat_provider.py:1030",
+        "note": "cache reads kept; cache_write_tokens (OpenRouter prompt_tokens_details) is not read, see usage_frame.py:146",
+        "fact": "fetch:461bdb74"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/openai_compat_provider.py:1042",
+        "note": "finish_reason returned to callers"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/base.py:366",
+        "note": "bounded retries on transient errors; SDK max_retries=0"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/openai_compat_provider.py:572",
+        "note": "max_tokens or max_completion_tokens sent"
+      }
+    },
+    {
+      "binding": "OpenAI Responses path (wire_api responses)",
+      "file": "deeptutor/services/llm/provider_core/openai_compat_provider.py",
+      "line": 956,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/openai_compat_provider.py:962",
+        "note": "prompt_cache_options explicit mode with a breakpoint, native OpenAI GPT-5.6+ only"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/openai_responses/parsing.py:119",
+        "note": "input_tokens used as total, cached_tokens read",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "deeptutor/services/llm/provider_core/openai_responses/parsing.py:119",
+        "note": "cache reads kept; input_tokens_details.cache_write_tokens not read, writes are billed at 1.25x for GPT-5.6+",
+        "fact": "openai-prompt-caching"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/openai_responses/parsing.py:87",
+        "note": "map_finish_reason handles incomplete -> length"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/base.py:366",
+        "note": "same bounded policy; one retry without prompt_cache fields on rejection (openai_compat_provider.py:806)"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/openai_compat_provider.py:952",
+        "note": "max_output_tokens sent"
+      }
+    },
+    {
+      "binding": "Azure OpenAI provider (Responses)",
+      "file": "deeptutor/services/llm/provider_core/azure_openai_provider.py",
+      "line": 186,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "deeptutor/services/llm/provider_core/azure_openai_provider.py:142",
+        "note": "OpenAI caches implicit prefixes automatically on this API (openai-prompt-caching capture)"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/azure_openai_provider.py:186",
+        "note": "parse_response_output reads usage through usage_breakdown",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "deeptutor/services/llm/provider_core/azure_openai_provider.py:186",
+        "note": "cached_tokens kept, cache_write_tokens not read (only matters for models with write pricing)",
+        "fact": "openai-prompt-caching"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/azure_openai_provider.py:234",
+        "note": "finish_reason returned"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/base.py:366",
+        "note": "shared bounded retry"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/azure_openai_provider.py:142",
+        "note": "max_output_tokens sent"
+      }
+    },
+    {
+      "binding": "OpenAI Codex OAuth provider (ChatGPT Responses endpoint)",
+      "file": "deeptutor/services/llm/provider_core/openai_codex_provider.py",
+      "line": 296,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "deeptutor/services/llm/provider_core/openai_codex_provider.py:75",
+        "note": "sends prompt_cache_key; OpenAI caches implicit prefixes automatically"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "deeptutor/services/llm/provider_core/openai_codex_provider.py:318",
+        "note": "usage is not read at all: consume_sse is called without a provider-event hook",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "deeptutor/services/llm/provider_core/openai_codex_provider.py:318",
+        "note": "no usage recorded for this binding",
+        "fact": "openai-prompt-caching"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/openai_codex_provider.py:132",
+        "note": "finish_reason from the SSE terminal event returned"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "deeptutor/services/llm/provider_core/openai_codex_provider.py:104",
+        "note": "single request; 401 triggers a token refresh and an error telling the user to retry, not an automatic resend"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "deeptutor/services/llm/provider_core/openai_codex_provider.py:169",
+        "note": "del max_tokens, temperature: the cap is never sent"
+      }
+    },
+    {
+      "binding": "GitHub Copilot and CodeBuddy HTTP providers",
+      "file": "deeptutor/services/llm/provider_core/github_copilot_provider.py",
+      "line": 27,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "deeptutor/services/llm/provider_core/github_copilot_provider.py:27",
+        "note": "subclass of OpenAICompatProvider; explicit marks only for anthropic/claude ids on OpenRouter-style bindings, none configured here"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/openai_compat_provider.py:1030",
+        "note": "inherits usage_breakdown",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "deeptutor/services/llm/provider_core/openai_compat_provider.py:1030",
+        "note": "inherits: cache reads kept, cache_write_tokens not read",
+        "fact": "openai-prompt-caching"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/openai_compat_provider.py:1042",
+        "note": "inherited"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/base.py:366",
+        "note": "inherited bounded retry"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/github_copilot_provider.py:170",
+        "note": "max_tokens forwarded"
+      }
+    },
+    {
+      "binding": "Claude Code / CodeBuddy SDK bridge (local CLI SDK)",
+      "file": "deeptutor/services/llm/provider_core/sdk_bridge.py",
+      "line": 126,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "deeptutor/services/llm/provider_core/claude_code_provider.py:197",
+        "note": "the local SDK owns the request; the app sends no request body of its own"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/sdk_bridge.py:148",
+        "note": "input_tokens + cache_read + cache_creation summed",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/sdk_bridge.py:156",
+        "note": "both cache fields kept"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "deeptutor/services/llm/provider_core/sdk_bridge.py:91",
+        "note": "finish_reason is always stop; the SDK result is not mapped to length"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "deeptutor/services/llm/provider_core/claude_code_provider.py:270",
+        "note": "errors returned as a message; no automatic resend of the same request"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "deeptutor/services/llm/provider_core/claude_code_provider.py:202",
+        "note": "max_tokens is accepted by the signature; the local SDK sets its own limits"
+      }
+    },
+    {
+      "binding": "TypeScript provider bridge",
+      "file": "deeptutor/services/llm/provider_core/typescript_provider.py",
+      "line": 17,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "deeptutor/services/llm/provider_core/typescript_provider.py:17",
+        "note": "delegates to the TS chat engine (a separate row), no request built here"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "deeptutor/services/llm/provider_core/typescript_provider.py:193",
+        "note": "usage passed through from the TS result"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "deeptutor/services/llm/provider_core/typescript_provider.py:193",
+        "note": "passthrough"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/typescript_provider.py:192",
+        "note": "finishReason returned"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/typescript_provider.py:167",
+        "note": "retryDelaysMs forwarded to the engine"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/provider_core/typescript_provider.py:159",
+        "note": "max_tokens forwarded"
+      }
+    },
+    {
+      "binding": "Agentic client adapters (_ProviderOpenAIAdapter, key-rotating client)",
+      "file": "deeptutor/runtime/agentic/client.py",
+      "line": 208,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "deeptutor/runtime/agentic/client.py:208",
+        "note": "a thin shim over the SDK; marks are the callers' job (see the labeled_step row)"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "deeptutor/runtime/agentic/client.py:208",
+        "note": "no metering here"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "deeptutor/runtime/agentic/client.py:208",
+        "note": "no metering here"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "deeptutor/runtime/agentic/client.py:518",
+        "note": "finish_reason forwarded from the native provider"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "deeptutor/runtime/agentic/client.py:234",
+        "note": "429 rotates keys, bounded by key count"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "deeptutor/runtime/agentic/client.py:464",
+        "note": "max_tokens or max_completion_tokens passed through"
+      }
+    },
+    {
+      "binding": "Chat agent loop (agent_loop._call_llm)",
+      "file": "deeptutor/agents/loop/agent_loop.py",
+      "line": 1337,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "deeptutor/agents/loop/agent_loop.py:758",
+        "note": "_apply_prompt_caching since #2081"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "deeptutor/agents/loop/agent_loop.py:1151",
+        "note": "usage_breakdown",
+        "fact": "fetch:461bdb74"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "deeptutor/agents/loop/agent_loop.py:1151",
+        "note": "cache_write_tokens not read, see usage_frame.py:146",
+        "fact": "fetch:461bdb74"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "deeptutor/agents/loop/agent_loop.py:1222",
+        "note": "truncated rounds detected and handled"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "deeptutor/agents/loop/agent_loop.py:1355",
+        "note": "bounded _PROVIDER_RETRY_DELAYS"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "deeptutor/agents/loop/agent_loop.py:455",
+        "note": "max_tokens sent and recovery path exists"
+      }
+    },
+    {
+      "binding": "Labeled-step loops (research, question, page-index, run_agentic_loop)",
+      "file": "deeptutor/runtime/agentic/labeled_step.py",
+      "line": 460,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "deeptutor/runtime/agentic/labeled_step.py:184",
+        "note": "no cache_control added on the OpenAI-compatible path (finding pc-labeled)",
+        "finding": "pc-labeled"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "deeptutor/runtime/agentic/usage.py:35",
+        "note": "UsageTracker.add_from_response keeps prompt_tokens, which on OpenAI-shaped frames and on the native adapters already includes cached tokens; only the split is lost",
+        "fact": "fetch:461bdb74"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "deeptutor/runtime/agentic/usage.py:35",
+        "note": "cached share dropped by token_counts in this tracker",
+        "fact": "anthropic-prompt-caching"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "deeptutor/runtime/agentic/labeled_step.py:537",
+        "note": "finish_reason read and acted on (research pipeline.py:2435)"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "deeptutor/runtime/agentic/labeled_step.py:465",
+        "note": "one retry without stream_options, tools or images; bounded"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "deeptutor/runtime/agentic/labeled_step.py:184",
+        "note": "completion_kwargs carry max_tokens"
+      }
+    },
+    {
+      "binding": "Context exploration loop and briefing",
+      "file": "deeptutor/capabilities/explore_context/explorer.py",
+      "line": 428,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "deeptutor/capabilities/explore_context/explorer.py:428",
+        "note": "prefix laid out for caching but no mark sent (finding pc-explorer)",
+        "finding": "pc-explorer"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "deeptutor/capabilities/explore_context/explorer.py:385",
+        "note": "usage is estimated from characters, provider usage is never read",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "deeptutor/capabilities/explore_context/explorer.py:385",
+        "note": "no provider usage at all",
+        "fact": "anthropic-prompt-caching"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "deeptutor/capabilities/explore_context/explorer.py:327",
+        "note": "finish_reason never read, see note",
+        "note_ref": "explorer"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "deeptutor/capabilities/explore_context/explorer.py:428",
+        "note": "single attempt; failure falls back to the single pass"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "deeptutor/capabilities/explore_context/explorer.py:407",
+        "note": "loop max_tokens sent"
+      }
+    },
+    {
+      "binding": "Research note summariser (non-streaming)",
+      "file": "deeptutor/agents/research/pipeline.py",
+      "line": 1261,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "deeptutor/agents/research/pipeline.py:1261",
+        "note": "one-shot short prompt, no repeated prefix"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "deeptutor/agents/research/pipeline.py:1261",
+        "note": "usage of this call is not recorded",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "deeptutor/agents/research/pipeline.py:1261",
+        "note": "no usage recorded"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "deeptutor/agents/research/pipeline.py:1272",
+        "note": "finish_reason not read, see note"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "deeptutor/agents/research/pipeline.py:1273",
+        "note": "one attempt, falls back to raw text"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "deeptutor/agents/research/pipeline.py:1260",
+        "note": "note max_tokens sent"
+      }
+    },
+    {
+      "binding": "Question tool summariser (streaming)",
+      "file": "deeptutor/agents/question/pipeline.py",
+      "line": 1122,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "deeptutor/agents/question/pipeline.py:1122",
+        "note": "short one-shot prompt"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "deeptutor/runtime/agentic/usage.py:35",
+        "note": "record_streamed_usage -> token_counts keeps the prompt_tokens total, which already includes cached tokens on OpenAI-shaped frames",
+        "fact": "fetch:461bdb74"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "deeptutor/runtime/agentic/usage.py:35",
+        "note": "dropped",
+        "fact": "anthropic-prompt-caching"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "deeptutor/agents/question/pipeline.py:1130",
+        "note": "finish_reason not read, see note"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "deeptutor/agents/question/pipeline.py:1129",
+        "note": "one retry without stream_options"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "deeptutor/agents/question/pipeline.py:1109",
+        "note": "tool_summarizer_max_tokens sent"
+      }
+    },
+    {
+      "binding": "services.llm factory complete() / stream() helpers",
+      "file": "deeptutor/services/llm/factory.py",
+      "line": 397,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "deeptutor/services/llm/factory.py:397",
+        "note": "delegates to the provider rows above"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/metrics.py:108",
+        "note": "measure_provider_call uses usage_breakdown (cache reads kept)",
+        "fact": "fetch:461bdb74"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "deeptutor/services/llm/metrics.py:108",
+        "note": "cache_write_tokens not read, see usage_frame.py:146",
+        "fact": "fetch:461bdb74"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/factory.py:634",
+        "note": "stream() fills StreamOutcome when a caller passes one; complete() returns text only"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/factory.py:623",
+        "note": "bounded retry delays"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/factory.py:397",
+        "note": "caller max_tokens forwarded"
+      }
+    },
+    {
+      "binding": "reason and brainstorm tools",
+      "file": "deeptutor/tools/reason.py",
+      "line": 104,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "deeptutor/tools/reason.py:104",
+        "note": "single short call"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/metrics.py:108",
+        "note": "goes through the factory stream",
+        "fact": "fetch:461bdb74"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "deeptutor/services/llm/metrics.py:108",
+        "note": "cache_write_tokens not read",
+        "fact": "fetch:461bdb74"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "deeptutor/tools/reason.py:104",
+        "note": "no StreamOutcome passed, truncation not seen (note)",
+        "note_ref": "reason"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "deeptutor/services/llm/factory.py:623",
+        "note": "default factory retries"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "deeptutor/tools/reason.py:99",
+        "note": "get_token_limit_kwargs(model, max_tokens)"
+      }
+    },
+    {
+      "binding": "TypeScript chat engine (typescript-native, opt-in)",
+      "file": "packages/chat-engine/src/providers/chat-completions.ts",
+      "line": 78,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "packages/chat-engine/src/providers/chat-completions.ts:45",
+        "note": "chat completions body with no cache_control; opt-in engine, default is Python"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/chat-engine/src/providers/chat-completions.ts:131",
+        "note": "usage frame passed back whole to Python",
+        "fact": "fetch:461bdb74"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/chat-engine/src/providers/chat-completions.ts:131",
+        "note": "raw usage object kept",
+        "fact": "fetch:461bdb74"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/chat-engine/src/native/session.ts:213",
+        "note": "length/max_tokens handled as truncated"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/chat-engine/src/providers/chat-completions.ts:78",
+        "note": "2 retries at 500 and 1500 ms, only when nothing was observed"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/chat-engine/src/providers/chat-completions.ts:45",
+        "note": "completion options carry max_tokens"
+      }
+    },
+    {
+      "binding": "ts_engine one-shot completion (complete_native)",
+      "file": "deeptutor/runtime/ts_engine/completion.py",
+      "line": 10,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "deeptutor/runtime/ts_engine/completion.py:10",
+        "note": "tool-free one-shot"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "deeptutor/runtime/ts_engine/completion.py:38",
+        "note": "returns text only, no metering here"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "deeptutor/runtime/ts_engine/completion.py:38",
+        "note": "no metering"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "deeptutor/runtime/ts_engine/completion.py:38",
+        "note": "returns result['text']; finish reason dropped"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/chat-engine/src/providers/chat-completions.ts:78",
+        "note": "engine retry policy"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "deeptutor/runtime/ts_engine/completion.py:25",
+        "note": "max_tokens passed"
+      }
+    },
+    {
+      "binding": "Embedding adapters (OpenAI SDK, OpenAI-compatible HTTP, others)",
+      "file": "deeptutor/services/embedding/adapters/openai_compatible.py",
+      "line": 263,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "deeptutor/services/embedding/adapters/openai_compatible.py:263",
+        "note": "embedding endpoints have no prompt cache"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "deeptutor/services/embedding/adapters/openai_sdk.py:121",
+        "note": "embeddings report total tokens only"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "deeptutor/services/embedding/adapters/openai_sdk.py:121",
+        "note": "embedding endpoints have no prompt cache to split"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "deeptutor/services/embedding/adapters/openai_compatible.py:263",
+        "note": "no generation"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "deeptutor/services/embedding/adapters/openai_compatible.py:273",
+        "note": "429 retried up to 8 times with a 60 s minimum wait, deliberate (comment at :258), bounded"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "deeptutor/services/embedding/adapters/openai_compatible.py:263",
+        "note": "no output cap"
+      }
+    },
+    {
+      "binding": "Image generation adapter (chat completions with image modalities)",
+      "file": "deeptutor/services/imagegen/adapters/chat_completions.py",
+      "line": 61,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "deeptutor/services/imagegen/adapters/chat_completions.py:61",
+        "note": "single image request, no reused prefix"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "deeptutor/services/imagegen/adapters/chat_completions.py:61",
+        "note": "image output, no token metering"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "deeptutor/services/imagegen/adapters/chat_completions.py:61",
+        "note": "image requests report no cache fields to split"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "deeptutor/services/imagegen/adapters/chat_completions.py:61",
+        "note": "result is image bytes"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "deeptutor/services/imagegen/adapters/chat_completions.py:65",
+        "note": "a second post only for a documented compatibility fallback"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "deeptutor/services/imagegen/adapters/chat_completions.py:61",
+        "note": "no token cap"
+      }
+    },
+    {
+      "binding": "Voice, video generation and web-search provider adapters",
+      "file": "deeptutor/services/voice/adapters/openai_compat.py",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "speech, video and search APIs without chat prompts, caches or finish reasons; no token-metered LLM request body"
+    },
+    {
+      "binding": "Model-list probes (cloud_provider, local_provider)",
+      "file": "deeptutor/services/llm/cloud_provider.py",
+      "line": 92,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "GET model listing with a 30 s timeout, no generation request"
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "retired-gpt41",
+      "terms": "gpt-4.1,retire,deprecated model,vision-rag",
+      "files": [
+        "cookbook/pageindex-vision-rag.ipynb",
+        "pageindex/page_index_md.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#623",
+        "pr#622",
+        "commit#2e0f4dd3",
+        "issue#328",
+        "issue#329",
+        "pr#368",
+        "pr#367",
+        "pr#564",
+        "pr#703"
+      ],
+      "pr_file_hits": [
+        "#718",
+        "#717",
+        "#713",
+        "#711",
+        "#656",
+        "#623",
+        "#611",
+        "#610",
+        "#555",
+        "#548"
+      ],
+      "coverage": "issues 155, prs 544, discussions 16, commits 300, capped=False"
+    },
+    {
+      "finding": "summary-cut",
+      "terms": "finish_reason,truncated summary,length,cut off,max_tokens",
+      "files": [
+        "pageindex/utils.py"
+      ],
+      "before": null,
+      "matches": [
+        "issue#60",
+        "pr#21",
+        "issue#62",
+        "pr#63",
+        "issue#104",
+        "pr#434",
+        "issue#323",
+        "pr#590",
+        "pr#607",
+        "pr#353"
+      ],
+      "pr_file_hits": [
+        "#700",
+        "#688",
+        "#687",
+        "#352",
+        "#356",
+        "#659",
+        "#655",
+        "#622",
+        "#644",
+        "#623",
+        "#480",
+        "#572",
+        "#603",
+        "#581",
+        "#595",
+        "#590",
+        "#589",
+        "#566",
+        "#568",
+        "#565",
+        "#554",
+        "#552",
+        "#550",
+        "#541",
+        "#504",
+        "#507",
+        "#542"
+      ],
+      "coverage": "issues 155, prs 544, discussions 16, commits 300, capped=False"
+    },
+    {
+      "finding": "reason-truncation",
+      "terms": "reason tool truncated,brainstorm finish_reason length,max_tokens cut off,#1545 truncated",
+      "files": [
+        "deeptutor/tools/reason.py",
+        "deeptutor/tools/brainstorm.py"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [
+        "#3061"
+      ],
+      "coverage": "issues 484, prs 1500, discussions 45, commits 300, capped=True"
+    },
+    {
+      "finding": "no-cache-marks-loops",
+      "terms": "cache_control,prompt caching,OpenRouter claude cache,cache hit anthropic",
+      "files": [
+        "deeptutor/runtime/agentic/labeled_step.py",
+        "deeptutor/capabilities/explore_context/explorer.py",
+        "deeptutor/runtime/agentic/loop.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2085",
+        "pr#2081",
+        "issue#2078",
+        "pr#2358",
+        "discussion#653",
+        "pr#978",
+        "issue#2077",
+        "issue#2621",
+        "pr#2670"
+      ],
+      "pr_file_hits": [
+        "#2800",
+        "#2827",
+        "#3006"
+      ],
+      "coverage": "issues 484, prs 1500, discussions 45, commits 300, capped=True"
+    },
+    {
+      "finding": "retired-model-ids",
+      "terms": "o4-mini retired,gpt-4o deprecated,claude-sonnet-4-20250514,model retirement,deprecated models",
+      "files": [
+        "deeptutor_cli/init_wizard.py",
+        "deeptutor/runtime/agentic/client.py",
+        "deeptutor/services/llm/provider_core/anthropic_provider.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2888"
+      ],
+      "pr_file_hits": [
+        "#3032",
+        "#2827",
+        "#2724"
+      ],
+      "coverage": "issues 484, prs 1500, discussions 45, commits 300, capped=True"
+    },
+    {
+      "finding": "price-book",
+      "terms": "MODEL_PRICING,total_cost_usd,cost estimate pricing table,model pricing",
+      "files": [
+        "deeptutor/logging/stats/llm_stats.py",
+        "deeptutor/runtime/agentic/usage.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#1492",
+        "pr#2413"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 484, prs 1500, discussions 45, commits 300, capped=True"
+    },
+    {
+      "finding": "cache-write-tokens",
+      "terms": "cache_write_tokens,cache write,prompt_tokens_details,cache_creation_input_tokens OpenRouter",
+      "files": [
+        "deeptutor/services/llm/usage_frame.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2781",
+        "pr#978"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 484, prs 1500, discussions 45, commits 300, capped=True"
+    },
+    {
+      "finding": "codex-usage",
+      "terms": "codex usage,codex token usage,openai codex usage not recorded",
+      "files": [
+        "deeptutor/services/llm/provider_core/openai_codex_provider.py"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [
+        "#2827"
+      ],
+      "coverage": "issues 484, prs 1500, discussions 45, commits 300, capped=True"
+    },
+    {
+      "finding": "pc-labeled",
+      "terms": "cache_control,prompt caching,run_labeled_step cache,research cache hit,OpenRouter claude cache",
+      "files": [
+        "deeptutor/runtime/agentic/labeled_step.py",
+        "deeptutor/runtime/agentic/loop.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2085",
+        "pr#2081",
+        "issue#2078",
+        "pr#2358",
+        "discussion#653",
+        "pr#978",
+        "issue#2077",
+        "issue#2621",
+        "pr#2670"
+      ],
+      "pr_file_hits": [
+        "#2800"
+      ],
+      "coverage": "issues 484, prs 1500, discussions 45, commits 300, capped=True"
+    },
+    {
+      "finding": "pc-explorer",
+      "terms": "explore_context cache,context exploration cache_control,pre-pass cache",
+      "files": [
+        "deeptutor/capabilities/explore_context/explorer.py"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [
+        "#2827",
+        "#3006"
+      ],
+      "coverage": "issues 484, prs 1500, discussions 45, commits 300, capped=True"
+    }
+  ]
+}
