@@ -2,7 +2,7 @@
 id: LP-PC-01
 title: Put cache marks where the provider needs them
 skill: prefill-cache
-applies_to: [anthropic, openrouter, openai, deepinfra, gemini]
+applies_to: [anthropic, aws-bedrock, openrouter, openai, deepinfra, gemini]
 saves: prefill
 severity: high
 evidence: [E1]
@@ -14,6 +14,8 @@ On a provider that caches only at marks, put a cache mark at the end of each sta
 Anthropic caches a prefix only at a `cache_control` breakpoint, or with top-level automatic caching, which places one breakpoint for you. Without marks nothing is cached and every turn pays the full input price. Coding-agent sessions that sent no `cache_control` to an Anthropic model through a router cached 0 tokens on 29 turns, while sessions that set 3 breakpoints cached almost all of their reusable prefix (E1).
 
 Anthropic renders tools, then system, then messages. A read looks back from a mark for the longest prefix already written, so three marks cover a conversation: the last tool, the end of the system prompt, and the newest message. The breakpoint limit and the lookback limit are in [providers/anthropic.md](../../leanprompt/facts/providers/anthropic.md).
+
+Claude on Amazon Bedrock and Google Vertex needs marks too. Bedrock caches nothing for Claude without cache controls; the Converse API takes a `cachePoint` block instead of `cache_control`, and only on the models Bedrock lists for explicit caching ([providers/aws-bedrock.md](../../leanprompt/facts/providers/aws-bedrock.md)). Vertex's `rawPredict` takes the Anthropic body, marks included.
 
 A router does not add marks for you. OpenRouter forwards marks and translates them between dialects, so an OpenAI-shaped client that talks to an Anthropic or Gemini model through it still has to send them ([providers/openrouter.md](../../leanprompt/facts/providers/openrouter.md)). Automatic caches (OpenAI, DeepInfra, vLLM, SGLang) need no marks; recent OpenAI models and some DeepInfra models also accept optional explicit breakpoints with their own write price ([providers/openai.md](../../leanprompt/facts/providers/openai.md), [providers/deepinfra.md](../../leanprompt/facts/providers/deepinfra.md)). Gemini's explicit cache objects are a separate mechanism with storage billing ([providers/gemini.md](../../leanprompt/facts/providers/gemini.md)).
 
@@ -35,6 +37,15 @@ TS/JS:
 rg -n '@anthropic-ai/sdk|messages\.(create|stream)\(|cache_control|cacheControl' -g '*.{ts,tsx,js,mjs}'
 ```
 Shapes: `system: "..."` as a string; Vercel AI SDK calls to an Anthropic model with no `providerOptions: { anthropic: { cacheControl: ... } }` on any message; the reverse, marks keyed to one provider (`providerOptions.anthropic`) sent on calls whose model may be another explicit-cache provider (Alibaba's explicit-only Qwen models, MiniMax), which ignores them, so that traffic caches nothing (through Vercel AI Gateway, `providerOptions.gateway.caching: 'auto'` marks for each provider, [providers/vercel-ai-gateway.md](../../leanprompt/facts/providers/vercel-ai-gateway.md)); `fetch(".../v1/messages", ...)` bodies without `"cache_control"`.
+
+Bedrock and Vertex (any language):
+```
+rg -n 'converse\(|ConverseCommand|ConverseStream|/converse|cachePoint'
+rg -n 'rawPredict|streamRawPredict|AnthropicVertex|anthropic_version.*vertex'
+```
+Shapes: a Converse payload (`messages`, `system: [{text}]`, `inferenceConfig`, `toolConfig`) to a Claude model id with no `cachePoint` block anywhere; a Vertex `rawPredict` body that reuses the Anthropic request builder with no marks.
+
+A comment that says the cache works by itself is a lead, not proof: "keep the base prompt first so providers that prompt-cache hit the cache" next to an Anthropic call that sends no marks is the webbrain shape. The ordering is right and the marks are missing; OpenAI caches on its own, Anthropic does not.
 
 Go:
 ```
@@ -89,6 +100,25 @@ messages: [
   ...history,
 ]
 ```
+
+Bedrock Converse, Claude: the same three places, as blocks.
+
+```python
+POINT = {"cachePoint": {"type": "default"}}
+system = [{"text": SYSTEM_PROMPT}, POINT]                       # end of system (covers tools too)
+messages = [*history[:-1], {**history[-1], "content": [*history[-1]["content"], POINT]}]
+```
+
+Send a `cachePoint` only when the model id matches a row of the Bedrock table: build the match from that table, not from memory or a family pattern ("Your request must include the cache controls supported by the model and API").
+
+**Guards every mark fix needs.** Each one is a bug a maintainer found in a fix of ours (webbrain #3419):
+
+- Mark only blocks that can carry a mark: not `thinking` or `redacted_thinking`, not an empty text block. Walk back from the end to the last block that can.
+- Copy, never mutate. Blocks such as a PDF `document` are often shared with the stored history; set the mark on a copy at send time (LP-PC-06).
+- Respect marks already there. Look for them where they can be (top-level `cache_control`, `system`, `tools`, each message's blocks), never by searching the serialized body: a tool input can contain the key `cache_control`. If the request already places marks (a configured body with a `ttl`), keep them and stay within 4.
+- Send marks only to hosts that take them. An "Anthropic-compatible" server behind a custom base URL (a proxy, another vendor) may reject `cache_control`. Gate the marks on the provider's own host, or on an explicit setting.
+- Leave a gated system prompt alone. A subscription or OAuth path whose system prompt must start with a fixed preamble keeps its `system` exactly as it was; the mark on the newest message alone caches the tools and system in front of it.
+- Update the tests that pin the request body. A fix that turns string content into blocks changes every `assert.deepEqual(body.messages, ...)` in the project's tests. Find them (`rg -n "messages.*deepEqual|deepEqual.*messages|toEqual\(.*messages|requestBody\.(messages|system)"`) and change them in the same diff, then run the project's whole test command, not only the provider tests.
 
 To choose a longer lifetime, add the `ttl` field documented in [providers/anthropic.md](../../leanprompt/facts/providers/anthropic.md), and only where the break-even rule favours it.
 

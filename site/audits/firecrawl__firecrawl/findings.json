@@ -1,0 +1,478 @@
+{
+  "v": 1,
+  "unattended": true,
+  "average_call": {
+    "prompt_tokens": 4500,
+    "output_tokens": 900
+  },
+  "findings": [
+    {
+      "id": "retry-temp",
+      "rule": "LP-GE-05",
+      "file": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts",
+      "line": 1740,
+      "saves": "both",
+      "severity": "medium",
+      "share": 0.01,
+      "status": "frequency-unknown",
+      "confirm": "how often schema or crawler-options generation fails or yields an unsupported schema, from their logs",
+      "quote": "// temperature: temp,",
+      "problem": "Schema generation and crawler-options generation try up to three times, meant to be at temperatures 0, 0.1 and 0.3. The temperature is never sent (the line is commented out in one function and absent in the other, and generateCompletions does not read options.temperature), so each retry is the same request. Every error, including permanent ones, is retried.",
+      "change": "Either pass the temperature through to the request, or stop the loop after a failure that cannot change (a 4xx or an invalid key), and keep retries only for the unsupported-schema case.",
+      "why": "A retry that sends the same request at the default temperature costs a full call and mostly repeats the failure; a permanent error costs three calls instead of one.",
+      "estimate": "up to 2 extra small calls per failing schema or crawler-options generation; size is small",
+      "assumptions": "these two functions are rare paths and the prompts are about 400 to 900 tokens, so the share of the whole app is tiny",
+      "verify": "With a failing key or a stub that records requests, count requests: three identical ones today, one after the change.",
+      "tokens_per_1k": {
+        "prompt": 2000,
+        "output": 200
+      }
+    }
+  ],
+  "notes": [
+    {
+      "title": "The cost meter prices cached input tokens at the full input rate",
+      "file": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts",
+      "line": 519,
+      "rule": "LP-GE-11",
+      "severity": "medium",
+      "quote": "export function calculateCost(",
+      "problem": "calculateCost takes only input and output token counts and prices every input token at the full input price. The price book in model-prices.ts carries cache_read_input_token_cost for OpenAI models, but it is never used, and the cached share OpenAI reports is not read at any call site.",
+      "change": "Read the cached token count from the usage the SDK returns, pass it to calculateCost and price it at the cached-input rate; record it separately in costTracking.addCall.",
+      "why": "The cost meter and the cost limit it feeds overstate spend on calls that hit the cache, which are the repeated system prompts of the guard, summary and clean-content paths.",
+      "verify": "For one call with a cached prefix, the recorded cost matches the provider's bill for it."
+    },
+    {
+      "title": "Usage of a cut-off or fenced-JSON extraction call is not recorded in the cost meter",
+      "file": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts",
+      "line": 1125,
+      "rule": "LP-GE-11",
+      "severity": "low",
+      "quote": "if (error.finishReason === \"length\") {",
+      "problem": "When generateObject fails with finishReason 'length', the code throws without calling costTracking.addCall, so the tokens of that billed call are missing from the meter. The fenced-JSON branch just below builds a usage object from error.usage and also never records it. The prompt injection guard handles the same case by recording error.usage in its catch block.",
+      "change": "Call costTracking.addCall with error.usage before throwing, as promptInjectionGuard.ts does.",
+      "verify": "Force a length stop and check that costTracking has one call with the provider's token counts."
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "generateCompletions: generateObject (extract, summary, clean content, schema and crawler-options generation)",
+      "file": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts",
+      "line": 1027,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:1027",
+        "note": "OpenAI prompt caching is implicit (fact openai-prompt-caching: 'Only implicit caching is supported' for earlier models); nothing to mark"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:1070",
+        "note": "inputTokens is read and multiplied by the full input price; cached_tokens (a part of input_tokens per fact) is never separated",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:1070",
+        "note": "Only input and output tokens are forwarded to costTracking.addCall; the cached share is dropped although the price book has cache_read_input_token_cost",
+        "note_ref": "cost-cache"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:1125",
+        "note": "finishReason 'length' on NoObjectGeneratedError throws OUTPUT_LIMIT_MESSAGE; usage of that failed call is not recorded",
+        "note_ref": "cost-failed"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:1702",
+        "note": "generateSchemaFromPrompt and generateCrawlerOptionsFromPrompt loop 3 times; temperature is never passed, so the three requests are identical",
+        "finding": "retry-temp"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:1027",
+        "note": "no maxOutputTokens is sent; getModelLimits exists but only gates performCleanContent"
+      }
+    },
+    {
+      "binding": "generateCompletions: no-object generateText (+ fallback retryModel)",
+      "file": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts",
+      "line": 693,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:693",
+        "note": "OpenAI prompt caching is implicit (fact openai-prompt-caching: 'Only implicit caching is supported' for earlier models); nothing to mark"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:733",
+        "note": "inputTokens is read and multiplied by the full input price; cached_tokens (a part of input_tokens per fact) is never separated",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:733",
+        "note": "Only input and output tokens are forwarded to costTracking.addCall; the cached share is dropped although the price book has cache_read_input_token_cost",
+        "note_ref": "cost-cache"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:693",
+        "note": "result.finishReason is not read; a cut-off text is returned as the extract"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:764",
+        "note": "fallback goes to a different model (gpt-4.1-mini) on a quota or 'rate limit' message, not an identical request"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:693",
+        "note": "no maxOutputTokens sent"
+      }
+    },
+    {
+      "binding": "repairText: generateText JSON repair",
+      "file": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts",
+      "line": 925,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:925",
+        "note": "OpenAI prompt caching is implicit (fact openai-prompt-caching: 'Only implicit caching is supported' for earlier models); nothing to mark"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:938",
+        "note": "inputTokens is read and multiplied by the full input price; cached_tokens (a part of input_tokens per fact) is never separated",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:938",
+        "note": "Only input and output tokens are forwarded to costTracking.addCall; the cached share is dropped although the price book has cache_read_input_token_cost",
+        "note_ref": "cost-cache"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:925",
+        "note": "output is parsed by the caller; a cut-off repair would fail parsing and surface as an error"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:925",
+        "note": "one repair call per parse failure, bounded by the SDK"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts:925",
+        "note": "no maxOutputTokens sent"
+      }
+    },
+    {
+      "binding": "promptInjectionGuard classifyChunk: generateObject",
+      "file": "apps/api/src/scraper/scrapeURL/lib/promptInjectionGuard.ts",
+      "line": 122,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "apps/api/src/scraper/scrapeURL/lib/promptInjectionGuard.ts:122",
+        "note": "OpenAI prompt caching is implicit (fact openai-prompt-caching: 'Only implicit caching is supported' for earlier models); nothing to mark"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/lib/promptInjectionGuard.ts:137",
+        "note": "inputTokens is read and multiplied by the full input price; cached_tokens (a part of input_tokens per fact) is never separated",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/lib/promptInjectionGuard.ts:137",
+        "note": "Only input and output tokens are forwarded to costTracking.addCall; the cached share is dropped although the price book has cache_read_input_token_cost",
+        "note_ref": "cost-cache"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/lib/promptInjectionGuard.ts:122",
+        "note": "finishReason is not read; a cut-off verdict throws NoObjectGeneratedError and fails open (documented in the file)"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/lib/promptInjectionGuard.ts:122",
+        "note": "each chunk is classified once; failure fails open without retry"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/lib/promptInjectionGuard.ts:122",
+        "note": "no maxOutputTokens sent; the verdict schema is two small fields"
+      }
+    },
+    {
+      "binding": "query performDirectQuoteQuery: generateText",
+      "file": "apps/api/src/scraper/scrapeURL/transformers/query.ts",
+      "line": 219,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/query.ts:219",
+        "note": "OpenAI prompt caching is implicit (fact openai-prompt-caching: 'Only implicit caching is supported' for earlier models); nothing to mark"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/query.ts:238",
+        "note": "inputTokens is read and multiplied by the full input price; cached_tokens (a part of input_tokens per fact) is never separated",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/query.ts:238",
+        "note": "Only input and output tokens are forwarded to costTracking.addCall; the cached share is dropped although the price book has cache_read_input_token_cost",
+        "note_ref": "cost-cache"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/query.ts:219",
+        "note": "finishReason not read; a cut-off index list fails JSON.parse and the call returns null"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/query.ts:219",
+        "note": "one call; no retry in this function"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/query.ts:219",
+        "note": "no maxOutputTokens sent"
+      }
+    },
+    {
+      "binding": "query performFreeformQuery: generateText over a model chain",
+      "file": "apps/api/src/scraper/scrapeURL/transformers/query.ts",
+      "line": 358,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/query.ts:358",
+        "note": "OpenAI prompt caching is implicit (fact openai-prompt-caching: 'Only implicit caching is supported' for earlier models); nothing to mark"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/query.ts:375",
+        "note": "inputTokens is read and multiplied by the full input price; cached_tokens (a part of input_tokens per fact) is never separated",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/query.ts:375",
+        "note": "Only input and output tokens are forwarded to costTracking.addCall; the cached share is dropped although the price book has cache_read_input_token_cost",
+        "note_ref": "cost-cache"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/query.ts:358",
+        "note": "finishReason not read; a cut-off answer is returned as the answer"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/query.ts:358",
+        "note": "the chain moves to the next, different model on failure"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "apps/api/src/scraper/scrapeURL/transformers/query.ts:358",
+        "note": "no maxOutputTokens sent"
+      }
+    },
+    {
+      "binding": "generic-ai openai provider (createOpenAI, o3-mini via chat())",
+      "file": "apps/api/src/lib/generic-ai.ts",
+      "line": 29,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "apps/api/src/lib/generic-ai.ts:29",
+        "note": "OpenAI prompt caching is implicit (fact openai-prompt-caching: 'Only implicit caching is supported' for earlier models); nothing to mark"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "apps/api/src/lib/generic-ai.ts:29",
+        "note": "provider factory only; usage is counted at the call sites listed above",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "apps/api/src/lib/generic-ai.ts:29",
+        "note": "provider factory only; no counters here"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "apps/api/src/lib/generic-ai.ts:29",
+        "note": "provider factory only; reads no reply"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "apps/api/src/lib/generic-ai.ts:29",
+        "note": "provider factory only; sends no request itself"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "apps/api/src/lib/generic-ai.ts:29",
+        "note": "provider factory only; sets no cap"
+      }
+    },
+    {
+      "binding": "generic-ai ollama provider (createOllama)",
+      "file": "apps/api/src/lib/generic-ai.ts",
+      "line": 76,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "apps/api/src/lib/generic-ai.ts:76",
+        "note": "self-hosted Ollama; no cache marker exists in the request"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "apps/api/src/lib/generic-ai.ts:76",
+        "note": "factory only; usage counted at the call sites above"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "apps/api/src/lib/generic-ai.ts:76",
+        "note": "factory only; no counters here"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "apps/api/src/lib/generic-ai.ts:76",
+        "note": "factory only; reads no reply"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "apps/api/src/lib/generic-ai.ts:76",
+        "note": "factory only; no request"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "apps/api/src/lib/generic-ai.ts:76",
+        "note": "factory only; no cap"
+      }
+    },
+    {
+      "binding": "ai-usage-telemetry withUsageTelemetry middleware",
+      "file": "apps/api/src/lib/ai-usage-telemetry.ts",
+      "line": 47,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "wraps doGenerate and only copies x_search counts from the response body onto a span; it makes no request of its own"
+    },
+    {
+      "binding": "model-prices.ts price book",
+      "file": "apps/api/src/lib/model-prices.ts",
+      "line": 81,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "a data table of prices; how the meter uses it is audited in the calculateCost finding and the generateObject row"
+    },
+    {
+      "binding": "SDKs, scraper engines, queues, billing, other apps/*",
+      "file": "apps/api/src/service/core-parts.ts",
+      "line": 267,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "outside the brief's LLM-only scope; no model request is built in them (provider registry only)"
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "retry-temp",
+      "terms": "temperature,generateSchemaFromPrompt,retry,crawler options",
+      "files": [
+        "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts"
+      ],
+      "before": null,
+      "matches": [
+        "discussion#3171",
+        "pr#4937",
+        "pr#5066",
+        "pr#5033",
+        "pr#5573",
+        "pr#5716",
+        "pr#5842",
+        "pr#5943",
+        "issue#5956",
+        "pr#5960"
+      ],
+      "pr_file_hits": [
+        "#6114",
+        "#5542",
+        "#5758",
+        "#5614",
+        "#5619"
+      ],
+      "coverage": "issues 106, prs 1500, discussions 77, commits 300, capped=True"
+    },
+    {
+      "finding": "cost-cache",
+      "terms": "calculateCost,cached tokens,cache_read_input_token_cost,cost tracking",
+      "files": [
+        "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts",
+        "apps/api/src/lib/model-prices.ts"
+      ],
+      "before": null,
+      "matches": [
+        "pr#5120",
+        "pr#4824",
+        "pr#5124",
+        "pr#5030",
+        "pr#5125",
+        "pr#5173",
+        "pr#5619"
+      ],
+      "pr_file_hits": [
+        "#6114",
+        "#5542",
+        "#5758",
+        "#5614",
+        "#5619"
+      ],
+      "coverage": "issues 106, prs 1500, discussions 77, commits 300, capped=True"
+    },
+    {
+      "finding": "cost-failed",
+      "terms": "NoObjectGeneratedError,usage,cost tracking,finishReason length",
+      "files": [
+        "apps/api/src/scraper/scrapeURL/transformers/llmExtract.ts"
+      ],
+      "before": null,
+      "matches": [
+        "pr#4824",
+        "discussion#4336",
+        "pr#5938",
+        "issue#6098",
+        "pr#6099",
+        "pr#6113",
+        "pr#4894",
+        "pr#5004",
+        "pr#5120",
+        "pr#5291"
+      ],
+      "pr_file_hits": [
+        "#6114",
+        "#5542",
+        "#5758",
+        "#5614",
+        "#5619"
+      ],
+      "coverage": "issues 106, prs 1500, discussions 77, commits 300, capped=True"
+    }
+  ]
+}

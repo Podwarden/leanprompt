@@ -1,0 +1,20 @@
+repo: https://github.com/firecrawl/firecrawl
+visibility: public
+commit: 73aea360cd271c5b55a24634995c277a61e6a2b9
+leanprompt: 0.1.0-dev.15
+date: 2026-11-29
+status: notified
+maintainer:
+  issue: https://github.com/firecrawl/firecrawl/issues/6138
+headline: "Retries meant to try new temperatures resend the same request each time"
+subtitle: "A web scraping and search API for AI agents; its prompt-injection guard already records the usage of calls that error out."
+kind: Retry loop
+figure:
+  finding: retry-temp
+  label: of extra calls when schema or crawler-options generation errors
+# The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
+diagram:
+  request: "Schema generation call; the temperature is never sent"
+  reply: "Any error, or a schema the model cannot use"
+  then: "Loop retries at 0.1, then 0.3: the same request again"
+  wrong: "The temperature line is commented out, so all three calls match"

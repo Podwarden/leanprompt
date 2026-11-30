@@ -22,6 +22,8 @@ Skip vendored and generated code (`node_modules/`, `.venv/`, `vendor/`, `dist/`,
 | LlamaIndex | Python, TS/JS | `llama_index.llms`, `from llama_index.core import Settings`, `Settings.llm`, `llamaindex`, `.complete(`, `.chat(`, `as_query_engine(`, `as_chat_engine(` | The LLM class configured in `Settings` |
 | LiteLLM | Python | `import litellm`, `litellm.completion(`, `litellm.acompletion(`, `litellm.batch_completion(`, `Router(`; a LiteLLM proxy is reached through the `openai` SDK with a `base_url` on the proxy | The `model` string prefix (`anthropic/`, `openai/`, `gemini/`, `hosted_vllm/` ...) |
 | Vercel AI SDK | TS/JS | `from "ai"`, `generateText(`, `streamText(`, `generateObject(`, `streamObject(`, `@ai-sdk/openai`, `@ai-sdk/anthropic`, `@ai-sdk/google`, `@openrouter/ai-sdk-provider` | The provider package and model passed to `model:` |
+| Amazon Bedrock | Python, TS/JS, Go, raw HTTP | `boto3.client("bedrock-runtime")`, `.converse(`, `.converse_stream(`, `.invoke_model(`, `@aws-sdk/client-bedrock-runtime`, `ConverseCommand`, `InvokeModelCommand`; a hand-signed SigV4 `fetch` to `bedrock-runtime.<region>.amazonaws.com/model/<id>/converse` | Bedrock ([providers/aws-bedrock.md](../../providers/aws-bedrock.md)); the model id says which family |
+| Google Vertex (Claude) | any | `:rawPredict`, `:streamRawPredict`, `publishers/anthropic/models/`, `anthropic_version: "vertex-2023-10-16"` | Anthropic body on Vertex |
 
 Agent frameworks built on these (CrewAI, AutoGen, the OpenAI Agents SDK, Mastra, Pydantic AI and others) end in one of the shapes above; search for the framework's agent or model class, then find where it sets the model and the base URL.
 
