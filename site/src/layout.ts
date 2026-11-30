@@ -24,6 +24,10 @@ export interface PageSpec {
   ogType?: "website" | "article";
   /** ISO date for article:published_time. */
   published?: string;
+  /** ISO date for article:modified_time. */
+  modified?: string;
+  /** Structured data (schema.org) written as JSON-LD; a BreadcrumbList is added for pages with crumbs. */
+  jsonLd?: Record<string, unknown>[];
   /** Not for search engines (the 404 page). */
   noindex?: boolean;
   /** Extra class on <main>. */
@@ -83,14 +87,29 @@ ${items}
 
 function crumbs(spec: PageSpec): string {
   if (!spec.crumbs) return "";
-  const trail: [string, string][] = [["leanprompt", ""], ...spec.crumbs, [spec.crumbLabel ?? spec.title, spec.key]];
-  const li = trail
+  const li = trail(spec)
     .map(([label, key], i) => {
       const cur = i === trail.length - 1 ? ' aria-current="page"' : "";
       return `<li><a href="${url(key)}"${cur}>${e(label)}</a></li>`;
     })
     .join("");
   return `  <nav class="crumbs" aria-label="Breadcrumb"><div class="wrap"><ol>${li}</ol></div></nav>\n`;
+}
+
+/** The trail of a page as [label, key] pairs, home first, the page itself last. */
+function trail(spec: PageSpec): [string, string][] {
+  return [["leanprompt", ""], ...(spec.crumbs ?? []), [spec.crumbLabel ?? spec.title, spec.key]];
+}
+
+/** JSON-LD for a script element: `<` is escaped so no value can close the tag. */
+export const ldScript = (data: unknown): string => `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, "\\u003c")}</script>`;
+
+function breadcrumbLd(spec: PageSpec): Record<string, unknown> {
+  return {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: trail(spec).map(([name, key], i) => ({ "@type": "ListItem", position: i + 1, name, item: canonical(key) })),
+  };
 }
 
 export function page(spec: PageSpec, asset: AssetUrl): string {
@@ -103,6 +122,8 @@ export function page(spec: PageSpec, asset: AssetUrl): string {
   const twImageAlt = spec.ogImage ? `\n  <meta name="twitter:image:alt" content="${e(spec.ogImage.alt)}">` : "";
   const robots = spec.noindex ? '  <meta name="robots" content="noindex">\n' : "";
   const canonLink = spec.noindex ? "" : `  <link rel="canonical" href="${canon}">\n  <meta property="og:url" content="${canon}">\n`;
+  const modified = spec.modified ? `  <meta property="article:modified_time" content="${e(spec.modified)}">\n` : "";
+  const ld = [...(spec.jsonLd ?? []), ...(spec.crumbs && !spec.noindex ? [breadcrumbLd(spec)] : [])].map((d) => `  ${ldScript(d)}\n`).join("");
   const published = spec.published ? `  <meta property="article:published_time" content="${e(spec.published)}">\n` : "";
   return `<!DOCTYPE html>
 <html lang="en">
@@ -111,12 +132,13 @@ export function page(spec: PageSpec, asset: AssetUrl): string {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${e(fullTitle)}</title>
   <meta name="description" content="${e(spec.description)}">
-${robots}${canonLink}  <meta property="og:type" content="${spec.ogType ?? "website"}">
+${robots}${spec.noindex ? "" : '  <meta name="robots" content="index, follow, max-image-preview:large">\n'}${canonLink}  <meta property="og:type" content="${spec.ogType ?? "website"}">
   <meta property="og:site_name" content="LM Warden">
   <meta property="og:title" content="${e(fullTitle)}">
   <meta property="og:description" content="${e(spec.description)}">
   <meta property="og:image" content="${ogImage}">${ogImageMeta}
-${published}  <meta name="twitter:card" content="summary_large_image">
+${published}${modified}  <meta property="og:locale" content="en_US">
+  <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="${e(fullTitle)}">
   <meta name="twitter:description" content="${e(spec.description)}">
   <meta name="twitter:image" content="${ogImage}">${twImageAlt}
@@ -125,7 +147,7 @@ ${published}  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="${asset("icon.svg")}" type="image/svg+xml">
   <link rel="alternate" type="application/atom+xml" title="leanprompt news" href="${BASE}news/feed.xml">
   <link rel="preload" href="${asset("fonts/mona-sans-vf.woff2")}" as="font" type="font/woff2" crossorigin>
-  <script src="${asset("theme.js")}"></script>
+${ld}  <script src="${asset("theme.js")}"></script>
   <link rel="stylesheet" href="${asset("site.css")}">
 </head>
 <body>
@@ -159,6 +181,7 @@ ${crumbs(spec)}${spec.body}
       <li><a href="${url("install")}">Install</a></li>
       <li><a href="${url("news/changelog")}">Changelog</a></li>
       <li><a href="${BASE}llms.txt">llms.txt</a></li>
+      <li><a href="${BASE}llms-full.txt">llms-full.txt</a></li>
       <li><a href="${BASE}news/feed.xml">News feed</a></li>
       ${LMWARDEN_LINKS.map(([href, label]) => `<li><a href="${href}">${label}</a></li>`).join("")}
     </ul>

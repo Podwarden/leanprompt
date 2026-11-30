@@ -2,39 +2,37 @@
 
 **Get more from every LLM call your app makes.**
 
-Effective, efficient and affordable: your coding assistant makes prompts cacheable, cuts dead weight, stops wasted output and speeds up first tokens, without changing the answers. leanprompt is a set of skills for coding agents, by the LM Warden Team. It is not a prompt-compression library, and it works on the app the assistant is building, not on the assistant's own bill.
-
-**We audited 32 open-source apps that call LLMs. Every one had a problem, and 26 pay for tokens they do not need.** [See the audits](https://lmwarden.com/leanprompt/audits/).
+Skills for your coding agent, by the LM Warden Team, that find where an LLM-powered app pays for tokens it does not need, then fix it with a diff you approve.
 
 [![license: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![ci](https://github.com/Podwarden/leanprompt/actions/workflows/ci.yml/badge.svg)](https://github.com/Podwarden/leanprompt/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/leanprompt)](https://www.npmjs.com/package/leanprompt)
-[![status: pre-release](https://img.shields.io/badge/status-pre--release-orange)](docs/install.md)
-<!-- pending: this repo's own leanprompt badge, once .leanprompt/score.json is committed from a measured run -->
 
-From your project root:
+| Without leanprompt | With leanprompt |
+|---|---|
+| <img width="420" alt="The leanprompt audit page for the dated-chat example before the fix: one finding at app.ts line 11, where the system prompt starts with the current time; an estimate of 6.7 million tokens per 1,000 calls that the cache could have served; static score 46" src="docs/assets/readme-without.webp"> | <img width="420" alt="The leanprompt audit page for the same example after the fix: no open findings, 1 finding fixed, static score 100" src="docs/assets/readme-with.webp"> |
+
+**[See what it found in 36 public apps](https://lmwarden.com/leanprompt/audits/)**: 225 problems, each with the commit it ran on and a diagram of the mistake (page checked 2026-11-30).
+
+From your project root, then reload your coding agent and type `/leanprompt audit`:
 
 ```
 npx leanprompt install
 ```
 
-It needs Node 20.19 or newer. It finds the assistants you use, asks whether to install for this project or for all your projects, shows every file it will write, and asks before writing.
+leanprompt is pre-release. It needs Node 20.19 or newer, shows every file it will write and asks before writing. Works with Claude Code, Codex, Cursor, OpenCode and any agent that reads `AGENTS.md` (`$leanprompt audit` in Codex). Other routes, including the Claude Code plugin: [docs/install.md](docs/install.md).
 
-Reload your assistant, then type `/leanprompt init` (`$leanprompt init` in Codex).
+Your app calls an LLM on every request, and the bill grows with traffic. Somewhere a timestamp sits on the first line of the system prompt, so the provider cache never reuses what follows it. Or a cut-off answer is sent again unchanged, or the whole history is resent on every turn. Nothing errors, so nobody notices until the invoice. leanprompt reads your code, lists every LLM call, ranks where it loses tokens and time, and shows the diff for each fix. It works on the app your assistant is building, not on the assistant's own bill, and it is not a prompt-compression library. Built by the LM Warden Team.
 
-Works with Claude Code, Codex, Cursor, OpenCode and any agent that reads `AGENTS.md`. In Claude Code you can install the plugin instead, inside a session: `/plugin marketplace add Podwarden/leanprompt`, then `/plugin install leanprompt@leanprompt`; then the command is `/leanprompt:leanprompt`, or `/leanprompt` when no other command has that name ([docs/install.md](docs/install.md)).
+The example above is [`examples/dated-chat`](examples/dated-chat/README.md), audited before and after one fix: the time moves from the top of the prompt to the newest message. Both pages show estimates from the code, not measurements; `/leanprompt measure` turns a fix into a before and after number.
 
-| Without leanprompt | With leanprompt |
-|---|---|
-| ![The leanprompt audit page for the dated-chat example before the fix: one place where the app pays for tokens it does not need, at app.ts line 11, where the system prompt starts with the current time; an estimate of 6.7 million tokens per 1,000 calls that the cache could have served; static score 46](https://github.com/Podwarden/leanprompt/raw/main/docs/assets/readme-without.webp) | ![The leanprompt audit page for the same example after the fix: no open findings, 1 finding fixed, static score 100](https://github.com/Podwarden/leanprompt/raw/main/docs/assets/readme-with.webp) |
+## What we found in 36 public apps
 
-The same example app, [`examples/dated-chat`](examples/dated-chat/README.md), audited before and after one fix. Before, the system prompt starts with the time to the second, so no call can reuse the handbook that follows it. After, the time moves to the newest message and the prompt head stays the same on every call. Both pages show estimates from the code, not measurements; `/leanprompt measure` turns a fix into a before and after number.
+We run leanprompt on popular public repositories and publish what it finds at **[lmwarden.com/leanprompt/audits](https://lmwarden.com/leanprompt/audits/)**. As of 2026-11-30 the page lists 36 audited apps and 225 problems: prompts the cache can never reuse, cut-off answers sent again, whole histories resent each turn, and a default model the provider has already shut down. The figures are estimates from reading the code, not measurements. We tell the maintainers first, and maintainers have already fixed findings upstream in several, for example:
 
-## 26 of 32 audited apps pay for tokens they do not need
-
-We run leanprompt on popular public repositories and publish what it finds at **[lmwarden.com/leanprompt/audits](https://lmwarden.com/leanprompt/audits/)**. As of 2026-11-28, each of the 32 apps audited had at least one problem in how it calls an LLM. In 26 of them it costs tokens: prompts the cache can never reuse, cut-off answers sent again unchanged, whole histories resent on every turn. Others break outright, such as a default model the provider has already shut down. Two projects have fixed theirs since.
-
-Each audit names the commit and the leanprompt version it ran on, draws the mistake as a diagram and links the maintainers' issue. The token figures are estimates from reading the code, not measurements.
+- [HKUDS/LightRAG](https://lmwarden.com/leanprompt/audits/hkuds__lightrag/): merged all three of our pull requests on 2026-11-30 (Bedrock cache marks and metering, a retired-model warning, cached-token metering for the OpenAI Responses binding).
+- [Abrechen2/sublarr](https://lmwarden.com/leanprompt/audits/abrechen2__sublarr/): fixed three reported points in release 1.22.0.
+- [yihong0618/bilingual_book_maker](https://lmwarden.com/leanprompt/audits/yihong0618__bilingual_book_maker/): the retry of a cut-off batch was fixed in pull request #590, merged 2026-11-27.
 
 ## Commands
 

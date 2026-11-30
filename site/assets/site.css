@@ -58,6 +58,7 @@ a{color:var(--ink);text-decoration:underline;text-decoration-color:var(--link-li
 a:hover{text-decoration-color:var(--amber)}
 :focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:2px}
 code,pre{font-family:var(--mono)}
+body{overflow-wrap:break-word}
 :where(p,li,td,th,dd,figcaption,h2,h3) code{font-size:.92em;overflow-wrap:anywhere}
 img{display:block;max-width:100%;height:auto}
 .wrap{width:min(100% - 2*var(--gutter),var(--max));margin-inline:auto}
@@ -338,3 +339,24 @@ td.a-right,th.a-right{text-align:right}
 .audit-sort button:hover{border-color:var(--ink-2)}
 .audit-sort button[aria-pressed="true"]{background:var(--amber);border-color:var(--amber);color:var(--amber-ink);font-weight:620}
 .audit-sort button:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+
+/* Audited open-source projects: a grid of logo tiles, each a link to the project's audit page. */
+.logos-sec .logos-note{color:var(--ink-2);margin:10px 0 20px}
+.logos-sec{padding-block:44px}
+.prose>.logos-block{max-width:none;margin:0 0 36px}
+.logos-block h2{font-size:var(--t-h3)}
+.logo-strip{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media (min-width:640px){.logo-strip{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (min-width:1000px){.logo-strip{grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}}
+.logo-strip li{margin:0 !important;padding:0 !important;max-width:none !important;list-style:none}
+.lt{display:flex;align-items:center;gap:10px;min-height:64px;height:100%;padding:10px 12px;border:1px solid var(--rule);border-radius:var(--r);background:var(--plate);text-decoration:none;color:var(--ink)}
+.lt:hover{border-color:var(--ink-2)}
+.lt:hover .lt-name{text-decoration:underline;text-decoration-color:var(--amber);text-underline-offset:.2em}
+.lt-logo,.lt-mono{flex:none;width:44px;height:44px;border-radius:8px}
+.lt-logo{display:block;background:#fff;object-fit:cover}
+.lt-mono{display:grid;place-items:center;background:var(--plate-2);border:1px solid var(--rule);color:var(--ink-2);font-weight:700;font-size:1.25rem;line-height:1}
+.lt-text{min-width:0;display:flex;flex-direction:column;gap:2px}
+.lt-name{font-size:var(--t-small);font-weight:600;line-height:1.25;overflow-wrap:break-word}
+.lt-owner{display:block;font-weight:400;font-size:.875rem;color:var(--ink-2);overflow-wrap:anywhere}
+.lt-stars{font-size:.875rem;color:var(--ink-2)}
+.prose .logo-strip{padding:0 !important;margin:0 !important;max-width:none}

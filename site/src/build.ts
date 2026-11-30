@@ -30,6 +30,7 @@ import { BADGES, STATUS_TEXT, badgeOf, bigNumberOf, formatStars, loadAudits, loa
 import { renderDiagram } from "./diagram.js";
 import { page, type AssetUrl, type PageSpec } from "./layout.js";
 import { clip, escapeHtml as e, plain, renderMarkdown } from "./markdown.js";
+import { LOGOS_NOTE, listed, loadLogos, logoStrip } from "./logos.js";
 import { loadPosts, loadReleases } from "./news.js";
 import { BASE, CONTACT, ORIGIN, REPO, canonical, ruleKey, url } from "./paths.js";
 
@@ -122,6 +123,10 @@ export function buildSite(root: string): Site {
       `<meta property="og:title" content="${e(o.title)}">`,
       `<meta property="og:description" content="${e(o.description)}">`,
       `<meta property="og:url" content="${canonical(key)}">`,
+      `<meta property="og:image" content="${/^audits\/[^/]+\/report$/.test(key) ? canonical(key.replace(/\/report$/, "")) + OG_FILE : canonical("") + "assets/og-image.png"}">`,
+      `<meta name="twitter:card" content="summary_large_image">`,
+      `<meta name="twitter:title" content="${e(o.title)}">`,
+      `<meta name="twitter:description" content="${e(o.description)}">`,
       `<link rel="icon" href="${asset("icon.svg")}" type="image/svg+xml">`,
     ].join("\n");
     out = out.replace(/<title>[\s\S]*?<\/title>/, `<title>${e(o.title)}</title>\n${head}`);
@@ -168,6 +173,16 @@ export function buildSite(root: string): Site {
   const posts = loadPosts(root);
   const audits = loadAudits(root, ruleIds, noteRuleIds);
   const stars = loadStars(root);
+  const logos = loadLogos(root);
+  const logoSection = (id: string, limit?: number) => {
+    const inner = `<h2 id="${id}">Audited open-source projects</h2>
+      <p class="small logos-note">${e(LOGOS_NOTE)}</p>
+      ${logoStrip(audits, stars, logos, asset, limit)}`;
+    return limit
+      ? `<section class="sec logos-sec" aria-labelledby="${id}">\n    <div class="wrap">\n      ${inner}\n    </div>\n  </section>`
+      : `<section class="logos-block" aria-labelledby="${id}">\n      ${inner}\n</section>`;
+  };
+  const HOME_LOGOS = 12;
   /** " · ★ 18.5k" after a repository name, with the day the count was read in its title. */
   const starsTag = (a: Audit) => {
     const n = starsOf(a, stars);
@@ -203,6 +218,16 @@ ${bigNumber(a)}
     description:
       "Skills for coding assistants that make your app's prompts cacheable, cut dead weight and stop wasted output without changing the answers, plus a CLI to measure the result.",
     mainClass: "home",
+    jsonLd: [
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          { "@type": "WebSite", "@id": `${canonical("")}#website`, url: canonical(""), name: "leanprompt", description: pkg.description, inLanguage: "en", publisher: { "@id": `${ORIGIN}/#organization` } },
+          { "@type": "Organization", "@id": `${ORIGIN}/#organization`, name: "LM Warden", url: `${ORIGIN}/`, sameAs: ["https://github.com/Podwarden", "https://podwarden.com"] },
+          { "@type": "SoftwareApplication", "@id": `${canonical("")}#software`, name: "leanprompt", url: canonical(""), description: pkg.description, applicationCategory: "DeveloperApplication", operatingSystem: "Any with Node.js 20.19 or newer", softwareVersion: pkg.version, license: "https://www.apache.org/licenses/LICENSE-2.0", codeRepository: REPO, offers: { "@type": "Offer", price: "0", priceCurrency: "USD" }, publisher: { "@id": `${ORIGIN}/#organization` } },
+        ],
+      },
+    ],
     body: `  <section class="hero" aria-labelledby="hero-title">
     <div class="wrap">
       <h1 id="hero-title">Get more from every LLM call your app makes.</h1>
@@ -215,7 +240,7 @@ ${bigNumber(a)}
       <p class="works"><span class="works-h">Works with</span> Claude Code, Codex, Cursor, OpenCode and any agent that reads <code>AGENTS.md</code>.</p>
     </div>
   </section>
-
+${listed(audits, stars).length ? `\n  ${logoSection("logos-title", HOME_LOGOS)}\n` : ""}
   <section class="sec pair-sec" aria-labelledby="pair-title">
     <div class="wrap">
       <h2 id="pair-title">One example app, before and after one fix</h2>
@@ -243,7 +268,7 @@ ${
       <ul class="audit-cards home-audit-cards">
 ${homeAudits.map((a) => auditCard(a, "h3")).join("\n")}
       </ul>
-      <p><a class="more" href="${url("audits")}">See all ${auditCount} audits</a></p>
+      <p><a class="more" href="${url("audits")}">See all ${auditCount} audits and every audited project</a></p>
     </div>
   </section>
 `
@@ -444,6 +469,9 @@ ${news.map((n) => `<li><time datetime="${n.date}">${n.date}</time><div><a href="
   files.set("leanprompt/news/feed.xml", atom(news));
 
   // --- Audits
+  /** The last day the audit page changed: its date, or the maintainers' response if later. */
+  const modifiedOf = (a: Audit) => [a.meta.date, a.meta.maintainer?.response_date].filter((d): d is string => !!d).sort().pop()!;
+
   const auditOrder = sortBySeverity(audits);
   const real = audits.filter((a) => a.meta.status !== "demo");
   const problems = real.reduce(
@@ -473,7 +501,7 @@ ${stat(reported, "reported to the maintainers")}${planned ? `\n${stat(planned, "
       `${audits.length ? strip : ""}
 <p class="lede">What a leanprompt audit finds in public repositories. Each audit names the commit and the leanprompt version it ran on, and links the maintainers’ issue and response. The figures are estimates from reading the code, not measurements.</p>
 <p>We tell the maintainers before an audit is published. Where a repository has no public channel for it, the audit page says so. ${CORRECTIONS_LINE.replace("open an issue", `<a href="${REPO}/issues/new" rel="noopener">open an issue</a>`).replace(CONTACT, `<a href="mailto:${CONTACT}">${CONTACT}</a>`)}</p>
-${audits.length ? `<div class="audit-sort" role="group" aria-label="Sort the audits" hidden><span>Sort by</span><button type="button" data-sort="severity" aria-pressed="true">Severity</button><button type="button" data-sort="stars" aria-pressed="false">Stars</button><button type="button" data-sort="date" aria-pressed="false">Recent</button></div>
+${listed(audits, stars).length ? `${logoSection("logos-title")}\n` : ""}${audits.length ? `<div class="audit-sort" role="group" aria-label="Sort the audits" hidden><span>Sort by</span><button type="button" data-sort="severity" aria-pressed="true">Severity</button><button type="button" data-sort="stars" aria-pressed="false">Stars</button><button type="button" data-sort="date" aria-pressed="false">Recent</button></div>
 <ul class="audit-cards">\n${auditOrder.map((a) => auditCard(a)).join("\n")}\n</ul>` : "<p>No audits yet.</p>"}`,
     ),
   });
@@ -590,10 +618,29 @@ ${corrections}`;
         crumbLabel: `${m.owner}/${m.name}`,
         ogType: "article",
         published: m.date,
+        modified: modifiedOf(a),
+        jsonLd: [
+          {
+            "@context": "https://schema.org",
+            "@type": "TechArticle",
+            headline: clip(m.headline ?? auditTitle(a), 110),
+            description: clip(`${m.headline ? `${m.headline}. ` : ""}An audit of ${m.owner}/${m.name}'s LLM calls, estimated from the code at commit ${short} with leanprompt ${m.leanprompt} on ${m.date}.`),
+            url: canonical(key),
+            mainEntityOfPage: canonical(key),
+            image: canonical(key) + OG_FILE,
+            datePublished: m.date,
+            dateModified: modifiedOf(a),
+            inLanguage: "en",
+            author: { "@type": "Organization", name: "LM Warden Team", url: `${ORIGIN}/` },
+            publisher: { "@type": "Organization", name: "LM Warden", url: `${ORIGIN}/` },
+            isPartOf: { "@type": "WebSite", name: "leanprompt", url: canonical("") },
+            ...(priv ? {} : { about: { "@type": "SoftwareSourceCode", name: `${m.owner}/${m.name}`, codeRepository: m.repo } }),
+          },
+        ],
         ogImage: { url: canonical(key) + OG_FILE, width: OG_WIDTH, height: OG_HEIGHT, alt: `${m.headline ?? auditTitle(a)} (audit of ${m.owner}/${m.name})` },
         body: article(e(m.headline ?? auditTitle(a)), body, undefined, { h1Class: "audit-h1" }),
       },
-      m.date,
+      modifiedOf(a),
     );
     const html = renderReport({ findings: a.findings, score, rules, project: `${m.owner}/${m.name}`, version: m.leanprompt, ...(a.average_call ? { average_call: a.average_call } : {}), ...(a.kvsig ? { kvsig: a.kvsig } : {}), ...(a.notes ? { notes: a.notes } : {}), ...(a.unattended ? { unattended: true } : {}), ...(a.gateway ? { gateway: true } : {}), ...(a.run !== undefined ? { run: a.run } : {}) });
     emitReport(`${key}/report`, html, {
@@ -641,6 +688,8 @@ ${corrections}`;
       .map((p) => `  <url><loc>${canonical(p.key)}</loc>${p.lastmod ? `<lastmod>${p.lastmod}</lastmod>` : ""}</url>`)
       .join("\n")}\n</urlset>\n`,
   );
+  files.set("leanprompt/robots.txt", robots());
+  files.set("leanprompt/llms-full.txt", llmsFull(read, pkg.description, rulePages, audits));
   files.set("leanprompt/llms.txt", llms(pkg.description, rulePages, exampleNames, audits, posts));
   return { files, pages };
 }
@@ -730,6 +779,35 @@ ${entries}
 `;
 }
 
+/** robots.txt for this section: everything is open to crawlers, and the sitemap is named. lmwarden.com's own robots.txt (at the site root) must carry the same Sitemap line. */
+export const robots = (): string => `User-agent: *\nAllow: /\n\nSitemap: ${ORIGIN}${BASE}sitemap.xml\n`;
+
+/** One plain-text file for language models: the main docs as written, the rules and each audit's summary. */
+function llmsFull(read: (p: string) => string, description: string, rules: RulePage[], audits: Audit[]): string {
+  const strip = (md: string) => md.replace(/^---[\s\S]*?\n---\n/, "").trim();
+  const docs: [string, string][] = [
+    ["README.md", ""],
+    ["docs/how-it-works.md", "how-it-works"],
+    ["docs/install.md", "install"],
+    ["docs/score.md", "score"],
+  ];
+  const parts = [`# leanprompt\n\n> ${description}\n\nThe full text of the main pages of ${ORIGIN}${BASE} for language models. The short index is ${ORIGIN}${BASE}llms.txt. Source: ${REPO}`];
+  for (const [file, key] of docs) parts.push(`<!-- ${canonical(key)} -->\n\n${strip(read(file))}`);
+  parts.push(`## Rules\n\n${rules.map((r) => `- ${r.id}: ${r.title} (${r.skill}; saves ${r.saves}; severity ${r.severity}) ${canonical(ruleKey(r.id))}`).join("\n")}`);
+  if (audits.length) {
+    const items = audits.map((a) => {
+      const m = a.meta;
+      const lines = [`### ${auditTitle(a)}`, `${canonical(`audits/${a.slug}`)}`, `Project: ${m.owner}/${m.name}${m.visibility === "private" ? " (private repository, published with the maintainers' permission)" : ` ${m.repo}`}. Commit ${m.commit.slice(0, 7)}, leanprompt ${m.leanprompt}, audited ${m.date}. Status: ${STATUS_TEXT[m.status]}.`];
+      if (m.subtitle) lines.push(m.subtitle);
+      if (m.summary) lines.push(m.summary);
+      lines.push("Every figure is an estimate from reading the code, not a measurement.");
+      return lines.join("\n\n");
+    });
+    parts.push(`## Audits\n\nAudits of public repositories. The figures are estimates from reading the code, not measurements.\n\n${items.join("\n\n")}`);
+  }
+  return parts.join("\n\n") + "\n";
+}
+
 function llms(description: string, rules: RulePage[], examples: string[], audits: Audit[], posts: { slug: string; title: string; description: string }[]): string {
   const l = (key: string, title: string, text: string) => `- [${title}](${canonical(key)}): ${text}`;
   return `# leanprompt
@@ -759,6 +837,7 @@ ${examples.map((n) => `- [${n}](${canonical(`examples/${n}`)})`).join("\n")}
 ${audits.length ? `\n## Audits\n\n${audits.map((a) => l(`audits/${a.slug}`, auditTitle(a), `${a.meta.repo} at ${a.meta.commit.slice(0, 7)}, ${a.meta.date}, leanprompt ${a.meta.leanprompt}; estimates from the code, not measurements`)).join("\n")}\n` : ""}${posts.length ? `\n## News\n\n${posts.map((p) => l(`news/${p.slug}`, p.title, p.description)).join("\n")}\n` : ""}
 ## Optional
 
+- [Full text](${ORIGIN}${BASE}llms-full.txt): the main docs, the rule list and every audit summary in one plain-text file
 - [Changelog](${canonical("news/changelog")}): every release, newest first
 - [LM Warden](${ORIGIN}/llms.txt): the self-hosted LLM server by the same team
 `;

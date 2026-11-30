@@ -1,0 +1,125 @@
+{
+  "checked": "2026-11-30",
+  "owners": {
+    "666ghj": {
+      "type": "User"
+    },
+    "abi": {
+      "type": "User"
+    },
+    "Abrechen2": {
+      "type": "User"
+    },
+    "assafelovic": {
+      "type": "User"
+    },
+    "AsyncFuncAI": {
+      "type": "Organization",
+      "file": "asyncfuncai.png"
+    },
+    "Azure-Samples": {
+      "type": "Organization",
+      "file": "azure-samples.png"
+    },
+    "basecamp": {
+      "type": "Organization",
+      "file": "basecamp.png"
+    },
+    "ChatGPTBox-dev": {
+      "type": "Organization",
+      "file": "chatgptbox-dev.png"
+    },
+    "ChatGPTNextWeb": {
+      "type": "Organization",
+      "file": "chatgptnextweb.png"
+    },
+    "duanyytop": {
+      "type": "User"
+    },
+    "every-app": {
+      "type": "Organization",
+      "file": "every-app.png"
+    },
+    "firecrawl": {
+      "type": "Organization",
+      "file": "firecrawl.png"
+    },
+    "HKUDS": {
+      "type": "Organization",
+      "file": "hkuds.jpg"
+    },
+    "hystax": {
+      "type": "Organization",
+      "file": "hystax.png"
+    },
+    "iamajmeena": {
+      "type": "User"
+    },
+    "icereed": {
+      "type": "User"
+    },
+    "infinmalum": {
+      "type": "Organization",
+      "file": "infinmalum.png"
+    },
+    "JoshuaC215": {
+      "type": "User"
+    },
+    "keinsaasforever": {
+      "type": "Organization",
+      "file": "keinsaasforever.png"
+    },
+    "KristopherKubicki": {
+      "type": "User"
+    },
+    "Mintplex-Labs": {
+      "type": "Organization",
+      "file": "mintplex-labs.png"
+    },
+    "Nutlope": {
+      "type": "User"
+    },
+    "OpenMontageInc": {
+      "type": "Organization",
+      "file": "openmontageinc.png"
+    },
+    "Podwarden": {
+      "type": "User"
+    },
+    "SamurAIGPT": {
+      "type": "Organization",
+      "file": "samuraigpt.png"
+    },
+    "seratch": {
+      "type": "User"
+    },
+    "shareAI-lab": {
+      "type": "Organization",
+      "file": "shareai-lab.jpg"
+    },
+    "sqlchat": {
+      "type": "Organization",
+      "file": "sqlchat.png"
+    },
+    "Usagi-org": {
+      "type": "Organization",
+      "file": "usagi-org.jpg"
+    },
+    "VectifyAI": {
+      "type": "Organization",
+      "file": "vectifyai.png"
+    },
+    "webbrain-one": {
+      "type": "User"
+    },
+    "wendy7756": {
+      "type": "User"
+    },
+    "wyattlindsey": {
+      "type": "User"
+    },
+    "yihong0618": {
+      "type": "User"
+    }
+  }
+}

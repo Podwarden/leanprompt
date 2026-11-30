@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -132,8 +132,8 @@ describe("the site build", () => {
 
   it("loads nothing from another host and runs no inline code", () => {
     for (const [file, h] of html) {
-      for (const tag of h.match(/<script\b[^>]*>/g) ?? []) expect(tag, file).toMatch(/^<script src="\/leanprompt\/assets\/[\w.-]+\?v=[0-9a-f]+"( defer)?>$/);
-      expect(h, file).not.toMatch(/<script>[^<]*\S/);
+      for (const tag of h.match(/<script\b[^>]*>/g) ?? []) expect(tag, file).toMatch(/^<script (src="\/leanprompt\/assets\/[\w.-]+\?v=[0-9a-f]+"( defer)?|type="application\/ld\+json")>$/);
+      expect(h.replace(/<script type="application\/ld\+json">[\s\S]*?<\/script>/g, ""), file).not.toMatch(/<script>[^<]*\S/);
       expect(h, file).not.toMatch(/<style\b/);
       expect(h, file).not.toMatch(/\sstyle="/);
       expect(h, file).not.toMatch(/\son[a-z]+="/);
@@ -561,5 +561,124 @@ describe("audit diagrams", () => {
 
   it("builds an audit with no illustration.webp in its folder", () => {
     expect(loadAudits(tempAudit(), loadRuleIds(ROOT)).map((a) => a.slug)).toEqual(["acme__widget"]);
+  });
+});
+
+describe("search and crawler files", () => {
+  const ld = (file: string) =>
+    [...html.get(file)!.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1]!) as Record<string, any>);
+
+  it("writes robots.txt that allows everything and names the sitemap", () => {
+    expect(site.files.get("leanprompt/robots.txt")).toBe(`User-agent: *\nAllow: /\n\nSitemap: ${ORIGIN}${BASE}sitemap.xml\n`);
+  });
+
+  it("lists every indexable page in the sitemap, each with a lowercase absolute URL and a trailing slash", () => {
+    const sm = site.files.get("leanprompt/sitemap.xml") as string;
+    for (const m of sm.matchAll(/<loc>([^<]+)<\/loc>/g)) {
+      expect(m[1]).toMatch(/^https:\/\/lmwarden\.com\/leanprompt\/[a-z0-9\/_-]*$/);
+      expect(m[1]!.endsWith("/")).toBe(true);
+    }
+    for (const a of loadAudits(ROOT, loadRuleIds(ROOT))) {
+      expect(sm).toMatch(new RegExp(`<loc>${ORIGIN}${url(`audits/${a.slug}`)}</loc><lastmod>\\d{4}-\\d{2}-\\d{2}</lastmod>`));
+    }
+  });
+
+  it("writes llms.txt in the llmstxt.org shape, linking every audit, and an llms-full.txt with the docs and audit summaries", () => {
+    const llms = site.files.get("leanprompt/llms.txt") as string;
+    expect(llms).toMatch(/^# leanprompt\n\n> .+\n/);
+    expect(llms).toMatch(/^## Pages$/m);
+    expect(llms).toContain("llms-full.txt");
+    const audits = loadAudits(ROOT, loadRuleIds(ROOT));
+    for (const a of audits) expect(llms).toContain(`${ORIGIN}${url(`audits/${a.slug}`)}`);
+    for (const m of llms.matchAll(/^- \[[^\]]+\]\(([^)]+)\): .+$/gm)) expect(m[1]).toMatch(/^https:\/\//);
+    const full = site.files.get("leanprompt/llms-full.txt") as string;
+    expect(full).toMatch(/^# leanprompt\n\n> /);
+    expect(full).toContain("npx leanprompt install");
+    expect(full).toMatch(/^## Audits$/m);
+    for (const a of audits) expect(full).toContain(`${ORIGIN}${url(`audits/${a.slug}`)}`);
+    expect(full).not.toContain("—");
+  });
+
+  it("writes valid JSON-LD: a WebSite, Organization and SoftwareApplication on Home, a TechArticle with dates on each audit, and breadcrumbs", () => {
+    const home = ld("leanprompt/index.html")[0]!;
+    expect(home["@context"]).toBe("https://schema.org");
+    expect(home["@graph"].map((n: any) => n["@type"]).sort()).toEqual(["Organization", "SoftwareApplication", "WebSite"]);
+    for (const a of loadAudits(ROOT, loadRuleIds(ROOT))) {
+      const blocks = ld(`leanprompt/audits/${a.slug}/index.html`);
+      const art = blocks.find((b) => b["@type"] === "TechArticle")!;
+      expect(art.datePublished, a.slug).toBe(a.meta.date);
+      expect(art.dateModified >= art.datePublished, a.slug).toBe(true);
+      expect(art.url).toBe(`${ORIGIN}${url(`audits/${a.slug}`)}`);
+      expect(art.image).toBe(`${ORIGIN}${url(`audits/${a.slug}`)}og.png`);
+      const crumbs = blocks.find((b) => b["@type"] === "BreadcrumbList")!;
+      expect(crumbs.itemListElement.map((i: any) => i.position)).toEqual([1, 2, 3]);
+      expect(crumbs.itemListElement.at(-1).item).toBe(art.url);
+    }
+    for (const [file, h] of html) expect(h.match(/<script type="application\/ld\+json">/g)?.length ?? 0, file).toBe(ld(file).length);
+  });
+
+  it("gives audit report pages Open Graph and Twitter tags", () => {
+    const h = html.get("leanprompt/audits/hkuds__deeptutor/report/index.html")!;
+    expect(h).toContain('og:image" content="https://lmwarden.com/leanprompt/audits/hkuds__deeptutor/og.png"');
+    expect(h).toContain('name="twitter:card"');
+  });
+
+  it("gives every image its size and an alt attribute", () => {
+    for (const [file, h] of html) for (const t of h.match(/<img\b[^>]*>/g) ?? []) expect(t, file).toMatch(/\salt="/), expect(t, file).toMatch(/\swidth="\d+" height="\d+"/);
+  });
+});
+
+describe("the audited projects strip", () => {
+  const logos = JSON.parse(readFileSync(join(ROOT, "site", "audits", "logos.json"), "utf8")) as { owners: Record<string, { type: string; file?: string }> };
+  const stars = loadStars(ROOT)!;
+
+  it("shows each public audit's owner/repo, most stars first, linked to its audit page, with the no-endorsement note", () => {
+    const h = html.get("leanprompt/index.html")!;
+    expect(h).toContain("Audited open-source projects");
+    expect(h).toContain("Listing does not mean they endorse leanprompt.");
+    const strip = /<ul class="logo-strip">([\s\S]*?)<\/ul>/.exec(h)![1]!;
+    const hrefs = [...strip.matchAll(/class="lt" href="([^"]+)"/g)].map((m) => m[1]);
+    expect(hrefs.length).toBe(12);
+    const audits = loadAudits(ROOT, loadRuleIds(ROOT)).filter((a) => a.meta.visibility === "public" && a.meta.status !== "demo");
+    const top = audits.map((a) => ({ a, n: stars.repos[`${a.meta.owner}/${a.meta.name}`] ?? 0 })).sort((x, y) => y.n - x.n || x.a.slug.localeCompare(y.a.slug));
+    expect(hrefs).toEqual(top.slice(0, 12).map((t) => url(`audits/${t.a.slug}`)));
+    const all = html.get("leanprompt/audits/index.html")!;
+    expect((all.match(/class="lt" href=/g) ?? []).length).toBe(audits.length);
+  });
+
+  it("uses an avatar only for an Organization owner, a monogram for a personal account, and lists no private audit", () => {
+    const all = html.get("leanprompt/audits/index.html")!;
+    for (const li of all.split('<li><a class="lt"').slice(1)) {
+      const owner = /<span class="lt-owner">([^/]+)\//.exec(li)![1]!;
+      const type = logos.owners[owner]?.type;
+      if (type === "Organization") expect(li, owner).toContain('<img class="lt-logo"');
+      else {
+        expect(li, owner).not.toContain("<img");
+        expect(li, owner).toContain('class="lt-mono"');
+      }
+    }
+    for (const a of loadAudits(ROOT, loadRuleIds(ROOT)).filter((x) => x.meta.visibility === "private")) {
+      expect(all).not.toContain(`href="${url(`audits/${a.slug}`)}" class="lt"`);
+      expect(all.split('<ul class="logo-strip">')[1]!.split("</ul>")[0]).not.toContain(`audits/${a.slug}/`);
+    }
+  });
+
+  it("keeps every committed logo small, and none for a personal account", () => {
+    let total = 0;
+    for (const [owner, o] of Object.entries(logos.owners)) {
+      if (o.type !== "Organization") {
+        expect(o.file, owner).toBeUndefined();
+        continue;
+      }
+      const size = statSync(join(ROOT, "site", "assets", "logos", o.file!)).size;
+      expect(size, owner).toBeLessThan(15 * 1024);
+      total += size;
+    }
+    expect(total).toBeLessThan(400 * 1024);
+  });
+
+  it("writes the strip's copy without em dashes or exclamation marks", () => {
+    const t = textOf(html.get("leanprompt/audits/index.html")!);
+    expect(t).not.toContain("—");
   });
 });

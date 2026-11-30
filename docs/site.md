@@ -93,3 +93,18 @@ needs no CORS rules.
 - `https://<storage host>/<bucket>/<prefix>/current.json` names the published commit.
 - A signed-in LM Warden operator can see which copy the server is serving, and which commit,
   at `GET /api/site/leanprompt/status`.
+
+## Search and crawler files
+
+The build also writes `robots.txt` (everything allowed, names the sitemap), `llms.txt` and `llms-full.txt`
+(the docs, rules and every audit summary as plain text), a sitemap with `lastmod`, and JSON-LD: WebSite,
+Organization and SoftwareApplication on Home, TechArticle (dates from `meta.yaml`) and BreadcrumbList on audit pages.
+`robots.txt` here sits under `/leanprompt/`. Crawlers read it only at the site root, so lmwarden.com's own
+`robots.txt` needs the line `Sitemap: https://lmwarden.com/leanprompt/sitemap.xml`.
+
+## Audited projects strip
+
+Home (top 12 by stars) and the audits index (all) list each public audited project with a logo. A logo is the
+GitHub avatar of the repository owner, used only when the owner is an Organization; personal accounts get a
+monogram tile. Private audits are not listed. `GITHUB_TOKEN=$(gh auth token) npm run audit-logos` refreshes
+`site/assets/logos/` and `site/audits/logos.json`; run it after adding an audit.

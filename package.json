@@ -21,6 +21,7 @@
     "build:diffs": "tsx scripts/readme-diffs.ts",
     "check:numbers": "tsx cli/src/lint/numbers.ts",
     "build:site": "tsx scripts/build-site.ts",
+    "audit-logos": "node scripts/audit-logos.mjs",
     "illustrations": "node --env-file-if-exists=.env scripts/audit-illustrations.mjs",
     "publish:site": "node --env-file-if-exists=.env scripts/publish-site.mjs"
   },
