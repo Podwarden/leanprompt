@@ -3,9 +3,15 @@ visibility: public
 commit: 32833c8ffb6de34662b65fef2c61210461ab41ad
 leanprompt: 0.1.0-dev.15
 date: 2026-11-30
-status: notified
+status: fixed
+summary: >-
+  Fixed upstream on 2026-11-30 in pull request #11593, linked below: cut-off summaries are no longer cached and the retired default model is gone.
 maintainer:
   issue: https://github.com/koala73/worldmonitor/issues/11589
+  pr: https://github.com/koala73/worldmonitor/pull/11593
+  response: >-
+    The maintainer merged a fix the same day: replies cut off at max_tokens are now refused instead of cached, and the generic provider requires LLM_MODEL instead of falling back to a retired model. The widget's forced tool call was not part of it.
+  response_date: 2026-11-30
 headline: "News summaries cut off at 100 tokens are cached for a day as if complete"
 subtitle: "A real-time global intelligence dashboard with AI news summaries; its shared LLM chain already checks for answers that stop at the limit."
 kind: Cut-off answer

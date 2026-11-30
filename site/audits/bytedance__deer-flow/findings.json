@@ -1,0 +1,842 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 20000,
+  "output_tokens": 800
+ },
+ "findings": [
+  {
+   "id": "deerflow-anthropic-no-cache-marks",
+   "rule": "LP-PC-01",
+   "file": "scripts/wizard/providers.py",
+   "line": 302,
+   "saves": "prefill",
+   "severity": "high",
+   "share": 0.28,
+   "tokens_per_1k": {
+    "uncached": 5600000,
+    "cache_write": 8000
+   },
+   "reach": "users on the Claude API-key path (wizard, example config, managed catalog)",
+   "quote": "use=\"langchain_anthropic:ChatAnthropic\",",
+   "problem": "The setup wizard, the shipped example config and the managed Anthropic provider all use langchain_anthropic:ChatAnthropic, which sends no cache_control, and nothing in the repo adds one on that path. The repo's own ClaudeChatModel does add cache marks (claude_provider.py:318), and its docstring says the system prompt is kept static so it can be cached, but the docs list that class only for Claude Code OAuth.",
+   "change": "Point the wizard preset and config.example.yaml at deerflow.models.claude_provider:ClaudeChatModel for API-key users too (it supports plain x-api-key per its module docstring), or have the managed Anthropic provider pass the cache_control request option. Check that auto_thinking_budget does not add a budget for models that reject one.",
+   "why": "Each agent step re-sends the static system prompt and tool list. Without a mark Anthropic bills all of it as fresh input on every step; with a mark the repeat reads cost a fraction (cache writes are 1.25 times base, reads are cheaper).",
+   "estimate": "about 5.6M prompt tokens per 1,000 calls not served from cache (estimate)",
+   "assumptions": "stable prefix of about 8,000 tokens (about 22,000 characters of prompt template at lead_agent/prompt.py:460-800 plus tool schemas); 70% of calls are agent-loop steps that return within the 5 minute lifetime; average call 20,000 prompt and 800 output tokens. Applies only to the Claude API-key path.",
+   "verify": "Send two agent steps a minute apart on the wizard-generated Anthropic config and read usage: cache_read_input_tokens rises from 0 to about the size of the system prompt plus tools.",
+   "status": "needs-facts",
+   "confirm": "that the pinned langchain-anthropic 1.4.6 adds no cache_control on its own: the repo passes none and the library source read at that version only applies one when the caller passes the cache_control kwarg or the caching middleware"
+  }
+ ],
+ "notes": [
+  {
+   "title": "Input polish returns a cut-off rewrite as the finished text",
+   "rule": "LP-GE-12",
+   "severity": "medium",
+   "file": "backend/app/gateway/routers/input_polish.py",
+   "line": 88,
+   "quote": "raw = await run_oneshot_llm(",
+   "problem": "polish_input calls run_oneshot_llm, which returns only text, and never reads the finish reason. If the rewrite of a draft (up to 4000 characters) hits the model's max_tokens, the cut-off text is returned as rewritten_text with changed=true. The same repo rejects length-capped output for project summaries (projects/summaries.py:373, 'A truncated response is a failure, never a stored partial') and for compaction summaries.",
+   "change": "Call run_oneshot_llm_detailed, run the existing length detectors on result.message (projects/summaries.py:122 shows how), and return the 503 the endpoint already uses when the rewrite is empty.",
+   "why": "A user who accepts the polished draft loses the end of what they wrote without any signal.",
+   "verify": "Configure a model with max_tokens 64, polish a 2,000 character draft, and expect a 503 instead of a short rewrite."
+  },
+  {
+   "title": "Setup wizard and presets offer models that are retired or retire within days",
+   "rule": "LP-GE-13",
+   "severity": "medium",
+   "file": "scripts/wizard/providers.py",
+   "line": 303,
+   "quote": "models=[\"claude-sonnet-5-5\", \"claude-opus-4-5\", \"claude-sonnet-4-5\"],",
+   "problem": "The wizard offers claude-sonnet-4-5, which Anthropic lists with shutdown on November 30, 2026, and claude-opus-4-5, and its OpenAI presets default to gpt-5 (providers.py:270, :287), which OpenAI lists for shutdown on December 11, 2026. The managed catalog still carries claude-sonnet-4-20250514 and claude-opus-4-20250514, both retired on June 15, 2026 (managed_model_providers.py:111), and config.example.yaml:350 uses gpt-4 as the OpenAI example (retired October 23, 2026).",
+   "change": "Replace the retired and soon-retired ids with the current ones from the providers' deprecation pages (the replacement named there for gpt-5 is gpt-6.1-sol, and claude-sonnet-5-5 is already the Anthropic default), and drop the two retired Claude ids from the catalog.",
+   "why": "A new install that picks the wizard default or those presets gets 404 or model-not-found errors after the shutdown dates.",
+   "verify": "Run the wizard for OpenAI and Anthropic and check that every offered model id is Active on the providers' pages."
+  },
+  {
+   "title": "Usage journal keeps cache reads but drops cache writes",
+   "rule": "LP-GE-11",
+   "severity": "low",
+   "file": "backend/packages/harness/deerflow/runtime/journal.py",
+   "line": 1524,
+   "quote": "return max(int(details.get(\"cache_read\") or 0), 0)",
+   "problem": "The usage journal and the subagent token collector store input_token_details.cache_read only. Cache writes are read nowhere, although patched_deepseek.py:201 deliberately preserves cache_write_tokens into usage_metadata and Anthropic reports cache_creation_input_tokens, billed at 1.25 times for a 5 minute write.",
+   "change": "Also store input_token_details.cache_creation in the sparse per-model bucket next to cache_read_tokens.",
+   "why": "A cost view built on these buckets cannot tell cached writes from ordinary input.",
+   "verify": "For one request with a cache write, the model bucket shows cache_creation_tokens equal to the provider's cache_creation_input_tokens."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "Lead agent loop (create_chat_model, any provider)",
+   "file": "backend/packages/harness/deerflow/agents/lead_agent/agent.py",
+   "line": 1402,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "backend/packages/harness/deerflow/agents/lead_agent/agent.py:1402",
+    "note": "Marks are written by the provider adapter, not by the agent loop; see the Claude rows. The system prompt is kept static by design (claude_provider.py:268 docstring)."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:716",
+    "note": "Journal adds LangChain's normalized input_tokens, which for Anthropic already include cache reads and writes (langchain_anthropic 1.4.6 chat_models.py:2325 docstring); Anthropic input_tokens alone would exclude them.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:1524",
+    "note": "Only input_token_details.cache_read is stored; cache_creation is read nowhere in the journal.",
+    "note_ref": "Usage journal keeps cache reads but drops cache writes"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/agents/lead_agent/agent.py:774",
+    "note": "ModelLengthFinishReasonMiddleware is appended for the lead agent; detectors cover finish_reason, stop_reason, Responses incomplete, Gemini MAX_TOKENS."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/agents/middlewares/llm_error_handling_middleware.py:348",
+    "note": "retry_max_attempts defaults to 3; auth and quota errors are classified non-retriable (lines 538, 543); stream timeouts get 2 attempts (line 82)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/models/factory.py:601",
+    "note": "model_overrides and config max_tokens reach the provider constructor; Codex drops it on purpose (factory.py:675)."
+   }
+  },
+  {
+   "binding": "ClaudeChatModel (claude_provider.py)",
+   "file": "backend/packages/harness/deerflow/models/claude_provider.py",
+   "line": 251,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/models/claude_provider.py:318",
+    "note": "Ephemeral cache_control on the last 4 candidate blocks (system, last 3 messages, last tool); marks are applied in _get_request_payload (line 165)."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:716",
+    "note": "Same journal path as the lead agent row; langchain normalizes cache tokens into input_tokens.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:1524",
+    "note": "cache_creation (5m write at 1.25x) is not forwarded to any counter.",
+    "note_ref": "Usage journal keeps cache reads but drops cache writes"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/agents/middlewares/model_length_termination_detectors.py:103",
+    "note": "AnthropicMaxTokensDetector reads stop_reason == max_tokens."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/models/claude_provider.py:420",
+    "note": "3 attempts on rate limit and server errors, with the server's retry hint; set to 1 when request admission is on (line 95)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/models/claude_provider.py:341",
+    "note": "max_tokens drives the thinking budget (80%) and is sent on the request."
+   }
+  },
+  {
+   "binding": "Plain langchain_anthropic ChatAnthropic via wizard, config.example.yaml and managed catalog",
+   "file": "scripts/wizard/providers.py",
+   "line": 302,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "scripts/wizard/providers.py:302",
+    "note": "No cache_control anywhere on this path: the wizard, the shipped example (config.example.yaml:453) and the managed anthropic provider (managed_model_providers.py:39) use ChatAnthropic, and the repo never passes the cache_control kwarg or the caching middleware.",
+    "finding": "deerflow-anthropic-no-cache-marks"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:716",
+    "note": "Same journal path; input_tokens normalized by langchain include cache tokens.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:1524",
+    "note": "cache_creation not recorded.",
+    "note_ref": "Usage journal keeps cache reads but drops cache writes"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/agents/middlewares/model_length_termination_detectors.py:103",
+    "note": "Same Anthropic detector in the lead agent middleware stack."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/agents/middlewares/llm_error_handling_middleware.py:348",
+    "note": "Middleware retry, 3 attempts; SDK max_retries forced to 0 where the class has the field (factory.py:720)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "scripts/wizard/providers.py:310",
+    "note": "Wizard writes max_tokens 16000 (managed default is 4096, managed_model_providers.py:39)."
+   }
+  },
+  {
+   "binding": "OpenAI chat and Responses (GuardedChatOpenAI, ChatOpenAI)",
+   "file": "backend/packages/harness/deerflow/models/openai_response.py",
+   "line": 23,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "backend/packages/harness/deerflow/models/openai_response.py:23",
+    "note": "OpenAI caches prefixes implicitly and has no marker to send (openai-prompt-caching: 'Only implicit caching is supported')."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:716",
+    "note": "LangChain usage_metadata: prompt_tokens already include cached_tokens, so adding cache_read separately is not needed and is not done.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:1524",
+    "note": "cache_read recorded per model in a sparse bucket; OpenAI reports only reads (cached_tokens), so nothing else to split."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/agents/middlewares/model_length_termination_detectors.py:50",
+    "note": "OpenAICompatibleLengthDetector (finish_reason length) and the Responses detector."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/agents/middlewares/llm_error_handling_middleware.py:348",
+    "note": "Middleware retry bounded at 3; SDK retries forced to 0 (factory.py:720)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/models/factory.py:601",
+    "note": "max_tokens from config; wizard writes 4096 for gpt-5 (providers.py:276)."
+   }
+  },
+  {
+   "binding": "Gemini38FlashChatModel",
+   "file": "backend/packages/harness/deerflow/models/gemini.py",
+   "line": 35,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Thin request-config shim over ChatGoogleGenerativeAI; the Gemini cache and deprecation fact captures are not usable (usable=False), so caching and usage are reported unchecked rather than guessed."
+  },
+  {
+   "binding": "PatchedChatDeepSeek / GuardedChatDeepSeek",
+   "file": "backend/packages/harness/deerflow/models/patched_deepseek.py",
+   "line": 119,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "OpenAI-compatible shim for DeepSeek, Moonshot, Qwen, Doubao, GLM; no provider facts for these hosts are in the fact store. Note that it maps prompt_cache_hit_tokens and cache_write_tokens into usage_metadata (lines 104, 201)."
+  },
+  {
+   "binding": "PatchedChatMiniMax",
+   "file": "backend/packages/harness/deerflow/models/patched_minimax.py",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "MiniMax OpenAI-compatible shim; no MiniMax facts in the store; it maps max_completion_tokens to max_tokens (line 125), which keeps the cap working."
+  },
+  {
+   "binding": "PatchedChatStepFun",
+   "file": "backend/packages/harness/deerflow/models/patched_stepfun.py",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "StepFun OpenAI-compatible shim; no StepFun provider facts in the store."
+  },
+  {
+   "binding": "PatchedChatMiMo",
+   "file": "backend/packages/harness/deerflow/models/patched_mimo.py",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Xiaomi MiMo OpenAI-compatible shim; no MiMo provider facts in the store."
+  },
+  {
+   "binding": "PatchedChatOpenAI",
+   "file": "backend/packages/harness/deerflow/models/patched_openai.py",
+   "line": 33,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Subclass of GuardedChatOpenAI covered by the OpenAI row; adds request-field patches only."
+  },
+  {
+   "binding": "CodexChatModel (raw httpx to the ChatGPT Codex endpoint)",
+   "file": "backend/packages/harness/deerflow/models/openai_codex_provider.py",
+   "line": 163,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "backend/packages/harness/deerflow/models/openai_codex_provider.py:163",
+    "note": "OpenAI Responses caching is implicit (openai-prompt-caching); the model sends no marker."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/models/openai_codex_provider.py:94",
+    "note": "Maps input_tokens_details.cached_tokens to cache_read; input_tokens already include cached tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/models/openai_codex_provider.py:98",
+    "note": "cache_read forwarded as input_token_details.cache_read."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/models/openai_codex_provider.py:126",
+    "note": "response.incomplete is treated as an event the collector handles; the length detector for Responses runs in the middleware."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/models/openai_codex_provider.py:369",
+    "note": "Up to 3 attempts, retry hint honoured."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "backend/packages/harness/deerflow/models/openai_codex_provider.py:163",
+    "note": "The endpoint rejects max_tokens; docs say Codex exposes no request-level cap (CONFIGURATION.md)."
+   }
+  },
+  {
+   "binding": "VllmChatModel (self-hosted vLLM)",
+   "file": "backend/packages/harness/deerflow/models/vllm_provider.py",
+   "line": 212,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Self-hosted engine adapter; LP-LW rules need engine facts and there is no leanprompt.yaml server profile for this repo."
+  },
+  {
+   "binding": "MindIE provider (self-hosted)",
+   "file": "backend/packages/harness/deerflow/models/mindie_provider.py",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Self-hosted Ascend MindIE adapter; same reason as vLLM, no engine facts available."
+  },
+  {
+   "binding": "DeepSeek web-search tool (raw httpx POST)",
+   "file": "backend/packages/harness/deerflow/community/deepseek/tools.py",
+   "line": 22,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "backend/packages/harness/deerflow/community/deepseek/tools.py:22",
+    "note": "One-shot search request with no shared prefix to cache; no DeepSeek caching fact in the store."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "backend/packages/harness/deerflow/community/deepseek/tools.py:260",
+    "note": "The tool reads no usage field; its tokens are not metered by the app. Not a cache question.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "backend/packages/harness/deerflow/community/deepseek/tools.py:260",
+    "note": "No usage read at all, so no cache split to forward."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/community/deepseek/tools.py:87",
+    "note": "finish_reason must be stop or length; length without sources returns an error (line 142)."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/community/deepseek/tools.py:260",
+    "note": "Single attempt, no retry loop."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/community/deepseek/tools.py:255",
+    "note": "max_tokens 8192 is sent in the payload."
+   }
+  },
+  {
+   "binding": "Summarization middleware (compaction)",
+   "file": "backend/packages/harness/deerflow/agents/middlewares/summarization_middleware.py",
+   "line": 591,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "backend/packages/harness/deerflow/agents/middlewares/summarization_middleware.py:591",
+    "note": "One summary per compaction over a changing window; no stable prefix, so no cache mark would be read back."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:716",
+    "note": "Metered by the same callback path (lc_source summarization).",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:1524",
+    "note": "cache_creation dropped.",
+    "note_ref": "Usage journal keeps cache reads but drops cache writes"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/agents/middlewares/summarization_middleware.py:612",
+    "note": "_checked_summary rejects a length-capped summary and falls back or skips compaction."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/agents/middlewares/summarization_middleware.py:591",
+    "note": "No local retry; one fallback candidate model on failure."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/agents/middlewares/summarization_middleware.py:344",
+    "note": "Summary model built with its own config; length cap detected."
+   }
+  },
+  {
+   "binding": "Title generation",
+   "file": "backend/packages/harness/deerflow/agents/middlewares/title_middleware.py",
+   "line": 410,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "backend/packages/harness/deerflow/agents/middlewares/title_middleware.py:410",
+    "note": "One short call per thread; prefix below any cacheable minimum."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:716",
+    "note": "Metered by the callback path.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:1524",
+    "note": "cache_creation dropped.",
+    "note_ref": "Usage journal keeps cache reads but drops cache writes"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/agents/middlewares/title_middleware.py:413",
+    "note": "Reply parsed with no length check; a cut-off title is trimmed to max_chars anyway, so low impact."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/agents/middlewares/title_middleware.py:410",
+    "note": "Single attempt; falls back to a local title."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/agents/middlewares/title_middleware.py:397",
+    "note": "No max_tokens override, the model's configured cap applies to a one-line title."
+   }
+  },
+  {
+   "binding": "Goal evaluator",
+   "file": "backend/packages/harness/deerflow/runtime/goal.py",
+   "line": 551,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "backend/packages/harness/deerflow/runtime/goal.py:551",
+    "note": "One evaluation per turn over new content; system rubric is small."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/runtime/goal.py:620",
+    "note": "Records input_tokens as reported and cache_read separately, clamped to input_tokens.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/runtime/goal.py:611",
+    "note": "cache_read only; no cache_creation.",
+    "note_ref": "Usage journal keeps cache reads but drops cache writes"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/runtime/goal.py:582",
+    "note": "On a parse failure it reads finish_reason/stop_reason and only treats stop or end_turn as a format error."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/runtime/goal.py:551",
+    "note": "Single attempt."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/runtime/goal.py:449",
+    "note": "No max_tokens override for a JSON verdict."
+   }
+  },
+  {
+   "binding": "Goal synthesis (run_oneshot_llm)",
+   "file": "backend/packages/harness/deerflow/runtime/goal_synthesis.py",
+   "line": 255,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "backend/packages/harness/deerflow/runtime/goal_synthesis.py:255",
+    "note": "One call, small prompt."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:716",
+    "note": "Metered through the callback path.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:1524",
+    "note": "cache_creation dropped.",
+    "note_ref": "Usage journal keeps cache reads but drops cache writes"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/utils/oneshot_llm.py:85",
+    "note": "run_oneshot_llm returns only text; a truncated JSON would fail to parse and raise GoalSynthesisError, so the damage is an error, not a wrong answer."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/runtime/goal_synthesis.py:255",
+    "note": "Single attempt."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/runtime/goal_synthesis.py:255",
+    "note": "No max_tokens override."
+   }
+  },
+  {
+   "binding": "Input polish endpoint (run_oneshot_llm)",
+   "file": "backend/app/gateway/routers/input_polish.py",
+   "line": 88,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "backend/app/gateway/routers/input_polish.py:88",
+    "note": "One-shot rewrite of a user draft; the prefix is short."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:716",
+    "note": "Metered through the callback path.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:1524",
+    "note": "cache_creation dropped.",
+    "note_ref": "Usage journal keeps cache reads but drops cache writes"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "backend/app/gateway/routers/input_polish.py:88",
+    "note": "Finish reason never read; the rewrite is returned as rewritten_text even if cut off.",
+    "note_ref": "Input polish returns a cut-off rewrite as the finished text"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "backend/app/gateway/routers/input_polish.py:88",
+    "note": "Single attempt."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "backend/app/gateway/routers/input_polish.py:88",
+    "note": "No max_tokens override; input up to 4000 characters (input_polish_config.py:8) is rewritten under the model's configured cap."
+   }
+  },
+  {
+   "binding": "Project document summaries (run_oneshot_llm_detailed)",
+   "file": "backend/packages/harness/deerflow/projects/summaries.py",
+   "line": 335,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "backend/packages/harness/deerflow/projects/summaries.py:335",
+    "note": "One call per document window; no shared prefix."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:716",
+    "note": "Metered through the callback path.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:1524",
+    "note": "cache_creation dropped.",
+    "note_ref": "Usage journal keeps cache reads but drops cache writes"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/projects/summaries.py:373",
+    "note": "A length-capped summary is a failure and NULL is stored, never a partial."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/projects/summaries.py:335",
+    "note": "Single attempt per window."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/projects/summaries.py:341",
+    "note": "max_tokens passed through model_overrides."
+   }
+  },
+  {
+   "binding": "Memory updater (DeerMem model.invoke)",
+   "file": "backend/packages/harness/deerflow/agents/memory/backends/deermem/deermem/core/updater.py",
+   "line": 1980,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "backend/packages/harness/deerflow/agents/memory/backends/deermem/deermem/core/updater.py:1980",
+    "note": "The prompt embeds the whole memory state and changes every update, so there is no stable prefix to mark."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/agents/memory/backends/deermem/deermem/core/updater.py:1486",
+    "note": "Usage read from usage_metadata for the record.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/agents/memory/backends/deermem/deermem/core/updater.py:1486",
+    "note": "Totals only, no cache split."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/agents/memory/backends/deermem/deermem/core/updater.py:1980",
+    "note": "Finish reason not read; a cut-off JSON fails parsing and the update is skipped."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/agents/memory/backends/deermem/deermem/core/updater.py:1980",
+    "note": "Single attempt per update."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/agents/memory/backends/deermem/deermem/core/updater.py:1980",
+    "note": "No max_tokens override."
+   }
+  },
+  {
+   "binding": "Skill security scanner",
+   "file": "backend/packages/harness/deerflow/skills/security_scanner.py",
+   "line": 144,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "backend/packages/harness/deerflow/skills/security_scanner.py:144",
+    "note": "One verdict call per skill, rubric plus the skill text; no repeated prefix."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:716",
+    "note": "Metered through the callback path.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/runtime/journal.py:1524",
+    "note": "cache_creation dropped.",
+    "note_ref": "Usage journal keeps cache reads but drops cache writes"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/skills/security_scanner.py:166",
+    "note": "Unparseable output is treated as a failure and the scan fails closed; length is not read."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/skills/security_scanner.py:144",
+    "note": "Single attempt."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/skills/security_scanner.py:144",
+    "note": "No max_tokens override."
+   }
+  },
+  {
+   "binding": "Subagent loop (executor)",
+   "file": "backend/packages/harness/deerflow/subagents/executor.py",
+   "line": 2109,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "backend/packages/harness/deerflow/subagents/executor.py:2109",
+    "note": "Same adapters as the lead agent; marks come from the provider class, see the Claude rows."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/subagents/token_collector.py:51",
+    "note": "Records input_tokens as reported (normalized) and cache_read separately.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "backend/packages/harness/deerflow/subagents/token_collector.py:51",
+    "note": "cache_read only; cache_creation not recorded.",
+    "note_ref": "Usage journal keeps cache reads but drops cache writes"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/subagents/executor.py:1147",
+    "note": "ModelLengthFinishReasonMiddleware runs inside the subagent graph."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/agents/middlewares/llm_error_handling_middleware.py:348",
+    "note": "Same middleware retry budget."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "backend/packages/harness/deerflow/subagents/executor.py:1221",
+    "note": "Model created through create_chat_model with the configured cap."
+   }
+  },
+  {
+   "binding": "Image generation skill (raw requests)",
+   "file": "skills/public/image-generation/scripts/generate.py",
+   "line": 339,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Image endpoint call with no token usage, prompt cache or output token cap; the model ids it names are covered in the model-id note."
+  },
+  {
+   "binding": "DeerMem build_llm (init_chat_model)",
+   "file": "backend/packages/harness/deerflow/agents/memory/backends/deermem/deermem/core/llm.py",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Only constructs the chat model that the memory updater row already covers; no request of its own."
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "deerflow-anthropic-no-cache-marks",
+   "terms": "prompt caching,cache_control,ClaudeChatModel,ChatAnthropic cache",
+   "files": [
+    "scripts/wizard/providers.py",
+    "config.example.yaml",
+    "backend/packages/harness/deerflow/config/managed_model_providers.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#8612",
+    "pr#7295",
+    "pr#7813",
+    "pr#7874",
+    "pr#8061",
+    "issue#8060",
+    "pr#8062",
+    "issue#8655",
+    "pr#8667",
+    "pr#8656"
+   ],
+   "pr_file_hits": [
+    "#4837",
+    "#8788",
+    "#2590",
+    "#8734",
+    "#8781",
+    "#8555",
+    "#8787",
+    "#8785",
+    "#2608",
+    "#8496",
+    "#8691",
+    "#1629",
+    "#8011",
+    "#8257",
+    "#2844",
+    "#3568",
+    "#4732",
+    "#8321",
+    "#6640",
+    "#8728",
+    "#8708"
+   ],
+   "coverage": "issues 337, prs 1500, discussions 160, commits 300, capped=True"
+  },
+  {
+   "finding": "Input polish returns a cut-off rewrite as the finished text",
+   "terms": "input polish,polish truncated,length-capped,finish_reason polish",
+   "files": [
+    "backend/app/gateway/routers/input_polish.py",
+    "backend/packages/harness/deerflow/utils/oneshot_llm.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#8437",
+    "issue#8643",
+    "commit#9ba9bfad",
+    "pr#7726",
+    "pr#7484",
+    "pr#7767",
+    "pr#7806",
+    "pr#8644"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 337, prs 1500, discussions 160, commits 300, capped=True"
+  },
+  {
+   "finding": "cache-write-usage",
+   "terms": "cache_creation,cache write tokens,cache_read_tokens,cache-aware cost",
+   "files": [
+    "backend/packages/harness/deerflow/runtime/journal.py",
+    "backend/packages/harness/deerflow/subagents/token_collector.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#7428"
+   ],
+   "pr_file_hits": [
+    "#8453",
+    "#4732",
+    "#8321"
+   ],
+   "coverage": "issues 337, prs 1500, discussions 160, commits 300, capped=True"
+  },
+  {
+   "finding": "retired-model-ids",
+   "terms": "claude-sonnet-4-5,gpt-5 retired,model deprecation,wizard models",
+   "files": [
+    "scripts/wizard/providers.py",
+    "backend/packages/harness/deerflow/config/managed_model_providers.py"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#4837",
+    "#8555",
+    "#8787",
+    "#8691",
+    "#8728",
+    "#8708"
+   ],
+   "coverage": "issues 337, prs 1500, discussions 160, commits 300, capped=True"
+  }
+ ]
+}

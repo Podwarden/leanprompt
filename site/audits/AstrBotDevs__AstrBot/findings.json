@@ -1,0 +1,1797 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 20000,
+  "output_tokens": 600
+ },
+ "findings": [
+  {
+   "id": "anthropic-history-cache",
+   "rule": "LP-PC-01",
+   "file": "astrbot/core/provider/sources/anthropic_source.py",
+   "line": 520,
+   "saves": "prefill",
+   "severity": "medium",
+   "share": 0.3,
+   "status": "frequency-unknown",
+   "confirm": "what share of installs use the Anthropic adapter or its Kimi Code, MiniMax Token Plan and Xiaomi Token Plan subclasses",
+   "reach": "only installs on the Anthropic adapter and its three subclasses",
+   "tokens_per_1k": {
+    "uncached": 12000000,
+    "cache_write": 1500000
+   },
+   "problem": "Only the last system block is marked for caching. The conversation history and tool results are re-sent at full price on every step of the agent loop.",
+   "change": "Also mark the last block of the last message (or send top-level automatic caching) so the history prefix is cached and moves forward each step.",
+   "why": "A tool loop of up to 128 steps re-sends the whole history each time; the prefix is stable inside a turn, so a mark pays back within seconds.",
+   "estimate": "about 12M prompt tokens per 1,000 calls not served from cache (estimate)",
+   "assumptions": "average call 20k prompt tokens, 6k of them system and tools already cached, 12k history re-sent uncached, 1.5k new per call written; share assumes the Anthropic adapter is 30 percent of calls.",
+   "verify": "On step 2 of a tool loop, cache_read_input_tokens rises from the system size to system plus history.",
+   "known": {
+    "kind": "in-progress",
+    "url": "https://github.com/AstrBotDevs/AstrBot/pull/11508",
+    "note": "open PR adds Anthropic history cache breakpoints; open issue #9388 asks for the same"
+   },
+   "quote": "last_block[\"cache_control\"] = dict(cls._PROMPT_CACHE_CONTROL)"
+  },
+  {
+   "id": "openrouter-cache-marker",
+   "rule": "LP-PC-01",
+   "file": "astrbot/core/provider/sources/openrouter_source.py",
+   "line": 10,
+   "saves": "prefill",
+   "severity": "high",
+   "share": 0.1,
+   "status": "frequency-unknown",
+   "confirm": "what share of installs route Anthropic models through the OpenRouter adapter",
+   "reach": "only installs using the OpenRouter adapter with an anthropic/ model",
+   "tokens_per_1k": {
+    "uncached": 16000000,
+    "cache_write": 1500000
+   },
+   "problem": "The OpenRouter adapter never sends cache_control, and OpenRouter caches Anthropic models only when it is sent. An Anthropic model through OpenRouter gets no cache hits at all.",
+   "change": "In ProviderOpenRouter, override _apply_provider_specific_request_overrides to add extra_body['cache_control'] = {'type': 'ephemeral'} when the model id starts with 'anthropic/' and the user has not set one.",
+   "why": "Each agent step re-sends system prompt, tools and history at the full input price instead of the cache-read price.",
+   "estimate": "about 16M prompt tokens per 1,000 calls not served from cache (estimate)",
+   "assumptions": "average call 20k prompt tokens, 80 percent stable prefix reused from step 2 of a tool loop, 1.5k newly written per call; share assumes OpenRouter plus Anthropic models is 10 percent of calls.",
+   "verify": "On the second request of a conversation, prompt_tokens_details.cached_tokens is above 0 and cache_write_tokens shows the new tail.",
+   "quote": "class ProviderOpenRouter(ProviderOpenAIOfficial):"
+  }
+ ],
+ "notes": [
+  {
+   "title": "Knowledge-base cleaning drops a chunk whose reply has no repaired_text tags",
+   "rule": "LP-GE-12",
+   "severity": "high",
+   "file": "astrbot/core/knowledge_base/kb_helper.py",
+   "line": 106,
+   "problem": "When the cleaning model's reply has no <repaired_text> tag, including a reply cut off before the closing tag, the chunk is dropped (return []). The same function keeps the original chunk when the call raises, and the system prompt says never to discard a chunk with valuable content. A page loses text silently; only an all-empty result raises.",
+   "change": "Return [chunk] (or retry once) when no tag is found and the reply has no <discard_chunk /> marker, the same as the exception path.",
+   "verify": "Feed a reply without tags (or cut off mid-tag) to _repair_and_translate_chunk_with_retry and check the original chunk comes back.",
+   "quote": "# If no valid tags and not explicitly discarded, discard it to be safe."
+  },
+  {
+   "title": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete",
+   "rule": "LP-GE-12",
+   "severity": "high",
+   "file": "astrbot/core/provider/sources/openai_source.py",
+   "line": 1249,
+   "problem": "LLMResponse has no stop-reason field. On the OpenAI path only content_filter is read, and tool-call arguments that fail json.loads (the usual shape of a reply cut off at max_tokens) become {} and the tool runs with no arguments; the Responses path does the same. The Anthropic and Gemini adapters read the stop reason only for an error message.",
+   "change": "Carry finish_reason/stop_reason on LLMResponse; when it is length/max_tokens, do not run tool calls whose arguments failed to parse, and tell the model or the user the reply was cut off.",
+   "verify": "With max_tokens set to a small value, a tool call whose JSON is cut off is reported as truncated instead of being run with {}.",
+   "quote": "logger.error(f\"解析参数失败: {e}\")"
+  },
+  {
+   "title": "Rate-limited key is retried five times before the next key is tried",
+   "file": "astrbot/core/provider/sources/request_retry.py",
+   "line": 16,
+   "problem": "Transport retries (5 attempts, 429 included) wrap each request, and the key rotation for 429 sits outside them (openai_source.py:1432), so a rate-limited key is retried with backoff before another key is tried.",
+   "change": "Pass retry_rate_limits=False to the inner layer when more than one key is configured, so the outer loop can rotate at once.",
+   "verify": "With two keys and a 429 from the first, the second key is used after one attempt.",
+   "quote": "REQUEST_RETRY_ATTEMPTS = 5  # default value"
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "Anthropic messages.create (non-stream)",
+   "file": "astrbot/core/provider/sources/anthropic_source.py",
+   "line": 568,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:520",
+    "note": "Only the last system block gets cache_control (history and tool results never marked; tools+system prefix is covered by that one mark). Message tail unmarked while an agent loop runs up to 128 steps.",
+    "finding": "anthropic-history-cache"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:466",
+    "note": "input_tokens + cache_creation_input_tokens go to input_other, cache_read_input_tokens to input_cached, output_tokens to output: all three input fields are counted.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:467",
+    "note": "Cache reads kept apart in input_cached. Cache writes are folded into input_other (TokenUsage has no field for writes), so the write share is not separate.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:643",
+    "note": "stop_reason is only read for an error message and a debug line; max_tokens stop is never acted on, an incomplete tool_use block is passed on as is.",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/request_retry.py:16",
+    "note": "Transport retries: 5 attempts on 408/409/429/5xx and connection errors (request_retry.py:16-19), identical body. Runner adds 3 attempts on EmptyModelOutputError (tool_loop_agent_runner.py:134)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:558",
+    "note": "Default max_tokens 65536 is set when absent; a custom_extra_body max_tokens overrides it on the wire."
+   },
+   "quote": "lambda: self.client.messages.create("
+  },
+  {
+   "binding": "Anthropic messages.stream",
+   "file": "astrbot/core/provider/sources/anthropic_source.py",
+   "line": 696,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:520",
+    "note": "Only the last system block gets cache_control (history and tool results never marked; tools+system prefix is covered by that one mark). Message tail unmarked while an agent loop runs up to 128 steps.",
+    "finding": "anthropic-history-cache"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:466",
+    "note": "input_tokens + cache_creation_input_tokens go to input_other, cache_read_input_tokens to input_cached, output_tokens to output: all three input fields are counted.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:467",
+    "note": "Cache reads kept apart in input_cached. Cache writes are folded into input_other (TokenUsage has no field for writes), so the write share is not separate.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:803",
+    "note": "stop_reason never read in the stream loop; a tool block whose JSON does not parse is skipped with a warning (lines 803-804).",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/request_retry.py:16",
+    "note": "Transport retries: 5 attempts on 408/409/429/5xx and connection errors (request_retry.py:16-19), identical body. Runner adds 3 attempts on EmptyModelOutputError (tool_loop_agent_runner.py:134)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:558",
+    "note": "Default max_tokens 65536 is set when absent; a custom_extra_body max_tokens overrides it on the wire."
+   },
+   "quote": "lambda: self.client.messages.stream("
+  },
+  {
+   "binding": "Kimi Code (Anthropic subclass)",
+   "file": "astrbot/core/provider/sources/kimi_code_source.py",
+   "line": 14,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:520",
+    "note": "Inherits the Anthropic adapter: system block only.",
+    "finding": "anthropic-history-cache"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:466",
+    "note": "input_tokens + cache_creation_input_tokens go to input_other, cache_read_input_tokens to input_cached, output_tokens to output: all three input fields are counted.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:467",
+    "note": "Cache reads kept apart in input_cached. Cache writes are folded into input_other (TokenUsage has no field for writes), so the write share is not separate.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:643",
+    "note": "Inherited; stop_reason not acted on.",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/request_retry.py:16",
+    "note": "Transport retries: 5 attempts on 408/409/429/5xx and connection errors (request_retry.py:16-19), identical body. Runner adds 3 attempts on EmptyModelOutputError (tool_loop_agent_runner.py:134)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:558",
+    "note": "Default max_tokens 65536 is set when absent; a custom_extra_body max_tokens overrides it on the wire."
+   },
+   "quote": "class ProviderKimiCode(ProviderAnthropic):"
+  },
+  {
+   "binding": "MiniMax Token Plan (Anthropic subclass)",
+   "file": "astrbot/core/provider/sources/minimax_token_plan_source.py",
+   "line": 13,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:520",
+    "note": "Inherits the Anthropic adapter: system block only.",
+    "finding": "anthropic-history-cache"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:466",
+    "note": "input_tokens + cache_creation_input_tokens go to input_other, cache_read_input_tokens to input_cached, output_tokens to output: all three input fields are counted.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:467",
+    "note": "Cache reads kept apart in input_cached. Cache writes are folded into input_other (TokenUsage has no field for writes), so the write share is not separate.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:643",
+    "note": "Inherited; stop_reason not acted on.",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/request_retry.py:16",
+    "note": "Transport retries: 5 attempts on 408/409/429/5xx and connection errors (request_retry.py:16-19), identical body. Runner adds 3 attempts on EmptyModelOutputError (tool_loop_agent_runner.py:134)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:558",
+    "note": "Default max_tokens 65536 is set when absent; a custom_extra_body max_tokens overrides it on the wire."
+   },
+   "quote": "class ProviderMiniMaxTokenPlan(ProviderAnthropic):"
+  },
+  {
+   "binding": "Xiaomi Token Plan (Anthropic subclass)",
+   "file": "astrbot/core/provider/sources/xiaomi_token_plan_source.py",
+   "line": 16,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:520",
+    "note": "Inherits the Anthropic adapter: system block only.",
+    "finding": "anthropic-history-cache"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:466",
+    "note": "input_tokens + cache_creation_input_tokens go to input_other, cache_read_input_tokens to input_cached, output_tokens to output: all three input fields are counted.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:467",
+    "note": "Cache reads kept apart in input_cached. Cache writes are folded into input_other (TokenUsage has no field for writes), so the write share is not separate.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:643",
+    "note": "Inherited; stop_reason not acted on.",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/request_retry.py:16",
+    "note": "Transport retries: 5 attempts on 408/409/429/5xx and connection errors (request_retry.py:16-19), identical body. Runner adds 3 attempts on EmptyModelOutputError (tool_loop_agent_runner.py:134)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:558",
+    "note": "Default max_tokens 65536 is set when absent; a custom_extra_body max_tokens overrides it on the wire."
+   },
+   "quote": "class ProviderXiaomiTokenPlan(ProviderAnthropic):"
+  },
+  {
+   "binding": "OpenAI-compatible chat.completions (ProviderOpenAIOfficial)",
+   "file": "astrbot/core/provider/sources/openai_source.py",
+   "line": 243,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_source.py:243",
+    "note": "OpenAI caches prefixes automatically and has no marker (fact); the request carries no marker and needs none."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1084",
+    "note": "prompt_tokens minus prompt_tokens_details.cached_tokens goes to input_other, cached_tokens to input_cached (prompt_tokens already includes cached tokens, so nothing is double counted).",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1085",
+    "note": "Cached share kept in input_cached."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/openai_source.py:1271",
+    "note": "Only finish_reason == content_filter is read; length is never read, and tool-call JSON that fails to parse becomes {} (lines 1246-1250).",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1572",
+    "note": "Two layers: transport retries (5 attempts, same key, incl. 429) then an outer loop of up to 10 with key rotation on '429' in the error text and record popping on 'context length'."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:590",
+    "note": "No default cap is sent (only NVIDIA MiniMax M3 gets 8192); a max_tokens set in custom_extra_body (UI template default 8192, config/default.py:2424) reaches the request as extra_body."
+   },
+   "quote": "return self.client.chat.completions.create(**request_kwargs)"
+  },
+  {
+   "binding": "OpenAI Responses API (create, non-stream)",
+   "file": "astrbot/core/provider/sources/openai_responses_source.py",
+   "line": 359,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_responses_source.py:359",
+    "note": "OpenAI caches prefixes automatically and has no marker (fact)."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_responses_source.py:528",
+    "note": "input_tokens minus input_tokens_details.cached_tokens to input_other, cached_tokens to input_cached.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_responses_source.py:529",
+    "note": "Cached share kept in input_cached."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/openai_responses_source.py:563",
+    "note": "Only incomplete_details.reason == content_filter is read; a max_output_tokens cut-off is not; function-call arguments that fail to parse become {} (lines 611-614).",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/request_retry.py:16",
+    "note": "Same transport retry layer (5 attempts) plus the inherited outer loop."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_responses_source.py:342",
+    "note": "max_tokens from extra_body is mapped to max_output_tokens (lines 342-344, 420-422)."
+   },
+   "quote": "lambda: self.client.responses.create("
+  },
+  {
+   "binding": "OpenAI Responses API (create, stream)",
+   "file": "astrbot/core/provider/sources/openai_responses_source.py",
+   "line": 437,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_responses_source.py:437",
+    "note": "OpenAI caches prefixes automatically and has no marker (fact)."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_responses_source.py:453",
+    "note": "Same _extract_response_usage as the non-stream call.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_responses_source.py:529",
+    "note": "Cached share kept in input_cached."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/openai_responses_source.py:563",
+    "note": "Same final-response parser; cut-off not read.",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/request_retry.py:16",
+    "note": "Same layers as the non-stream call."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_responses_source.py:420",
+    "note": "max_tokens mapped to max_output_tokens."
+   },
+   "quote": "lambda: self.client.responses.create("
+  },
+  {
+   "binding": "OpenRouter adapter (OpenAI subclass)",
+   "file": "astrbot/core/provider/sources/openrouter_source.py",
+   "line": 10,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/openrouter_source.py:10",
+    "note": "No cache_control is sent anywhere in the adapter or in the inherited request builder (grep of astrbot/ finds cache_control only in anthropic_source.py); OpenRouter needs it for Anthropic models (fact fetch:f519c651, line 174).",
+    "finding": "openrouter-cache-marker"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1084",
+    "note": "Inherited OpenAI usage parsing; OpenRouter's prompt_tokens includes cached_tokens (fact fetch:f519c651, lines 226-233).",
+    "fact": "fetch:f519c651"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/openai_source.py:1085",
+    "note": "cached_tokens is kept; cache_write_tokens (OpenRouter reports it in prompt_tokens_details) stays inside input_other, no field for it.",
+    "fact": "fetch:f519c651"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/openai_source.py:1271",
+    "note": "Only finish_reason == content_filter is read; length is never read, and tool-call JSON that fails to parse becomes {} (lines 1246-1250).",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1572",
+    "note": "Two layers: transport retries (5 attempts, same key, incl. 429) then an outer loop of up to 10 with key rotation on '429' in the error text and record popping on 'context length'."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:590",
+    "note": "No default cap is sent (only NVIDIA MiniMax M3 gets 8192); a max_tokens set in custom_extra_body (UI template default 8192, config/default.py:2424) reaches the request as extra_body."
+   },
+   "quote": "class ProviderOpenRouter(ProviderOpenAIOfficial):"
+  },
+  {
+   "binding": "Zhipu (OpenAI-compatible subclass)",
+   "file": "astrbot/core/provider/sources/zhipu_source.py",
+   "line": 10,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_source.py:243",
+    "note": "Subclass of the OpenAI adapter with no request-body override; no marker sent. Whether this host needs a marker is unknown (no provider table); not raised."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1084",
+    "note": "Inherited OpenAI usage parsing.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1085",
+    "note": "Inherited; cached share kept."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/openai_source.py:1271",
+    "note": "Only finish_reason == content_filter is read; length is never read, and tool-call JSON that fails to parse becomes {} (lines 1246-1250).",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1572",
+    "note": "Two layers: transport retries (5 attempts, same key, incl. 429) then an outer loop of up to 10 with key rotation on '429' in the error text and record popping on 'context length'."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:590",
+    "note": "Inherited: no default cap, custom_extra_body max_tokens passes through."
+   },
+   "quote": "class ProviderZhipu(ProviderOpenAIOfficial):"
+  },
+  {
+   "binding": "xAI (OpenAI-compatible subclass)",
+   "file": "astrbot/core/provider/sources/xai_source.py",
+   "line": 8,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_source.py:243",
+    "note": "Subclass of the OpenAI adapter with no request-body override; no marker sent. Whether this host needs a marker is unknown (no provider table); not raised."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1084",
+    "note": "Inherited OpenAI usage parsing.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1085",
+    "note": "Inherited; cached share kept."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/openai_source.py:1271",
+    "note": "Only finish_reason == content_filter is read; length is never read, and tool-call JSON that fails to parse becomes {} (lines 1246-1250).",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1572",
+    "note": "Two layers: transport retries (5 attempts, same key, incl. 429) then an outer loop of up to 10 with key rotation on '429' in the error text and record popping on 'context length'."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:590",
+    "note": "Inherited: no default cap, custom_extra_body max_tokens passes through."
+   },
+   "quote": "class ProviderXAI(ProviderOpenAIOfficial):"
+  },
+  {
+   "binding": "Groq (OpenAI-compatible subclass)",
+   "file": "astrbot/core/provider/sources/groq_source.py",
+   "line": 8,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_source.py:243",
+    "note": "Subclass of the OpenAI adapter with no request-body override; no marker sent. Whether this host needs a marker is unknown (no provider table); not raised."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1084",
+    "note": "Inherited OpenAI usage parsing.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1085",
+    "note": "Inherited; cached share kept."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/openai_source.py:1271",
+    "note": "Only finish_reason == content_filter is read; length is never read, and tool-call JSON that fails to parse becomes {} (lines 1246-1250).",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1572",
+    "note": "Two layers: transport retries (5 attempts, same key, incl. 429) then an outer loop of up to 10 with key rotation on '429' in the error text and record popping on 'context length'."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:590",
+    "note": "Inherited: no default cap, custom_extra_body max_tokens passes through."
+   },
+   "quote": "class ProviderGroq(ProviderOpenAIOfficial):"
+  },
+  {
+   "binding": "AIHubMix (OpenAI-compatible subclass)",
+   "file": "astrbot/core/provider/sources/oai_aihubmix_source.py",
+   "line": 8,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_source.py:243",
+    "note": "Subclass of the OpenAI adapter with no request-body override; no marker sent. Whether this host needs a marker is unknown (no provider table); not raised."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1084",
+    "note": "Inherited OpenAI usage parsing.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1085",
+    "note": "Inherited; cached share kept."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/openai_source.py:1271",
+    "note": "Only finish_reason == content_filter is read; length is never read, and tool-call JSON that fails to parse becomes {} (lines 1246-1250).",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1572",
+    "note": "Two layers: transport retries (5 attempts, same key, incl. 429) then an outer loop of up to 10 with key rotation on '429' in the error text and record popping on 'context length'."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:590",
+    "note": "Inherited: no default cap, custom_extra_body max_tokens passes through."
+   },
+   "quote": "class ProviderAIHubMix(ProviderOpenAIOfficial):"
+  },
+  {
+   "binding": "LongCat (OpenAI-compatible subclass)",
+   "file": "astrbot/core/provider/sources/longcat_source.py",
+   "line": 8,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_source.py:243",
+    "note": "Subclass of the OpenAI adapter with no request-body override; no marker sent. Whether this host needs a marker is unknown (no provider table); not raised."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1084",
+    "note": "Inherited OpenAI usage parsing.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1085",
+    "note": "Inherited; cached share kept."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/openai_source.py:1271",
+    "note": "Only finish_reason == content_filter is read; length is never read, and tool-call JSON that fails to parse becomes {} (lines 1246-1250).",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1572",
+    "note": "Two layers: transport retries (5 attempts, same key, incl. 429) then an outer loop of up to 10 with key rotation on '429' in the error text and record popping on 'context length'."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:590",
+    "note": "Inherited: no default cap, custom_extra_body max_tokens passes through."
+   },
+   "quote": "class ProviderLongCat(ProviderOpenAIOfficial):"
+  },
+  {
+   "binding": "SSYCloud router (OpenAI-compatible subclass)",
+   "file": "astrbot/core/provider/sources/ssycloud_source.py",
+   "line": 12,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_source.py:243",
+    "note": "Subclass of the OpenAI adapter with no request-body override; no marker sent. Whether this host needs a marker is unknown (no provider table); not raised."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1084",
+    "note": "Inherited OpenAI usage parsing.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1085",
+    "note": "Inherited; cached share kept."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/openai_source.py:1271",
+    "note": "Only finish_reason == content_filter is read; length is never read, and tool-call JSON that fails to parse becomes {} (lines 1246-1250).",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1572",
+    "note": "Two layers: transport retries (5 attempts, same key, incl. 429) then an outer loop of up to 10 with key rotation on '429' in the error text and record popping on 'context length'."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:590",
+    "note": "Inherited: no default cap, custom_extra_body max_tokens passes through."
+   },
+   "quote": "class ProviderSSYCloud(ProviderOpenAIOfficial):"
+  },
+  {
+   "binding": "MiraRouter (OpenAI-compatible subclass)",
+   "file": "astrbot/core/provider/sources/mirarouter_source.py",
+   "line": 9,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_source.py:243",
+    "note": "Subclass of the OpenAI adapter with no request-body override; no marker sent. Whether this host needs a marker is unknown (no provider table); not raised."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1084",
+    "note": "Inherited OpenAI usage parsing.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1085",
+    "note": "Inherited; cached share kept."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/openai_source.py:1271",
+    "note": "Only finish_reason == content_filter is read; length is never read, and tool-call JSON that fails to parse becomes {} (lines 1246-1250).",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1572",
+    "note": "Two layers: transport retries (5 attempts, same key, incl. 429) then an outer loop of up to 10 with key rotation on '429' in the error text and record popping on 'context length'."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:590",
+    "note": "Inherited: no default cap, custom_extra_body max_tokens passes through."
+   },
+   "quote": "class ProviderMiraRouter(ProviderOpenAIOfficial):"
+  },
+  {
+   "binding": "Xiaomi MiMo (OpenAI subclass) (OpenAI-compatible subclass)",
+   "file": "astrbot/core/provider/sources/xiaomi_source.py",
+   "line": 18,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_source.py:243",
+    "note": "Subclass of the OpenAI adapter with no request-body override; no marker sent. Whether this host needs a marker is unknown (no provider table); not raised."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1084",
+    "note": "Inherited OpenAI usage parsing.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1085",
+    "note": "Inherited; cached share kept."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/openai_source.py:1271",
+    "note": "Only finish_reason == content_filter is read; length is never read, and tool-call JSON that fails to parse becomes {} (lines 1246-1250).",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:1572",
+    "note": "Two layers: transport retries (5 attempts, same key, incl. 429) then an outer loop of up to 10 with key rotation on '429' in the error text and record popping on 'context length'."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_source.py:590",
+    "note": "Inherited: no default cap, custom_extra_body max_tokens passes through."
+   },
+   "quote": "class ProviderXiaomi(ProviderOpenAIOfficial):"
+  },
+  {
+   "binding": "Gemini generate_content (non-stream)",
+   "file": "astrbot/core/provider/sources/gemini_source.py",
+   "line": 879,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/gemini_source.py:879",
+    "note": "No cached_content or marker is sent. Capture gemini-context-caching is usable=False (NOT PROOF), so whether implicit caching applies is unverified here; no finding raised."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/gemini_source.py:688",
+    "note": "prompt_token_count minus cached_content_token_count to input_other, cached to input_cached, candidates + thoughts to output.",
+    "fact": "gemini-context-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/gemini_source.py:688",
+    "note": "Cached share kept in input_cached.",
+    "fact": "gemini-context-caching"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/gemini_source.py:733",
+    "note": "finish_reason is read for SAFETY/PROHIBITED/BLOCKLIST only; MAX_TOKENS is not acted on.",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/request_retry.py:16",
+    "note": "Same transport layer (5 attempts) plus key rotation in _handle_api_error (gemini_source.py:180)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/gemini_source.py:379",
+    "note": "max_output_tokens/max_tokens from custom_extra_body is mapped into the config."
+   },
+   "quote": "lambda: client.models.generate_content("
+  },
+  {
+   "binding": "Gemini generate_content_stream",
+   "file": "astrbot/core/provider/sources/gemini_source.py",
+   "line": 996,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/gemini_source.py:996",
+    "note": "Same as non-stream; gemini-context-caching is NOT PROOF."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/gemini_source.py:688",
+    "note": "Same _extract_usage on the final chunk.",
+    "fact": "gemini-context-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/gemini_source.py:688",
+    "note": "Cached share kept.",
+    "fact": "gemini-context-caching"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/gemini_source.py:1108",
+    "note": "Only 'a finish_reason is set' ends the loop; the value is not read.",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/request_retry.py:16",
+    "note": "Same layers as the non-stream call."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/gemini_source.py:379",
+    "note": "Same config mapping."
+   },
+   "quote": "lambda: client.models.generate_content_stream("
+  },
+  {
+   "binding": "Context summariser call (LLMSummaryCompressor)",
+   "file": "astrbot/core/agent/context/compressor.py",
+   "line": 301,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "astrbot/core/agent/context/compressor.py:301",
+    "note": "A one-off call per compaction (once the context passes 82 percent); the history sent is not reused by a later call, so a marker would not pay back (break-even rule)."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/agent/context/compressor.py:332",
+    "note": "Usage of the summary call is reported to the event sink (input, cached, output) from the provider's TokenUsage.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/agent/context/compressor.py:332",
+    "note": "cached_input_tokens reported separately."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/agent/context/compressor.py:301",
+    "note": "Summary accepted whatever the stop reason; a cut-off summary replaces the old rounds.",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/agent/context/compressor.py:303",
+    "note": "request_max_retries=1: a single attempt, on failure the caller falls back to dropping rounds."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "astrbot/core/agent/context/compressor.py:301",
+    "note": "No cap passed; the provider default applies."
+   },
+   "quote": "response = await self.provider.text_chat("
+  },
+  {
+   "binding": "Knowledge-base chunk repair (text_chat per chunk)",
+   "file": "astrbot/core/knowledge_base/kb_helper.py",
+   "line": 86,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/knowledge_base/kb_helper.py:86",
+    "note": "Each call sends the same short system prompt plus one chunk; below any provider's minimum cacheable size for the prompt part is not established, and chunks differ; no marker sent, none needed to raise a finding."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "astrbot/core/knowledge_base/kb_helper.py:86",
+    "note": "The call goes through the provider adapter whose counters are checked in the rows above; this call site keeps no counter of its own.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "astrbot/core/knowledge_base/kb_helper.py:86",
+    "note": "No counter at this call site."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/knowledge_base/kb_helper.py:106",
+    "note": "A reply without <repaired_text> tags (including a cut-off one) is treated as a discard and the chunk is dropped.",
+    "note_ref": "Knowledge-base cleaning drops a chunk whose reply has no repaired_text tags"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/knowledge_base/kb_helper.py:83",
+    "note": "Up to 3 attempts, identical request, only after an exception; an unparsable reply is not retried."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "astrbot/core/knowledge_base/kb_helper.py:86",
+    "note": "No cap passed; the provider default applies."
+   },
+   "quote": "response = await repair_llm_service.text_chat("
+  },
+  {
+   "binding": "Image caption call",
+   "file": "astrbot/core/agent_media.py",
+   "line": 80,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/agent_media.py:80",
+    "note": "single-shot caption call through text_chat; prompt is one short line, no shared prefix; below the minimum cacheable size or called once, so no marker would pay back."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "astrbot/core/agent_media.py:80",
+    "note": "Goes through the adapter whose counters are checked above; no counter of its own.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "astrbot/core/agent_media.py:80",
+    "note": "No counter at this call site."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "astrbot/core/agent_media.py:80",
+    "note": "Reads only the reply text; the adapters' stop-reason gap is recorded under the adapter rows.",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "astrbot/core/agent_media.py:80",
+    "note": "One attempt here; adapter-level retries apply underneath."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "astrbot/core/agent_media.py:80",
+    "note": "No cap passed; the provider default applies."
+   },
+   "quote": "llm_resp = await prov.text_chat("
+  },
+  {
+   "binding": "Webchat title call",
+   "file": "astrbot/core/pipeline/process_stage/method/agent_sub_stages/webchat.py",
+   "line": 29,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/pipeline/process_stage/method/agent_sub_stages/webchat.py:29",
+    "note": "one call per new session with a short fixed prompt; below the minimum cacheable size or called once, so no marker would pay back."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "astrbot/core/pipeline/process_stage/method/agent_sub_stages/webchat.py:29",
+    "note": "Goes through the adapter whose counters are checked above; no counter of its own.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "astrbot/core/pipeline/process_stage/method/agent_sub_stages/webchat.py:29",
+    "note": "No counter at this call site."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "astrbot/core/pipeline/process_stage/method/agent_sub_stages/webchat.py:29",
+    "note": "Reads only the reply text; the adapters' stop-reason gap is recorded under the adapter rows.",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "astrbot/core/pipeline/process_stage/method/agent_sub_stages/webchat.py:29",
+    "note": "One attempt here; adapter-level retries apply underneath."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "astrbot/core/pipeline/process_stage/method/agent_sub_stages/webchat.py:29",
+    "note": "No cap passed; the provider default applies."
+   },
+   "quote": "llm_resp = await prov.text_chat("
+  },
+  {
+   "binding": "Group-chat image caption call",
+   "file": "astrbot/builtin_stars/astrbot/group_chat_context.py",
+   "line": 95,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/builtin_stars/astrbot/group_chat_context.py:95",
+    "note": "single-shot caption call, no shared prefix; below the minimum cacheable size or called once, so no marker would pay back."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "astrbot/builtin_stars/astrbot/group_chat_context.py:95",
+    "note": "Goes through the adapter whose counters are checked above; no counter of its own.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "astrbot/builtin_stars/astrbot/group_chat_context.py:95",
+    "note": "No counter at this call site."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "astrbot/builtin_stars/astrbot/group_chat_context.py:95",
+    "note": "Reads only the reply text; the adapters' stop-reason gap is recorded under the adapter rows.",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "astrbot/builtin_stars/astrbot/group_chat_context.py:95",
+    "note": "One attempt here; adapter-level retries apply underneath."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "astrbot/builtin_stars/astrbot/group_chat_context.py:95",
+    "note": "No cap passed; the provider default applies."
+   },
+   "quote": "response = await provider.text_chat("
+  },
+  {
+   "binding": "Plugin llm_generate (Context.llm_generate)",
+   "file": "astrbot/core/star/context.py",
+   "line": 226,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/star/context.py:226",
+    "note": "thin pass-through to text_chat for plugins; behaviour is that of the adapter rows above; below the minimum cacheable size or called once, so no marker would pay back."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "astrbot/core/star/context.py:226",
+    "note": "Goes through the adapter whose counters are checked above; no counter of its own.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "astrbot/core/star/context.py:226",
+    "note": "No counter at this call site."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "astrbot/core/star/context.py:226",
+    "note": "Reads only the reply text; the adapters' stop-reason gap is recorded under the adapter rows.",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "astrbot/core/star/context.py:226",
+    "note": "One attempt here; adapter-level retries apply underneath."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "astrbot/core/star/context.py:226",
+    "note": "No cap passed; the provider default applies."
+   },
+   "quote": "llm_resp = await prov.text_chat("
+  },
+  {
+   "binding": "Main agent loop (ToolLoopAgentRunner text_chat / text_chat_stream)",
+   "file": "astrbot/core/agent/runners/tool_loop_agent_runner.py",
+   "line": 719,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/anthropic_source.py:520",
+    "note": "Delegates to the adapters above; the loop re-sends the whole history on every step (up to 128 steps, config/agent_runner.py).",
+    "finding": "anthropic-history-cache"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "astrbot/core/agent/runners/tool_loop_agent_runner.py:1349",
+    "note": "stats.token_usage += llm_response.usage; adapter usage already includes cached and written tokens.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "astrbot/core/agent/runners/tool_loop_agent_runner.py:1350",
+    "note": "input_other and input_cached are kept apart in TokenUsage."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "astrbot/core/provider/entities.py:465",
+    "note": "LLMResponse has no stop-reason field, so the loop cannot see a cut-off.",
+    "note_ref": "Stop reason never read: cut-off replies and truncated tool-call arguments are used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/agent/runners/tool_loop_agent_runner.py:830",
+    "note": "EmptyModelOutputError retried 3 times with the same request (lines 830-835), then the next fallback provider."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "astrbot/core/agent/runners/tool_loop_agent_runner.py:719",
+    "note": "The cap is set per adapter (rows above)."
+   },
+   "quote": "stream = iterate_in_task(self.provider.text_chat_stream(**payload))"
+  },
+  {
+   "binding": "OpenAI decision endpoint (httpx post)",
+   "file": "astrbot/core/provider/sources/openai_decision_source.py",
+   "line": 256,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_decision_source.py:256",
+    "note": "Custom /decision endpoint with questions and state; not a messages request; no prompt cache to mark."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_decision_source.py:256",
+    "note": "The endpoint returns answers only and no usage; nothing to count.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_decision_source.py:256",
+    "note": "No usage returned."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_decision_source.py:256",
+    "note": "Answers are validated against the question schema; no free-text reply to cut off."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/openai_decision_source.py:256",
+    "note": "retry_provider_request with max_attempts=request_max_retries+1, bounded by total_timeout."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_decision_source.py:256",
+    "note": "Fixed small JSON answers."
+   },
+   "quote": "return await retry_provider_request("
+  },
+  {
+   "binding": "System One decision endpoint (httpx post)",
+   "file": "astrbot/core/provider/sources/system_one_decision_source.py",
+   "line": 181,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/system_one_decision_source.py:181",
+    "note": "Custom decision endpoint, not a messages request."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/system_one_decision_source.py:181",
+    "note": "No usage returned.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/system_one_decision_source.py:181",
+    "note": "No usage returned."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/system_one_decision_source.py:181",
+    "note": "Schema-validated answers."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "astrbot/core/provider/sources/system_one_decision_source.py:181",
+    "note": "retry_provider_request, bounded, with a total_timeout."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/system_one_decision_source.py:181",
+    "note": "Fixed small answers."
+   },
+   "quote": "return await retry_provider_request("
+  },
+  {
+   "binding": "OpenAI embedding",
+   "file": "astrbot/core/provider/sources/openai_embedding_source.py",
+   "line": 26,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_embedding_source.py:26",
+    "note": "Embeddings call: no prompt prefix, no cache marker exists for it."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_embedding_source.py:26",
+    "note": "No usage counter is kept for embeddings.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_embedding_source.py:26",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_embedding_source.py:26",
+    "note": "Embedding vectors have no stop reason."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/openai_embedding_source.py:26",
+    "note": "No AstrBot-level retry loop around the call; SDK defaults were not audited."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/openai_embedding_source.py:26",
+    "note": "No output cap on embeddings."
+   },
+   "quote": "class OpenAIEmbeddingProvider(EmbeddingProvider):"
+  },
+  {
+   "binding": "Gemini embedding",
+   "file": "astrbot/core/provider/sources/gemini_embedding_source.py",
+   "line": 18,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/gemini_embedding_source.py:18",
+    "note": "Embeddings call: no prompt prefix, no cache marker exists for it."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/gemini_embedding_source.py:18",
+    "note": "No usage counter is kept for embeddings.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/gemini_embedding_source.py:18",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/gemini_embedding_source.py:18",
+    "note": "Embedding vectors have no stop reason."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/gemini_embedding_source.py:18",
+    "note": "No AstrBot-level retry loop around the call; SDK defaults were not audited."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/gemini_embedding_source.py:18",
+    "note": "No output cap on embeddings."
+   },
+   "quote": "class GeminiEmbeddingProvider(EmbeddingProvider):"
+  },
+  {
+   "binding": "DashScope embedding",
+   "file": "astrbot/core/provider/sources/dashscope_embedding_source.py",
+   "line": 22,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/dashscope_embedding_source.py:22",
+    "note": "Embeddings call: no prompt prefix, no cache marker exists for it."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/dashscope_embedding_source.py:22",
+    "note": "No usage counter is kept for embeddings.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/dashscope_embedding_source.py:22",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/dashscope_embedding_source.py:22",
+    "note": "Embedding vectors have no stop reason."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/dashscope_embedding_source.py:22",
+    "note": "No AstrBot-level retry loop around the call; SDK defaults were not audited."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/dashscope_embedding_source.py:22",
+    "note": "No output cap on embeddings."
+   },
+   "quote": "class DashScopeEmbeddingProvider(EmbeddingProvider):"
+  },
+  {
+   "binding": "NVIDIA embedding",
+   "file": "astrbot/core/provider/sources/nvidia_embedding_source.py",
+   "line": 15,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/nvidia_embedding_source.py:15",
+    "note": "Embeddings call: no prompt prefix, no cache marker exists for it."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/nvidia_embedding_source.py:15",
+    "note": "No usage counter is kept for embeddings.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/nvidia_embedding_source.py:15",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/nvidia_embedding_source.py:15",
+    "note": "Embedding vectors have no stop reason."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/nvidia_embedding_source.py:15",
+    "note": "No AstrBot-level retry loop around the call; SDK defaults were not audited."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/nvidia_embedding_source.py:15",
+    "note": "No output cap on embeddings."
+   },
+   "quote": "class NvidiaEmbeddingProvider(EmbeddingProvider):"
+  },
+  {
+   "binding": "Ollama embedding",
+   "file": "astrbot/core/provider/sources/ollama_embedding_source.py",
+   "line": 15,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/ollama_embedding_source.py:15",
+    "note": "Embeddings call: no prompt prefix, no cache marker exists for it."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/ollama_embedding_source.py:15",
+    "note": "No usage counter is kept for embeddings.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/ollama_embedding_source.py:15",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/ollama_embedding_source.py:15",
+    "note": "Embedding vectors have no stop reason."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/ollama_embedding_source.py:15",
+    "note": "No AstrBot-level retry loop around the call; SDK defaults were not audited."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/ollama_embedding_source.py:15",
+    "note": "No output cap on embeddings."
+   },
+   "quote": "class OllamaEmbeddingProvider(EmbeddingProvider):"
+  },
+  {
+   "binding": "Volcengine embedding (OpenAI embedding subclass)",
+   "file": "astrbot/core/provider/sources/volcengine_embedding_source.py",
+   "line": 11,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/volcengine_embedding_source.py:11",
+    "note": "Embeddings call: no prompt prefix, no cache marker exists for it."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/volcengine_embedding_source.py:11",
+    "note": "No usage counter is kept for embeddings.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/volcengine_embedding_source.py:11",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/volcengine_embedding_source.py:11",
+    "note": "Embedding vectors have no stop reason."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "astrbot/core/provider/sources/volcengine_embedding_source.py:11",
+    "note": "No AstrBot-level retry loop around the call; SDK defaults were not audited."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "astrbot/core/provider/sources/volcengine_embedding_source.py:11",
+    "note": "No output cap on embeddings."
+   },
+   "quote": "class VolcengineEmbeddingProvider(OpenAIEmbeddingProvider):"
+  },
+  {
+   "binding": "Bailian rerank",
+   "file": "astrbot/core/provider/sources/bailian_rerank_source.py",
+   "line": 35,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Rerank endpoint scoring documents; not a generative request, no prompt cache, stop reason or output cap applies",
+   "quote": "class BailianRerankProvider(RerankProvider):"
+  },
+  {
+   "binding": "NVIDIA rerank",
+   "file": "astrbot/core/provider/sources/nvidia_rerank_source.py",
+   "line": 13,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Rerank endpoint scoring documents; not a generative request, no prompt cache, stop reason or output cap applies",
+   "quote": "class NvidiaRerankProvider(RerankProvider):"
+  },
+  {
+   "binding": "TEI rerank",
+   "file": "astrbot/core/provider/sources/tei_rerank_source.py",
+   "line": 15,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Rerank endpoint scoring documents; not a generative request, no prompt cache, stop reason or output cap applies",
+   "quote": "class TEIRerankProvider(RerankProvider):"
+  },
+  {
+   "binding": "vLLM rerank",
+   "file": "astrbot/core/provider/sources/vllm_rerank_source.py",
+   "line": 13,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Rerank endpoint scoring documents; not a generative request, no prompt cache, stop reason or output cap applies",
+   "quote": "class VLLMRerankProvider(RerankProvider):"
+  },
+  {
+   "binding": "Xinference rerank",
+   "file": "astrbot/core/provider/sources/xinference_rerank_source.py",
+   "line": 22,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Rerank endpoint scoring documents; not a generative request, no prompt cache, stop reason or output cap applies",
+   "quote": "class XinferenceRerankProvider(RerankProvider):"
+  },
+  {
+   "binding": "Azure TTS",
+   "file": "astrbot/core/provider/sources/azure_tts_source.py",
+   "line": 212,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Text-to-speech synthesis call returning audio; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class AzureTTSProvider(TTSProvider):"
+  },
+  {
+   "binding": "DashScope TTS",
+   "file": "astrbot/core/provider/sources/dashscope_tts.py",
+   "line": 30,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Text-to-speech synthesis call returning audio; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderDashscopeTTSAPI(TTSProvider):"
+  },
+  {
+   "binding": "DeepSeek TTS",
+   "file": "astrbot/core/provider/sources/deepseek_tts_api_source.py",
+   "line": 24,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Text-to-speech synthesis call returning audio; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderDeepSeekTTSAPI(TTSProvider):"
+  },
+  {
+   "binding": "Edge TTS",
+   "file": "astrbot/core/provider/sources/edge_tts_source.py",
+   "line": 29,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Text-to-speech synthesis call returning audio; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderEdgeTTS(TTSProvider):"
+  },
+  {
+   "binding": "ElevenLabs TTS",
+   "file": "astrbot/core/provider/sources/elevenlabs_tts_source.py",
+   "line": 79,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Text-to-speech synthesis call returning audio; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderElevenLabsTTSAPI(TTSProvider):"
+  },
+  {
+   "binding": "FishAudio TTS",
+   "file": "astrbot/core/provider/sources/fishaudio_tts_api_source.py",
+   "line": 49,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Text-to-speech synthesis call returning audio; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderFishAudioTTSAPI(TTSProvider):"
+  },
+  {
+   "binding": "Gemini TTS",
+   "file": "astrbot/core/provider/sources/gemini_tts_source.py",
+   "line": 22,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Text-to-speech synthesis call returning audio; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderGeminiTTSAPI(TTSProvider):"
+  },
+  {
+   "binding": "Genie TTS",
+   "file": "astrbot/core/provider/sources/genie_tts.py",
+   "line": 22,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Text-to-speech synthesis call returning audio; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class GenieTTSProvider(TTSProvider):"
+  },
+  {
+   "binding": "GSV self-hosted TTS",
+   "file": "astrbot/core/provider/sources/gsv_selfhosted_source.py",
+   "line": 20,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Text-to-speech synthesis call returning audio; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderGSVTTS(TTSProvider):"
+  },
+  {
+   "binding": "GSVI TTS",
+   "file": "astrbot/core/provider/sources/gsvi_tts_source.py",
+   "line": 18,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Text-to-speech synthesis call returning audio; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderGSVITTS(TTSProvider):"
+  },
+  {
+   "binding": "MiMo TTS",
+   "file": "astrbot/core/provider/sources/mimo_tts_api_source.py",
+   "line": 27,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Text-to-speech synthesis call returning audio; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderMiMoTTSAPI(TTSProvider):"
+  },
+  {
+   "binding": "MiniMax TTS",
+   "file": "astrbot/core/provider/sources/minimax_tts_api_source.py",
+   "line": 21,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Text-to-speech synthesis call returning audio; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderMiniMaxTTSAPI(TTSProvider):"
+  },
+  {
+   "binding": "OpenAI TTS",
+   "file": "astrbot/core/provider/sources/openai_tts_api_source.py",
+   "line": 20,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Text-to-speech synthesis call returning audio; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderOpenAITTSAPI(TTSProvider):"
+  },
+  {
+   "binding": "StepFun TTS",
+   "file": "astrbot/core/provider/sources/stepfun_tts_api_source.py",
+   "line": 19,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Text-to-speech synthesis call returning audio; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderStepFunTTSAPI(TTSProvider):"
+  },
+  {
+   "binding": "Volcengine TTS",
+   "file": "astrbot/core/provider/sources/volcengine_tts.py",
+   "line": 24,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Text-to-speech synthesis call returning audio; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderVolcengineTTS(TTSProvider):"
+  },
+  {
+   "binding": "DeepSeek STT",
+   "file": "astrbot/core/provider/sources/deepseek_stt_api_source.py",
+   "line": 29,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Speech-to-text transcription call; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderDeepSeekSTTAPI(STTProvider):"
+  },
+  {
+   "binding": "MiMo STT",
+   "file": "astrbot/core/provider/sources/mimo_stt_api_source.py",
+   "line": 24,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Speech-to-text transcription call; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderMiMoSTTAPI(STTProvider):"
+  },
+  {
+   "binding": "SenseVoice self-hosted STT",
+   "file": "astrbot/core/provider/sources/sensevoice_selfhosted_source.py",
+   "line": 26,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Speech-to-text transcription call; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderSenseVoiceSTTSelfHost(STTProvider):"
+  },
+  {
+   "binding": "Whisper API STT",
+   "file": "astrbot/core/provider/sources/whisper_api_source.py",
+   "line": 15,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Speech-to-text transcription call; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderOpenAIWhisperAPI(STTProvider):"
+  },
+  {
+   "binding": "Whisper self-hosted STT",
+   "file": "astrbot/core/provider/sources/whisper_selfhosted_source.py",
+   "line": 20,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Speech-to-text transcription call; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderOpenAIWhisperSelfHost(STTProvider):"
+  },
+  {
+   "binding": "Xinference STT",
+   "file": "astrbot/core/provider/sources/xinference_stt_provider.py",
+   "line": 19,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Speech-to-text transcription call; not a chat/LLM text request, no prompt cache or stop reason to audit",
+   "quote": "class ProviderXinferenceSTT(STTProvider):"
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "anthropic-history-cache",
+   "terms": "cache_control,prompt cache,anthropic cache,cache breakpoint,automatic caching",
+   "files": [
+    "astrbot/core/provider/sources/anthropic_source.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#11508",
+    "issue#9388",
+    "pr#11284",
+    "issue#10516",
+    "issue#11246",
+    "pr#10187",
+    "pr#6557",
+    "pr#10614"
+   ],
+   "pr_file_hits": [
+    "#11508",
+    "#11187",
+    "#11019",
+    "#11018",
+    "#10202",
+    "#11248",
+    "#11303",
+    "#11324"
+   ],
+   "coverage": "issues 579, prs 1500, discussions 150, commits 300, capped=True"
+  },
+  {
+   "finding": "truncated-output",
+   "terms": "finish_reason,length,truncated,stop_reason,max_tokens,截断,tool call arguments",
+   "files": [
+    "astrbot/core/provider/sources/openai_source.py",
+    "astrbot/core/provider/sources/openai_responses_source.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#10189",
+    "pr#9875",
+    "discussion#6537",
+    "discussion#7404",
+    "pr#10076",
+    "pr#6595",
+    "pr#8422",
+    "issue#7225",
+    "issue#10847",
+    "pr#9867"
+   ],
+   "pr_file_hits": [
+    "#11508",
+    "#11510",
+    "#11187",
+    "#11019",
+    "#11018",
+    "#10202",
+    "#11344",
+    "#11303",
+    "#9728",
+    "#11324",
+    "#11223"
+   ],
+   "coverage": "issues 579, prs 1500, discussions 150, commits 300, capped=True"
+  },
+  {
+   "finding": "openrouter-cache-marker",
+   "terms": "openrouter cache,openrouter cache_control,prompt cache openrouter,openrouter prompt caching",
+   "files": [
+    "astrbot/core/provider/sources/openrouter_source.py"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [],
+   "coverage": "issues 579, prs 1500, discussions 150, commits 300, capped=True"
+  },
+  {
+   "finding": "kb-repair-drops-chunk",
+   "terms": "repaired_text,discard_chunk,内容清洗,清洗,repair chunk,knowledge base cleaning",
+   "files": [
+    "astrbot/core/knowledge_base/kb_helper.py"
+   ],
+   "before": null,
+   "matches": [
+    "discussion#8664",
+    "issue#10720",
+    "issue#10852",
+    "pr#10907",
+    "pr#10150",
+    "pr#7573",
+    "pr#8713",
+    "issue#7116",
+    "issue#8735"
+   ],
+   "pr_file_hits": [
+    "#11445"
+   ],
+   "coverage": "issues 579, prs 1500, discussions 150, commits 300, capped=True"
+  }
+ ]
+}

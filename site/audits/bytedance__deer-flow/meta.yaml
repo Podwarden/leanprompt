@@ -1,0 +1,21 @@
+repo: https://github.com/bytedance/deer-flow
+visibility: public
+commit: 98abc267284da83602536cfacf8a64802ecfe5fc
+leanprompt: 0.1.0-dev.15
+date: 2026-11-30
+status: notified
+maintainer:
+  issue: https://github.com/bytedance/deer-flow/issues/8837
+headline: "The Anthropic setup preset sends no cache marks, so each agent step pays in full"
+subtitle: "A long-horizon research and coding agent harness; its own Claude client already places cache marks and keeps the system prompt static."
+kind: Cache never hits
+figure:
+  finding: deerflow-anthropic-no-cache-marks
+  label: prompt tokens per 1,000 calls sent at the full input price instead of read from the cache
+# The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
+diagram:
+  app: "Agent with the Anthropic preset"
+  prompt: "Same system prompt and tools on every step"
+  cache: "Plain ChatAnthropic sends no cache_control"
+  bill: "Every step billed as fresh input"
+  wrong: "The repo's own ClaudeChatModel is never used"

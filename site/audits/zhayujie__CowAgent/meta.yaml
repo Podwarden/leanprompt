@@ -1,0 +1,19 @@
+repo: https://github.com/zhayujie/CowAgent
+visibility: public
+commit: 1437a1f0c1efcbcecdff2a660fe092c578df8892
+leanprompt: 0.1.0-dev.15
+date: 2026-11-30
+status: notified
+maintainer:
+  issue: https://github.com/zhayujie/CowAgent/issues/4176
+headline: "A reply cut off at the output limit is delivered as a finished answer"
+subtitle: "A multi-channel AI assistant and agent; it already tunes prompts for cache hits and checks cut-off tool-call arguments."
+kind: Cut-off answer
+figure:
+  label: no token figure; how often a reply is cut off is not known
+# The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
+diagram:
+  app: "Agent text replies"
+  cap: "The model's output cap from the catalog"
+  then: "Stored in history and sent to the user"
+  wrong: "stop_reason is read only for tool calls"

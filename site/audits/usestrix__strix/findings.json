@@ -1,0 +1,484 @@
+{
+ "v": 1,
+ "unattended": true,
+ "run": "one strix scan, many agent turns",
+ "average_call": {
+  "prompt_tokens": 60000,
+  "output_tokens": 1500
+ },
+ "findings": [
+  {
+   "id": "F4",
+   "rule": "LP-GE-05",
+   "file": "strix/llm/compaction.py",
+   "line": 86,
+   "saves": "generation",
+   "severity": "medium",
+   "share": 0,
+   "quote": "if isinstance(exc, context_window_exceeded):",
+   "problem": "The context-overflow recovery only recognises LiteLLM's exception classes. On the native OpenAI client route (openai/ models, bare model names, a gateway behind LLM_API_BASE) an overflow arrives as openai.BadRequestError, which is not an instance of LiteLLM's BadRequestError (LiteLLM's class is the subclass), so is_context_overflow returns False. The turn then falls to the transient-error branch, where any status 400 counts as transient, and the same oversized request is replayed 5 times (2, 4, 8, 16, 32 s) before the agent fails, with no forced compaction.",
+   "change": "In is_context_overflow, also match openai.BadRequestError (and APIStatusError with status 400 or 413) using the same message markers and exclusions. Do not replay a 400 that is_context_overflow just rejected.",
+   "why": "The compaction path that exists for exactly this error never runs on the native route, so the agent loses its run instead of shrinking its history; the replays add about 62 seconds of waiting. Overflow errors are normally rejected before processing, so the token cost is small (estimate).",
+   "estimate": "no token waste of note; about 62 s of backoff and one failed agent per overflow on the native route (estimate)",
+   "assumptions": "the error class raised by the openai SDK for a 400 is openai.BadRequestError; tests/test_compaction.py only exercises litellm.exceptions classes; LiteLLM 1.101.0 source line 216 declares class BadRequestError(openai.BadRequestError)",
+   "verify": "Raise openai.BadRequestError(status 400, message 'context_length_exceeded') from a fake native model and check that run_agent_loop compacts instead of replaying."
+  },
+  {
+   "id": "F1",
+   "rule": "LP-GE-05",
+   "file": "strix/core/execution.py",
+   "line": 894,
+   "saves": "generation",
+   "severity": "medium",
+   "share": 0,
+   "quote": "if model_retries < _MAX_TRANSIENT_MODEL_RETRIES and _is_transient_model_error(exc):",
+   "problem": "Two nested retry layers: the SDK retry (DEFAULT_MODEL_RETRY, 5 retries) and the turn replay (5 replays), so one failing request can be sent up to 36 times.",
+   "change": "Retry in one layer.",
+   "why": "Identical failing requests repeated.",
+   "estimate": "up to 36 identical requests per failing turn (estimate)",
+   "assumptions": "provider keeps failing",
+   "verify": "count requests against a stub that always returns 503",
+   "known": {
+    "kind": "in-progress",
+    "url": "https://github.com/usestrix/strix/pull/1845",
+    "note": "open PR 1845: retry a failed model turn in one layer, nine attempts"
+   }
+  }
+ ],
+ "notes": [
+  {
+   "title": "A compaction summary cut off at its token cap replaces the history",
+   "rule": "LP-GE-12",
+   "severity": "medium",
+   "file": "strix/llm/compaction.py",
+   "line": 333,
+   "quote": "content = _extract_text(response).strip()",
+   "problem": "_summarize asks for an exhaustive summary (the instruction says 'Be EXHAUSTIVE, not concise') but caps it at STRIX_CONTEXT_SUMMARY_TOKENS (default 4096, settings.py:175). It reads only the text of the reply and never checks whether the reply stopped at the cap. maybe_compact then writes the checkpoint over the older history (compaction.py:390), so a summary that ends mid-section is stored as complete and the dropped detail is gone for the rest of the run.",
+   "change": "Compare response.usage.output_tokens with max_tokens (the function already receives both) and treat a reply at the cap as failed: return None so the history is kept, or retry once with a larger cap or a shorter head.",
+   "verify": "With a stub model that returns a reply whose output_tokens equals max_tokens, maybe_compact returns False and the session items are unchanged."
+  },
+  {
+   "title": "STRIX_LLM_MAX_RETRIES is documented but nothing reads it",
+   "file": "docs/advanced/configuration.mdx",
+   "line": 76,
+   "quote": "<ParamField path=\"STRIX_LLM_MAX_RETRIES\" default=\"5\" type=\"integer\">",
+   "problem": "The docs list STRIX_LLM_MAX_RETRIES (default 5) as the retry limit; the code hard-codes 5 in config/models.py:688 and execution.py:_MAX_TRANSIENT_MODEL_RETRIES, and no settings field has that alias.",
+   "change": "Wire the setting or remove it from the docs.",
+   "known": {
+    "kind": "in-progress",
+    "url": "https://github.com/usestrix/strix/pull/1824",
+    "note": "open PR 1824 implements STRIX_LLM_MAX_RETRIES, described there as documented but not implemented"
+   }
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "Main agent loop, LiteLLM route (claude/gemini/openrouter/etc, any prefix other than openai/ and any-llm/)",
+   "file": "strix/config/models.py",
+   "line": 645,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "strix/core/inputs.py:335",
+    "note": "cache_control_injection_points on the system messages and the last message for Claude models, only when routes_through_litellm"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "strix/report/usage.py:35",
+    "note": "Counters read input_tokens, output_tokens and input_tokens_details.cached_tokens only; billable_input = input_tokens - cached_tokens, so a cache write is billed at the plain input rate and not tracked. Whether Anthropic input_tokens here is the LiteLLM prompt_tokens (which includes reads and writes) was not verified in this clone (LiteLLM is not installed); not claimed as a finding.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "strix/report/usage.py:35",
+    "note": "cached share kept per request in ProviderUsage (OpenRouter only); cache writes (cache_creation_input_tokens) are not stored anywhere in strix/"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "strix/llm/request_log.py:1288",
+    "note": "finish_reason is logged for the native route; the turn loop in execution.py does not act on a length stop (the agents SDK ends a turn on tool calls)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "strix/core/execution.py:894",
+    "note": "Turn replay: up to 5 identical replays of any error with status >=400 except 401-404 (so 400, 413, 422, 429) plus every status-less APIError, 2s doubling to 90s; each replay also gets the SDK's own 5 retries (models.py:687). Layering already tracked in PR #1845.",
+    "finding": "F1"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "strix/core/inputs.py:256",
+    "note": "make_model_settings never sets max_tokens; the provider default applies to every agent turn"
+   }
+  },
+  {
+   "binding": "Main agent loop, native OpenAI SDK route (openai/ prefix, known bare OpenAI names, bare names behind a gateway)",
+   "file": "strix/config/models.py",
+   "line": 652,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "strix/core/inputs.py:321",
+    "note": "OpenAI caches automatically (implicit prefix caching, fact openai-prompt-caching); the injection points are LiteLLM-only and skipped here by design"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "strix/report/usage.py:35",
+    "note": "input_tokens includes cached_tokens on the Responses API; cached subtracted once, not added on top",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "strix/report/usage.py:35",
+    "note": "cached_tokens is kept in the SDK Usage object but cache_write_tokens (reported by OpenAI per the fact) is not read anywhere in strix/"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "strix/llm/request_log.py:1288",
+    "note": "finish_reason read from ResponseCompletedEvent for the log only"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "strix/core/execution.py:894",
+    "note": "Turn replay: up to 5 identical replays of any error with status >=400 except 401-404 (so 400, 413, 422, 429) plus every status-less APIError, 2s doubling to 90s; each replay also gets the SDK's own 5 retries (models.py:687). Layering already tracked in PR #1845.",
+    "finding": "F1"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "strix/core/inputs.py:256",
+    "note": "no max_tokens / max_output_tokens set"
+   }
+  },
+  {
+   "binding": "ChatGPT subscription backend (Codex), _CodexResponsesModel",
+   "file": "strix/config/models.py",
+   "line": 86,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "strix/config/models.py:99",
+    "note": "store=False, stateless Responses calls; OpenAI caches implicit prefixes automatically (fact openai-prompt-caching)"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "strix/report/usage.py:57",
+    "note": "subscription run: ledger.zero_cost is set, tokens tracked, no per-token charge",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "strix/report/usage.py:57",
+    "note": "no metered charge on a subscription; cache breakdown has no cost consequence"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "strix/llm/request_log.py:1288",
+    "note": "finish_reason logged"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "strix/core/execution.py:894",
+    "note": "Turn replay: up to 5 identical replays of any error with status >=400 except 401-404 (so 400, 413, 422, 429) plus every status-less APIError, 2s doubling to 90s; each replay also gets the SDK's own 5 retries (models.py:687). Layering already tracked in PR #1845.",
+    "finding": "F1"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "strix/core/inputs.py:256",
+    "note": "no output cap sent"
+   }
+  },
+  {
+   "binding": "Compaction summary call (compaction._summarize)",
+   "file": "strix/llm/compaction.py",
+   "line": 302,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "strix/llm/compaction.py:306",
+    "note": "prompt_cache=False; one-shot prompt that is not repeated within a cache lifetime"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "strix/report/usage.py:35",
+    "note": "the summary call's usage is not recorded in the ledger at all (no record_sdk_usage call in compaction.py)",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "strix/llm/compaction.py:333",
+    "note": "usage dropped, so no breakdown"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "strix/llm/compaction.py:333",
+    "note": "no check that the summary was cut off at max_tokens before it replaces the history",
+    "note_ref": "A compaction summary cut off at its token cap replaces the history"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "strix/llm/compaction.py:302",
+    "note": "one call; a failure returns None and the loop in execution.py tries again at most twice"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "strix/llm/compaction.py:312",
+    "note": "ModelSettings(max_tokens=min(STRIX_CONTEXT_SUMMARY_TOKENS 4096, model limit)); sent, but the instruction asks for an exhaustive summary"
+   }
+  },
+  {
+   "binding": "Report dedupe judge (report/dedupe.py)",
+   "file": "strix/report/dedupe.py",
+   "line": 387,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "strix/core/inputs.py:276",
+    "note": "short one-shot judge call per candidate report; each call carries a different candidate, below any cache minimum benefit"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "strix/report/state.py:1050",
+    "note": "usage is recorded through record_sdk_usage with the SDK Usage object",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "strix/report/state.py:1050",
+    "note": "cached share not reported separately for this call; judge calls are few"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "strix/report/dedupe.py:290",
+    "note": "a reply with no JSON object raises and the caller fails open (not a duplicate); a cut-off reply is not told apart"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "strix/report/dedupe.py:387",
+    "note": "one call; only the SDK retry layer applies"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "strix/report/dedupe.py:387",
+    "note": "no max_tokens sent"
+   }
+  },
+  {
+   "binding": "Action approvals judge (core/action_approvals.py)",
+   "file": "strix/core/action_approvals.py",
+   "line": 163,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "strix/core/action_approvals.py:143",
+    "note": "short per-action classifier calls with distinct payloads"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "strix/core/action_approvals.py:163",
+    "note": "usage of the two calls is not recorded in the ledger",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "strix/core/action_approvals.py:163",
+    "note": "usage not recorded"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "strix/core/action_approvals.py:165",
+    "note": "reply is parsed with json.loads; a cut-off reply raises and is handled as a failed check"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "strix/core/action_approvals.py:163",
+    "note": "first pass failure falls through to the full check once; no identical retry loop"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "strix/core/action_approvals.py:163",
+    "note": "no max_tokens sent"
+   }
+  },
+  {
+   "binding": "Startup preflight request (scan_setup.preflight_request)",
+   "file": "strix/interface/scan_setup.py",
+   "line": 154,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "strix/interface/scan_setup.py:143",
+    "note": "single 'Reply with just OK' connectivity probe, prompt_cache=False"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "strix/interface/scan_setup.py:154",
+    "note": "usage discarded; one tiny request",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "strix/interface/scan_setup.py:154",
+    "note": "usage discarded"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "strix/interface/scan_setup.py:154",
+    "note": "the reply content is not used, only that it arrives"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "strix/interface/scan_setup.py:154",
+    "note": "one request bounded by LLM_PREFLIGHT_TIMEOUT, no retry loop of its own"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "strix/interface/scan_setup.py:154",
+    "note": "no cap; irrelevant for a 2-token answer"
+   }
+  },
+  {
+   "binding": "Embeddings, evals, shipped compat shims",
+   "file": "strix/",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "grep for embeddings, litellm.completion and chat.completions outside the paths above finds none; web_search tool calls Exa/Perplexity HTTP APIs, which are search APIs, not LLM completions"
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "F1",
+   "terms": "context overflow,context_length_exceeded,compaction,transient retry,BadRequestError,400 retry",
+   "files": [
+    "strix/core/execution.py",
+    "strix/llm/compaction.py"
+   ],
+   "before": null,
+   "matches": [
+    "issue#510",
+    "issue#1088",
+    "pr#951",
+    "pr#590",
+    "pr#1462",
+    "pr#1463",
+    "issue#1645",
+    "pr#368",
+    "issue#113",
+    "pr#460"
+   ],
+   "pr_file_hits": [
+    "#1876",
+    "#1874",
+    "#1870",
+    "#1788",
+    "#1787",
+    "#1732",
+    "#1845",
+    "#1834",
+    "#1826",
+    "#716",
+    "#1824",
+    "#673",
+    "#1174",
+    "#1319"
+   ],
+   "coverage": "issues 380, prs 1319, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "F2",
+   "terms": "compaction summary,summary truncated,checkpoint,finish_reason,STRIX_CONTEXT_SUMMARY_TOKENS",
+   "files": [
+    "strix/llm/compaction.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#219",
+    "pr#373",
+    "pr#378",
+    "pr#380",
+    "pr#1410",
+    "pr#1462",
+    "issue#1512",
+    "issue#1528",
+    "pr#1531",
+    "pr#1810"
+   ],
+   "pr_file_hits": [
+    "#1876",
+    "#1874"
+   ],
+   "coverage": "issues 380, prs 1319, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "F3",
+   "terms": "STRIX_LLM_MAX_RETRIES,max retries,retry setting",
+   "files": [
+    "strix/config/models.py",
+    "docs/advanced/configuration.mdx"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1824",
+    "issue#514",
+    "issue#1823",
+    "pr#289"
+   ],
+   "pr_file_hits": [
+    "#1876",
+    "#1874",
+    "#1800",
+    "#1748",
+    "#1849",
+    "#1845",
+    "#1663",
+    "#1826",
+    "#1824",
+    "#1822",
+    "#1810",
+    "#1807",
+    "#1804",
+    "#1779",
+    "#1174",
+    "#1511",
+    "#1542",
+    "#1729"
+   ],
+   "coverage": "issues 380, prs 1319, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "F4",
+   "terms": "openai.BadRequestError context overflow,is_context_overflow,native route compaction,context_length_exceeded openai",
+   "files": [
+    "strix/llm/compaction.py",
+    "strix/core/execution.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1141"
+   ],
+   "pr_file_hits": [
+    "#1876",
+    "#1874",
+    "#1870",
+    "#1788",
+    "#1787",
+    "#1732",
+    "#1845",
+    "#1834",
+    "#1826",
+    "#716",
+    "#1824",
+    "#673",
+    "#1174",
+    "#1319"
+   ],
+   "coverage": "issues 380, prs 1319, discussions 0, commits 300, capped=True"
+  }
+ ]
+}

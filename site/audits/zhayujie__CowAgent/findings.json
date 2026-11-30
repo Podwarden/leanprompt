@@ -1,0 +1,1071 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 8000,
+  "output_tokens": 600
+ },
+ "findings": [],
+ "notes": [
+  {
+   "title": "A reply cut off at the output limit is delivered as a finished answer",
+   "rule": "LP-GE-12",
+   "severity": "medium",
+   "file": "agent/protocol/agent_stream.py",
+   "line": 1338,
+   "problem": "When the model answers in text and calls no tool, the loop ends the run whatever the stop reason. The code's own docstring (agent_stream.py:1866-1869) says the stop reason is the only way to tell a finished turn from one cut off at the output token limit, but only tool-call arguments are checked for it (line 344). A text reply that stopped on length or max_tokens is stored and sent to the user as complete.",
+   "change": "When no tool was called and stop_reason is length or max_tokens, say so in the reply (append a short notice) or ask the model to continue once, then continue to the normal end of the run.",
+   "why": "The user sees a half sentence with no signal that it is partial, and the history keeps it as the assistant's full answer.",
+   "verify": "Stub a stream that ends with finish_reason length and some text and no tool call: the final reply should carry the notice or trigger the continuation.",
+   "quote": "logger.debug(f\"✅ Done (no tool calls, stop_reason={stop_reason or 'none'})\")"
+  },
+  {
+   "title": "DashScope replies never show a cache hit in the usage counters",
+   "rule": "LP-GE-11",
+   "severity": "low",
+   "file": "models/dashscope/dashscope_bot.py",
+   "line": 519,
+   "problem": "The stream converter builds the usage chunk from input, output and total tokens only. DashScope's implicit cache cannot be switched off and the Model Studio SDK examples read usage.prompt_tokens_details.cached_tokens, so a Qwen turn that was served from cache is shown with zero cached tokens in the console and in the hit-rate log. The same mapping repeats in the sync paths (lines 228 and 409).",
+   "change": "Carry usage.prompt_tokens_details.cached_tokens (and cache_creation_input_tokens when present) through, the way merged PRs 4099, 4103 and 4104 do for Gemini, OpenAI Responses and Zhipu.",
+   "why": "Cached input is billed at a fraction of the normal price, so a counter that always shows 0 hides whether prompt caching works for Qwen sessions.",
+   "verify": "Feed the converter a chunk whose usage has prompt_tokens_details.cached_tokens = 1500: the yielded usage should contain it and agent_stream's prompt_cache_hit_tokens should read 1500.",
+   "quote": "openai_chunk[\"usage\"] = {"
+  },
+  {
+   "title": "Cache-write tokens never reach the usage counters",
+   "rule": "LP-GE-11",
+   "severity": "low",
+   "file": "agent/protocol/agent_stream.py",
+   "line": 503,
+   "problem": "The Claude adapter forwards cache_creation_input_tokens (claude_api_bot.py:709) but _normalize_stream_usage keeps only hit and miss counts, so Anthropic's 1.25x or 2x priced write tokens are folded into the miss share.",
+   "change": "Add a prompt_cache_write_tokens field to the normalized usage and subtract it from the miss share.",
+   "why": "Writes cost more than plain input, so a hit rate computed without them cannot be tied to the bill.",
+   "verify": "One cached Claude turn shows write and read counts separately.",
+   "quote": "\"prompt_cache_miss_tokens\": max(0, prompt - cache_hit),"
+  },
+  {
+   "title": "Legacy model fallback default is gpt-3.5-turbo, which OpenAI retired on 2026-10-23",
+   "rule": "LP-GE-13",
+   "severity": "low",
+   "file": "models/chatgpt/chat_gpt_bot.py",
+   "line": 66,
+   "problem": "When no model is configured the legacy ChatGPT, LinkAI and OpenAI-compatible bots fall back to gpt-3.5-turbo. The shipped config sets deepseek-flash, so this only applies to an empty model setting.",
+   "change": "Fall back to the configured default model or fail with a clear message.",
+   "why": "An unset model sends a request to a model the provider no longer serves.",
+   "verify": "Start with model unset: the request should not name gpt-3.5-turbo.",
+   "quote": "# Per-provider model takes precedence over global model."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "Agent loop request builder (all providers)",
+   "file": "agent/protocol/agent_stream.py",
+   "line": 1927,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "agent/protocol/agent_stream.py:1927",
+    "note": "request carries no cache marks of its own; the Claude adapter adds them (see Claude rows); other providers cache automatically"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:495",
+    "note": "counter reads cached tokens through _cache_hit_tokens (line 251) and prompt_tokens as the whole prompt",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "agent/protocol/agent_stream.py:503",
+    "note": "hit and miss are split, but cache-write tokens are not carried (only prompt_cache_hit_tokens / prompt_cache_miss_tokens); Claude's cache_creation_input_tokens is dropped here",
+    "note_ref": "Cache-write tokens never reach the usage counters"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:2046",
+    "note": "finish reason captured; read for tool-call arguments (line 344) but a text-only turn ending in length is accepted as done (line 1338)",
+    "note_ref": "A reply cut off at the output limit is delivered as a finished answer"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:2246",
+    "note": "agent loop retries the same request up to 3 times, only on timeout/overload/429/5xx markers, waits 2-6s (30-60s on 429); fallback chain is opt-in"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:810",
+    "note": "max_tokens comes from the model catalog and is sent when catalogued; otherwise provider default"
+   }
+  },
+  {
+   "binding": "Claude Messages API, agent stream",
+   "file": "models/claudeapi/claude_api_bot.py",
+   "line": 935,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "models/claudeapi/claude_api_bot.py:691",
+    "note": "explicit ephemeral breakpoints on system (1h TTL) and on the last message block, within the 4-breakpoint limit"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "models/claudeapi/claude_api_bot.py:704",
+    "note": "prompt_tokens = input + cache_write + cache_read, as the provider's total-input formula says",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "models/claudeapi/claude_api_bot.py:709",
+    "note": "cache_creation_input_tokens and cache_read_input_tokens forwarded in the usage chunk; the agent counter later drops the write share (agent_stream.py:503)",
+    "fact": "anthropic-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/claudeapi/claude_api_bot.py:1070",
+    "note": "stop_reason from message_delta is passed on as finish_reason"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/claudeapi/claude_api_bot.py:935",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "models/claudeapi/claude_api_bot.py:556",
+    "note": "max_tokens from _get_max_tokens (line 388): 64000 for Claude 4+, 8192 / 4096 for older lines"
+   }
+  },
+  {
+   "binding": "Claude Messages API, agent sync",
+   "file": "models/claudeapi/claude_api_bot.py",
+   "line": 803,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "models/claudeapi/claude_api_bot.py:691",
+    "note": "same _apply_prompt_cache is applied before both call shapes"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "models/claudeapi/claude_api_bot.py:863",
+    "note": "usage built with _build_usage including cache write and read",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "models/claudeapi/claude_api_bot.py:863",
+    "note": "both cache fields forwarded",
+    "fact": "anthropic-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/claudeapi/claude_api_bot.py:858",
+    "note": "stop_reason returned as finish_reason"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/claudeapi/claude_api_bot.py:803",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "models/claudeapi/claude_api_bot.py:556",
+    "note": "max_tokens from _get_max_tokens unless the caller passes one"
+   }
+  },
+  {
+   "binding": "Claude legacy reply_text / one-shot call",
+   "file": "models/claudeapi/claude_api_bot.py",
+   "line": 300,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "models/claudeapi/claude_api_bot.py:300",
+    "note": "legacy non-agent path sends no cache_control; prompts there are short (conversation_max_tokens default 1000), below the provider's minimum cacheable size; legacy mode only (config agent=true by default, config.py:307)",
+    "fact": "anthropic-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "models/claudeapi/claude_api_bot.py:300",
+    "note": "legacy path records no per-call usage beyond the reply",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "models/claudeapi/claude_api_bot.py:300",
+    "note": "no usage counter on this path"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "models/claudeapi/claude_api_bot.py:300",
+    "note": "stop reason not read on the legacy path"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "models/claudeapi/claude_api_bot.py:357",
+    "note": "reply_text retries on timeout with a bounded retry_count"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "models/claudeapi/claude_api_bot.py:474",
+    "note": "max_tokens defaults to 1000 on the one-shot helper"
+   }
+  },
+  {
+   "binding": "OpenAI-compatible chat completions (OpenAI, custom, CowAgent, DeepSeek-style hosts via SDK client)",
+   "file": "models/openai_compatible_bot.py",
+   "line": 363,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/openai_compatible_bot.py:363",
+    "note": "OpenAI caches automatically (no marker); other hosts behind this class are unknown",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "models/openai_compatible_bot.py:363",
+    "note": "stream usage chunk forwarded whole; agent counter reads prompt_tokens_details.cached_tokens",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:495",
+    "note": "cached share reaches prompt_cache_hit_tokens",
+    "fact": "openai-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/openai_compatible_bot.py:363",
+    "note": "finish_reason on stream chunks is forwarded as is"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/openai_compatible_bot.py:363",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:1932",
+    "note": "catalog max_tokens passed through request params"
+   }
+  },
+  {
+   "binding": "OpenAI Responses API adapter",
+   "file": "models/openai/responses_adapter.py",
+   "line": 288,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/openai/responses_adapter.py:280",
+    "note": "OpenAI caching is automatic",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "models/openai/responses_adapter.py:280",
+    "note": "input_tokens_details.cached_tokens mapped to prompt_tokens_details (merged PR 4103)",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "models/openai/responses_adapter.py:282",
+    "note": "cached count carried over",
+    "fact": "openai-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/openai/responses_adapter.py:288",
+    "note": "incomplete status mapped to length"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/openai/responses_adapter.py:280",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:1932",
+    "note": "catalog max_tokens passed"
+   }
+  },
+  {
+   "binding": "ChatGPT legacy reply_text (non-agent mode)",
+   "file": "models/chatgpt/chat_gpt_bot.py",
+   "line": 329,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/chatgpt/chat_gpt_bot.py:329",
+    "note": "legacy chat path, automatic OpenAI caching, short windowed prompts",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "models/chatgpt/chat_gpt_bot.py:329",
+    "note": "legacy reply returns total_tokens and completion_tokens only",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "models/chatgpt/chat_gpt_bot.py:329",
+    "note": "no cached share recorded on the legacy path"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "models/chatgpt/chat_gpt_bot.py:329",
+    "note": "finish_reason not read on the legacy path"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "models/chatgpt/chat_gpt_bot.py:301",
+    "note": "reply_text retries on rate limit / timeout with a bounded retry_count"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "models/chatgpt/chat_gpt_bot.py:74",
+    "note": "max_tokens is commented out in the args, so no cap is sent"
+   }
+  },
+  {
+   "binding": "Gemini REST, agent stream and sync",
+   "file": "models/gemini/google_gemini_bot.py",
+   "line": 652,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/gemini/google_gemini_bot.py:652",
+    "note": "no explicit cache created or referenced; implicit caching per the provider (docs capture not usable, read another way)"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "models/gemini/google_gemini_bot.py:49",
+    "note": "cachedContentTokenCount mapped to prompt_tokens_details (merged PR 4099); promptTokenCount includes cached tokens",
+    "fact": "gemini-context-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "models/gemini/google_gemini_bot.py:51",
+    "note": "cached share carried",
+    "fact": "gemini-context-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/gemini/google_gemini_bot.py:78",
+    "note": "finishReason mapped to length / content_filter / stop (merged PR 4009)"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/gemini/google_gemini_bot.py:652",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:1932",
+    "note": "catalog max_tokens passed (maxOutputTokens)"
+   }
+  },
+  {
+   "binding": "Gemini SDK generate_content (legacy)",
+   "file": "models/gemini/google_gemini_bot.py",
+   "line": 1058,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/gemini/google_gemini_bot.py:1058",
+    "note": "legacy SDK path, no cache marks"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "models/gemini/google_gemini_bot.py:1058",
+    "note": "legacy path, no usage recorded",
+    "fact": "gemini-context-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "models/gemini/google_gemini_bot.py:1058",
+    "note": "no usage recorded"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/gemini/google_gemini_bot.py:1098",
+    "note": "finish reason flattened to stop / tool_calls on this legacy path"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/gemini/google_gemini_bot.py:1058",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "models/gemini/google_gemini_bot.py:1058",
+    "note": "no cap passed"
+   }
+  },
+  {
+   "binding": "Zhipu GLM via zai-sdk",
+   "file": "models/zhipuai/zhipuai_bot.py",
+   "line": 345,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/zhipuai/zhipuai_bot.py:345",
+    "note": "Zhipu caches context automatically; no marker (not verified in a captured fact)",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "models/zhipuai/zhipuai_bot.py:42",
+    "note": "prompt_tokens_details.cached_tokens carried (merged PR 4104)",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "models/zhipuai/zhipuai_bot.py:44",
+    "note": "cached count forwarded",
+    "fact": "openai-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/zhipuai/zhipuai_bot.py:421",
+    "note": "finish_reason forwarded"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/zhipuai/zhipuai_bot.py:345",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:1932",
+    "note": "catalog max_tokens passed"
+   }
+  },
+  {
+   "binding": "Moonshot Kimi stream",
+   "file": "models/moonshot/moonshot_bot.py",
+   "line": 341,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/moonshot/moonshot_bot.py:341",
+    "note": "context caching is automatic; prompt_cache_options defaults on",
+    "fact": "fetch:17a43b6a"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "models/moonshot/moonshot_bot.py:478",
+    "note": "stream usage forwarded whole, including prompt_tokens_details.cached_tokens",
+    "fact": "fetch:17a43b6a"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "models/moonshot/moonshot_bot.py:478",
+    "note": "cached share is forwarded, but cache_write_tokens is not split out by the counter",
+    "fact": "fetch:17a43b6a",
+    "note_ref": "Cache-write tokens never reach the usage counters"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/moonshot/moonshot_bot.py:416",
+    "note": "finish_reason captured and mapped"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/moonshot/moonshot_bot.py:341",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:1932",
+    "note": "catalog max_tokens passed"
+   }
+  },
+  {
+   "binding": "Moonshot sync / legacy",
+   "file": "models/moonshot/moonshot_bot.py",
+   "line": 502,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/moonshot/moonshot_bot.py:502",
+    "note": "automatic caching",
+    "fact": "fetch:17a43b6a"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "models/moonshot/moonshot_bot.py:230",
+    "note": "sync usage rebuilt from prompt, completion and total only (non-agent paths)",
+    "fact": "fetch:17a43b6a"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "models/moonshot/moonshot_bot.py:230",
+    "note": "cached share dropped on the sync path"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/moonshot/moonshot_bot.py:512",
+    "note": "finish_reason read and mapped"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/moonshot/moonshot_bot.py:502",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:1932",
+    "note": "catalog max_tokens passed"
+   }
+  },
+  {
+   "binding": "DeepSeek stream and sync (default model deepseek-flash)",
+   "file": "models/deepseek/deepseek_bot.py",
+   "line": 366,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/deepseek/deepseek_bot.py:366",
+    "note": "DeepSeek caches on disk by default, no marker",
+    "fact": "fetch:475ca0c2"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "models/deepseek/deepseek_bot.py:426",
+    "note": "stream usage forwarded whole; prompt_cache_hit_tokens read by agent_stream.py:262",
+    "fact": "fetch:475ca0c2"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "models/deepseek/deepseek_bot.py:426",
+    "note": "hit and miss counts preserved",
+    "fact": "fetch:475ca0c2"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/deepseek/deepseek_bot.py:433",
+    "note": "finish_reason captured"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/deepseek/deepseek_bot.py:366",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:1932",
+    "note": "catalog max_tokens passed"
+   }
+  },
+  {
+   "binding": "DashScope (Qwen) native Generation.call, agent stream",
+   "file": "models/dashscope/dashscope_bot.py",
+   "line": 445,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/dashscope/dashscope_bot.py:445",
+    "note": "implicit cache is automatic and cannot be disabled; explicit cache is a separate opt-in",
+    "fact": "fetch:dee61c50"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "models/dashscope/dashscope_bot.py:519",
+    "note": "usage mapped to prompt, completion and total tokens only",
+    "fact": "fetch:dee61c50"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "models/dashscope/dashscope_bot.py:519",
+    "note": "prompt_tokens_details.cached_tokens, which the Model Studio SDK examples read, is not forwarded",
+    "fact": "fetch:dee61c50",
+    "note_ref": "DashScope replies never show a cache hit in the usage counters"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/dashscope/dashscope_bot.py:445",
+    "note": "finish reason mapped by the stream converter (not changed by this audit)"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/dashscope/dashscope_bot.py:445",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:1932",
+    "note": "catalog max_tokens passed"
+   }
+  },
+  {
+   "binding": "DashScope vision / sync one-shot",
+   "file": "models/dashscope/dashscope_bot.py",
+   "line": 372,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/dashscope/dashscope_bot.py:372",
+    "note": "short one-shot calls",
+    "fact": "fetch:dee61c50"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "models/dashscope/dashscope_bot.py:228",
+    "note": "sync usage rebuilt from input, output and total tokens",
+    "fact": "fetch:dee61c50"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "models/dashscope/dashscope_bot.py:228",
+    "note": "same drop as the stream path",
+    "fact": "fetch:dee61c50",
+    "note_ref": "DashScope replies never show a cache hit in the usage counters"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "models/dashscope/dashscope_bot.py:372",
+    "note": "finish reason not read"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/dashscope/dashscope_bot.py:372",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "models/dashscope/dashscope_bot.py:372",
+    "note": "no cap set; one-shot"
+   }
+  },
+  {
+   "binding": "Doubao (Volcengine) stream",
+   "file": "models/doubao/doubao_bot.py",
+   "line": 295,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/doubao/doubao_bot.py:295",
+    "note": "provider caches automatically as far as the code shows; no marker sent (no provider fact captured, so not asserted)"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "models/doubao/doubao_bot.py:295",
+    "note": "stream usage forwarded whole; whether the provider reports cached tokens and where is not captured as a fact, so no yes/no claim",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "models/doubao/doubao_bot.py:295",
+    "note": "same: no provider fact captured"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/doubao/doubao_bot.py:295",
+    "note": "finish_reason captured on the stream"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/doubao/doubao_bot.py:295",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:1932",
+    "note": "catalog max_tokens passed"
+   }
+  },
+  {
+   "binding": "MiMo stream",
+   "file": "models/mimo/mimo_bot.py",
+   "line": 329,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/mimo/mimo_bot.py:329",
+    "note": "provider caches automatically as far as the code shows; no marker sent (no provider fact captured, so not asserted)"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "models/mimo/mimo_bot.py:329",
+    "note": "stream usage forwarded whole; whether the provider reports cached tokens and where is not captured as a fact, so no yes/no claim",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "models/mimo/mimo_bot.py:329",
+    "note": "same: no provider fact captured"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/mimo/mimo_bot.py:329",
+    "note": "finish_reason captured on the stream"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/mimo/mimo_bot.py:329",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:1932",
+    "note": "catalog max_tokens passed"
+   }
+  },
+  {
+   "binding": "MiniMax stream",
+   "file": "models/minimax/minimax_bot.py",
+   "line": 583,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/minimax/minimax_bot.py:583",
+    "note": "provider caches automatically as far as the code shows; no marker sent (no provider fact captured, so not asserted)"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "models/minimax/minimax_bot.py:583",
+    "note": "stream usage forwarded whole; whether the provider reports cached tokens and where is not captured as a fact, so no yes/no claim",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "models/minimax/minimax_bot.py:583",
+    "note": "same: no provider fact captured"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/minimax/minimax_bot.py:583",
+    "note": "finish_reason captured on the stream"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/minimax/minimax_bot.py:583",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:1932",
+    "note": "catalog max_tokens passed"
+   }
+  },
+  {
+   "binding": "ModelScope stream",
+   "file": "models/modelscope/modelscope_bot.py",
+   "line": 586,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/modelscope/modelscope_bot.py:586",
+    "note": "provider caches automatically as far as the code shows; no marker sent (no provider fact captured, so not asserted)"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "models/modelscope/modelscope_bot.py:586",
+    "note": "stream usage forwarded whole; whether the provider reports cached tokens and where is not captured as a fact, so no yes/no claim",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "models/modelscope/modelscope_bot.py:586",
+    "note": "same: no provider fact captured"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/modelscope/modelscope_bot.py:586",
+    "note": "finish_reason captured on the stream"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/modelscope/modelscope_bot.py:586",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agent/protocol/agent_stream.py:1932",
+    "note": "catalog max_tokens passed"
+   }
+  },
+  {
+   "binding": "LinkAI gateway chat",
+   "file": "models/linkai/link_ai_bot.py",
+   "line": 383,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/linkai/link_ai_bot.py:383",
+    "note": "no cache marker on this path; gateway; legacy default model gpt-3.5-turbo at line 128"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "models/linkai/link_ai_bot.py:383",
+    "note": "no provider fact captured for this host",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "models/linkai/link_ai_bot.py:383",
+    "note": "no provider fact captured for this host"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/linkai/link_ai_bot.py:383",
+    "note": "finish reason mapped or forwarded where the stream reports one"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/linkai/link_ai_bot.py:383",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "models/linkai/link_ai_bot.py:383",
+    "note": "cap not set by this adapter"
+   }
+  },
+  {
+   "binding": "Qianfan (Baidu) chat",
+   "file": "models/qianfan/qianfan_bot.py",
+   "line": 177,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/qianfan/qianfan_bot.py:177",
+    "note": "no cache marker on this path; usage rebuilt from prompt/completion/total (line 197)"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "models/qianfan/qianfan_bot.py:177",
+    "note": "no provider fact captured for this host",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "models/qianfan/qianfan_bot.py:177",
+    "note": "no provider fact captured for this host"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/qianfan/qianfan_bot.py:177",
+    "note": "finish reason mapped or forwarded where the stream reports one"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/qianfan/qianfan_bot.py:177",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "models/qianfan/qianfan_bot.py:177",
+    "note": "cap not set by this adapter"
+   }
+  },
+  {
+   "binding": "Codex app-server turn",
+   "file": "models/codex/codex_bot.py",
+   "line": 180,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "models/codex/codex_bot.py:180",
+    "note": "no cache marker on this path; cachedInputTokens mapped at line 74"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "models/codex/codex_bot.py:180",
+    "note": "no provider fact captured for this host",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "models/codex/codex_bot.py:180",
+    "note": "no provider fact captured for this host"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "models/codex/codex_bot.py:180",
+    "note": "finish reason mapped or forwarded where the stream reports one"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "models/codex/codex_bot.py:180",
+    "note": "no retry in the adapter: the agent loop (agent_stream.py:2246) owns bounded retries"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "models/codex/codex_bot.py:180",
+    "note": "cap not set by this adapter"
+   }
+  },
+  {
+   "binding": "Xunfei Spark websocket bot",
+   "file": "models/xunfei/xunfei_spark_bot.py",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Websocket client for a legacy Chinese provider with no cache facts; not read call by call in this unattended pass"
+  },
+  {
+   "binding": "Baidu Wenxin and Baidu UNIT legacy bots",
+   "file": "models/baidu/baidu_wenxin.py",
+   "line": 75,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Legacy non-agent bots for retired Baidu endpoints; not an agent path"
+  },
+  {
+   "binding": "Legacy OpenAI completions bot",
+   "file": "models/openai/open_ai_bot.py",
+   "line": 109,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Legacy text-completion path, not reachable in the default agent mode"
+  },
+  {
+   "binding": "Embedding providers",
+   "file": "agent/memory/embedding/provider.py",
+   "line": 295,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Embeddings carry no cache or finish reason; one request per text batch"
+  },
+  {
+   "binding": "Vision tool one-shot call",
+   "file": "agent/tools/vision/vision.py",
+   "line": 1039,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "One-shot image description call; cache, usage and loops not applicable"
+  },
+  {
+   "binding": "OpenAI-compatible web endpoint /v1/chat/completions",
+   "file": "channel/web/api/openai_compat.py",
+   "line": 808,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Serves CowAgent to other clients; it relays rather than builds provider requests (usage mapped at line 283)"
+  },
+  {
+   "binding": "Web search and fetch tools",
+   "file": "agent/tools/web_search/web_search.py",
+   "line": 468,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "HTTP calls to search APIs, not LLM calls"
+  },
+  {
+   "binding": "Voice, translate and image-generation calls",
+   "file": "voice/linkai/linkai_voice.py",
+   "line": 46,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Speech and image calls, not chat completions"
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "truncated-final",
+   "terms": "truncated,max_tokens,finish_reason length,cut off,output limit",
+   "files": [
+    "agent/protocol/agent_stream.py",
+    "models/claudeapi/claude_api_bot.py"
+   ],
+   "before": null,
+   "matches": [
+    "discussion#1297",
+    "issue#3343",
+    "pr#3487",
+    "pr#3692",
+    "pr#4009",
+    "issue#4043",
+    "issue#3852",
+    "issue#3238",
+    "issue#1515",
+    "issue#1580"
+   ],
+   "pr_file_hits": [
+    "#4146",
+    "#4144",
+    "#4138",
+    "#4137",
+    "#4107",
+    "#4124",
+    "#4000",
+    "#4086",
+    "#4036",
+    "#4014",
+    "#3994",
+    "#3978",
+    "#3977",
+    "#3944"
+   ],
+   "coverage": "issues 412, prs 1500, discussions 136, commits 300, capped=True"
+  },
+  {
+   "finding": "dashscope-cache",
+   "terms": "dashscope cached_tokens,dashscope usage,cache hit qwen,prompt_tokens_details",
+   "files": [
+    "models/dashscope/dashscope_bot.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#4099",
+    "pr#4103",
+    "pr#4104"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 412, prs 1500, discussions 136, commits 300, capped=True"
+  },
+  {
+   "finding": "cache-write-usage",
+   "terms": "cache_creation_input_tokens,cache write,prompt_cache_hit,cache hit rate",
+   "files": [
+    "agent/protocol/agent_stream.py",
+    "models/claudeapi/claude_api_bot.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#3250",
+    "pr#4099"
+   ],
+   "pr_file_hits": [
+    "#4146",
+    "#4144",
+    "#4138",
+    "#4137",
+    "#4107",
+    "#4124",
+    "#4000",
+    "#4086",
+    "#4036",
+    "#4014",
+    "#3994",
+    "#3978",
+    "#3977",
+    "#3944"
+   ],
+   "coverage": "issues 412, prs 1500, discussions 136, commits 300, capped=True"
+  }
+ ]
+}

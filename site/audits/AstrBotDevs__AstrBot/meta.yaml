@@ -1,0 +1,21 @@
+repo: https://github.com/AstrBotDevs/AstrBot
+visibility: public
+commit: 1ee44623e106a69d77be2a93d45b8ad7e18a6524
+leanprompt: 0.1.0-dev.15
+date: 2026-11-30
+status: notified
+maintainer:
+  issue: https://github.com/AstrBotDevs/AstrBot/issues/11532
+headline: "Claude through OpenRouter gets no cache marker, so each agent step pays in full"
+subtitle: "A multi-platform chatbot and agent framework; its Anthropic adapter already marks the system prompt for caching."
+kind: Cache never hits
+figure:
+  finding: openrouter-cache-marker
+  label: prompt tokens per 1,000 calls not served from cache on anthropic/ models through OpenRouter
+# The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
+diagram:
+  app: "anthropic/ models via OpenRouter"
+  prompt: "System prompt, tools and history on every step"
+  cache: "No cache_control, which Anthropic models need"
+  bill: "Every step billed at the full input price"
+  wrong: "Only the Anthropic adapter sends a marker"

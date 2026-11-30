@@ -1,0 +1,1290 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 8000,
+  "output_tokens": 700
+ },
+ "findings": [
+  {
+   "id": "bedrock-cache",
+   "rule": "LP-PC-01",
+   "file": "src/shared/providers/definitions/models/bedrock.ts",
+   "line": 52,
+   "saves": "prefill",
+   "severity": "high",
+   "share": 0.6,
+   "status": "frequency-unknown",
+   "confirm": "what share of chats use a Claude model through the Bedrock provider; cached tokens stay 0 on the second turn of any Bedrock Claude chat",
+   "reach": "only users who pick a Claude model in the Bedrock provider",
+   "tokens_per_1k": {
+    "uncached": 4800000,
+    "cache_write": 1500000
+   },
+   "quote": "protected getCallSettings(_options: CallChatCompletionOptions): CallSettings {",
+   "problem": "Claude models on Amazon Bedrock never get a cache marker, so every turn of a chat and every step of a tool loop pays full price for the whole earlier conversation. AWS says these models only cache when the request carries a cache point.",
+   "change": "Add a prepareRequestMessages override to the Bedrock class that puts providerOptions.bedrock.cachePoint { type: \"default\" } on the system message and the last cacheable block, for model ids containing \"anthropic.claude\" (the OpenRouter and Claude classes already do this with applyAnthropicCacheBreakpoints).",
+   "why": "Bedrock does not cache Anthropic models implicitly. Without a cache point the whole history is processed again on each request.",
+   "estimate": "about 4.8M prompt tokens per 1,000 Bedrock Claude calls not served from cache (estimate), at 0.1x instead of 1x price on reads",
+   "assumptions": "An average chat call sends about 8,000 prompt tokens, of which about 6,000 are the earlier conversation that could be read from the cache; about 80% of calls continue a conversation. The cache lasts 5 minutes and a chat turn follows within seconds to minutes, so the write premium (1.25x) pays back on the first read (0.1x). Only users who pick a Claude model on this route are affected. Figures are per 1,000 calls on this route, not per 1,000 calls of the whole app.",
+   "verify": "Send two turns of one chat to a Bedrock Claude model a minute apart: cacheReadInputTokens on the second response rises from 0 to about the size of the first turn.",
+   "overlaps": [
+    "vercel-gateway-cache"
+   ]
+  },
+  {
+   "id": "vercel-gateway-cache",
+   "rule": "LP-PC-01",
+   "file": "src/shared/providers/definitions/models/vercel-ai-gateway.ts",
+   "line": 28,
+   "saves": "prefill",
+   "severity": "high",
+   "share": 0.6,
+   "status": "frequency-unknown",
+   "confirm": "what share of chats use an anthropic/* model through the Vercel AI Gateway provider; cached tokens stay 0 on the second turn of such a chat",
+   "reach": "only users who pick an anthropic/* model in the Vercel AI Gateway provider",
+   "tokens_per_1k": {
+    "uncached": 4800000,
+    "cache_write": 1500000
+   },
+   "quote": "protected getCallSettings() {",
+   "problem": "Claude models routed through Vercel AI Gateway are sent with no cache marker, and the default model list starts with anthropic/claude-* ids. The gateway passes the request through unchanged unless caching is switched on, so Anthropic does not cache it.",
+   "change": "In getCallSettings (or a prepareRequestMessages override for ids starting with \"anthropic/\") set providerOptions.gateway.caching to \"auto\", or reuse applyAnthropicCacheBreakpoints as the OpenRouter class does.",
+   "why": "Vercel documents that for Anthropic you need to set caching: auto or add cache markers yourself; otherwise each turn reprocesses the whole history at full price.",
+   "estimate": "about 4.8M prompt tokens per 1,000 gateway Claude calls not served from cache (estimate)",
+   "assumptions": "An average chat call sends about 8,000 prompt tokens, of which about 6,000 are the earlier conversation that could be read from the cache; about 80% of calls continue a conversation. The cache lasts 5 minutes and a chat turn follows within seconds to minutes, so the write premium (1.25x) pays back on the first read (0.1x). Only users who pick a Claude model on this route are affected. Same figure as the Bedrock finding, for a different route; the two overlap only in the fix pattern, not in the calls.",
+   "verify": "Two turns of one chat to anthropic/claude-sonnet-5.5 a minute apart: the cached-token count on the second response rises from 0 to about the size of the first turn.",
+   "overlaps": [
+    "bedrock-cache"
+   ]
+  }
+ ],
+ "notes": [
+  {
+   "title": "A cut-off summary or OCR text is stored as complete",
+   "rule": "LP-GE-12",
+   "severity": "high",
+   "file": "src/renderer/packages/context-management/summary-generator.ts",
+   "line": 170,
+   "quote": "return { success: true, summary: cleanedSummary }",
+   "problem": "The compaction summary call returns a finish reason, but generateSummaryWithStream never reads it. The settings it builds copy the conversation settings (line 140), so a Max Output Tokens value set on the chat also caps the summary. If the summary stops at that cap, CompactionService stores the text as the summary of the covered messages (CompactionService.ts:301) and later requests send it in place of them. Image OCR is the same: ocr-helper.ts:94-100 saves the text as the image result and skips the image on later turns, and local-parser.ts:81 indexes it as file content.",
+   "change": "Return finishReason from generateSummaryWithStream and fail the compaction (summary_failed) when it is length; do the same in ocr-helper.ts, preprocess.ts and local-parser.ts before saving, so a cut-off result is retried once with a higher cap or reported instead of stored.",
+   "why": "The chat reply path already shows a tip when finishReason is length (Message.tsx:1127), but these background paths have no reader, so a truncated summary silently drops the end of the conversation from later context.",
+   "verify": "Set Max Output Tokens to a small value (for example 200), run Compress on a long chat: the summary is cut mid-sentence and is stored; after the change the compaction reports failure instead."
+  },
+  {
+   "title": "Cache writes are not kept in the stored usage",
+   "file": "src/shared/models/message-usage.ts",
+   "line": 10,
+   "quote": "cachedInputTokens: usage.inputTokenDetails?.cacheReadTokens,",
+   "problem": "toMessageUsage keeps cacheReadTokens as cachedInputTokens but drops the cache-write count that Anthropic and Bedrock report separately, and MessageUsage has no field for it. Totals stay right, but a user cannot see how many tokens were written at the 1.25x price.",
+   "change": "Add cacheWriteInputTokens to MessageUsage and fill it from usage.inputTokenDetails.cacheWriteTokens.",
+   "verify": "After a first Claude turn with caching, the stored usage shows the written token count; it was absent before."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "Anthropic Claude (direct)",
+   "file": "src/shared/providers/definitions/models/claude.ts",
+   "line": 27,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/claude.ts:136",
+    "note": "applyAnthropicCacheBreakpoints on every request and every tool-loop step: up to three ephemeral breakpoints (system, previous tail, last block) with optional 1h TTL."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:7",
+    "note": "The app does not add usage fields itself: it stores the AI SDK inputTokens/outputTokens/totalTokens. The fact says input_tokens excludes cache reads and writes, so the total depends on the SDK folding them in; the SDK source was not read (dependencies not installed in the clone). The app also normalises gateway cache reads in cache-read-usage.ts:6-41.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Cache reads go to cachedInputTokens; the cache-write count the provider reports separately (cache_creation_input_tokens) has no field in MessageUsage and is dropped here.",
+    "note_ref": "Cache writes are not kept in the stored usage"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/claude.ts:117",
+    "note": "maxOutputTokens comes from the session Max Output Tokens setting and reaches the request via getCallSettings. "
+   }
+  },
+  {
+   "binding": "Custom Claude-style endpoint (also OpenCode Claude surface)",
+   "file": "src/shared/providers/definitions/models/custom-claude.ts",
+   "line": 25,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/custom-claude.ts:84",
+    "note": "Same breakpoint helper on every request."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:7",
+    "note": "The app does not add usage fields itself: it stores the AI SDK inputTokens/outputTokens/totalTokens. The fact says input_tokens excludes cache reads and writes, so the total depends on the SDK folding them in; the SDK source was not read (dependencies not installed in the clone). The app also normalises gateway cache reads in cache-read-usage.ts:6-41.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Cache reads go to cachedInputTokens; the cache-write count the provider reports separately (cache_creation_input_tokens) has no field in MessageUsage and is dropped here.",
+    "note_ref": "Cache writes are not kept in the stored usage"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/custom-claude.ts:71",
+    "note": "maxOutputTokens comes from the session Max Output Tokens setting and reaches the request via getCallSettings. "
+   }
+  },
+  {
+   "binding": "OpenAI chat completions",
+   "file": "src/shared/providers/definitions/models/openai.ts",
+   "line": 34,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:339",
+    "note": "OpenAI caches prefixes automatically (implicit caching, fact openai-prompt-caching); no marker needed for the chat models listed."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:7",
+    "note": "Stores the SDK inputTokens (cached tokens are a subset on OpenAI-style APIs, not added on top) and cachedInputTokens from cacheReadTokens; cache-read-usage.ts:6-41 maps prompt_tokens_details.cached_tokens. SDK source not read.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Cached share is recorded as cachedInputTokens. cache_write_tokens is only reported with explicit breakpoints, which the app does not request."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/openai.ts:109",
+    "note": "maxOutputTokens comes from the session Max Output Tokens setting and reaches the request via getCallSettings. "
+   }
+  },
+  {
+   "binding": "OpenAI Responses (and xAI subclass)",
+   "file": "src/shared/providers/definitions/models/openai-responses.ts",
+   "line": 33,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:339",
+    "note": "Implicit caching on OpenAI; the app sends no explicit breakpoint and no mode option, which is the default."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:7",
+    "note": "Stores the SDK inputTokens (cached tokens are a subset on OpenAI-style APIs, not added on top) and cachedInputTokens from cacheReadTokens; cache-read-usage.ts:6-41 maps prompt_tokens_details.cached_tokens. SDK source not read.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Cached share is recorded as cachedInputTokens. cache_write_tokens is only reported with explicit breakpoints, which the app does not request."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/openai-responses.ts:58",
+    "note": "maxOutputTokens comes from the session Max Output Tokens setting and reaches the request via getCallSettings. "
+   }
+  },
+  {
+   "binding": "Custom OpenAI-compatible endpoint",
+   "file": "src/shared/providers/definitions/models/custom-openai.ts",
+   "line": 32,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:339",
+    "note": "Unknown backend; automatic prefix caching is the common case and no host-specific marker is known."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:7",
+    "note": "Stores the SDK inputTokens (cached tokens are a subset on OpenAI-style APIs, not added on top) and cachedInputTokens from cacheReadTokens; cache-read-usage.ts:6-41 maps prompt_tokens_details.cached_tokens. SDK source not read.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Cached share is recorded as cachedInputTokens. cache_write_tokens is only reported with explicit breakpoints, which the app does not request."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/custom-openai.ts:52",
+    "note": "maxOutputTokens comes from the session Max Output Tokens setting and reaches the request via getCallSettings. "
+   }
+  },
+  {
+   "binding": "Custom OpenAI Responses endpoint",
+   "file": "src/shared/providers/definitions/models/custom-openai-responses.ts",
+   "line": 31,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:339",
+    "note": "Implicit caching on the Responses API; no marker sent."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:7",
+    "note": "Stores the SDK inputTokens (cached tokens are a subset on OpenAI-style APIs, not added on top) and cachedInputTokens from cacheReadTokens; cache-read-usage.ts:6-41 maps prompt_tokens_details.cached_tokens. SDK source not read.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Cached share is recorded as cachedInputTokens. cache_write_tokens is only reported with explicit breakpoints, which the app does not request."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/custom-openai-responses.ts:47",
+    "note": "maxOutputTokens comes from the session Max Output Tokens setting and reaches the request via getCallSettings. "
+   }
+  },
+  {
+   "binding": "Azure OpenAI",
+   "file": "src/shared/providers/definitions/models/azure.ts",
+   "line": 56,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:339",
+    "note": "Azure OpenAI caches prefixes automatically like OpenAI; no marker sent."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:7",
+    "note": "Stores the SDK inputTokens (cached tokens are a subset on OpenAI-style APIs, not added on top) and cachedInputTokens from cacheReadTokens; cache-read-usage.ts:6-41 maps prompt_tokens_details.cached_tokens. SDK source not read.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Cached share is recorded as cachedInputTokens. cache_write_tokens is only reported with explicit breakpoints, which the app does not request."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/azure.ts:96",
+    "note": "maxOutputTokens comes from the session Max Output Tokens setting and reaches the request via getCallSettings. "
+   }
+  },
+  {
+   "binding": "Google Gemini (Gemini and CustomGemini)",
+   "file": "src/shared/providers/definitions/models/gemini-base.ts",
+   "line": 21,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:339",
+    "note": "Not assessed: the Gemini caching capture is marked NOT PROOF in the store, so no claim and no finding is made."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Not assessed (Gemini capture is NOT PROOF)."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Not assessed (Gemini capture is NOT PROOF)."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/gemini-base.ts:70",
+    "note": "maxOutputTokens comes from the session Max Output Tokens setting and reaches the request via getCallSettings. "
+   }
+  },
+  {
+   "binding": "AWS Bedrock (Claude and Nova models)",
+   "file": "src/shared/providers/definitions/models/bedrock.ts",
+   "line": 52,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/shared/providers/definitions/models/bedrock.ts:52",
+    "note": "getCallSettings returns only temperature, topP, maxOutputTokens; the class has no prepareRequestMessages, so no cachePoint is sent for the Claude models in the default list (definitions/bedrock.ts:17,25).",
+    "finding": "bedrock-cache"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:7",
+    "note": "Stores the SDK usage; Bedrock reports cacheReadInputTokens and cacheWriteInputTokens separately (fact). With no cache points they are always 0 here today.",
+    "fact": "bedrock-converse-usage"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Reads are kept, writes dropped (same as the Anthropic row).",
+    "note_ref": "Cache writes are not kept in the stored usage"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/bedrock.ts:56",
+    "note": "maxOutputTokens comes from the session Max Output Tokens setting and reaches the request via getCallSettings. "
+   }
+  },
+  {
+   "binding": "Vercel AI Gateway (anthropic/* models in the default list)",
+   "file": "src/shared/providers/definitions/models/vercel-ai-gateway.ts",
+   "line": 28,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/shared/providers/definitions/models/vercel-ai-gateway.ts:28",
+    "note": "getCallSettings sends temperature, topP, maxOutputTokens only; no cacheControl marker and no providerOptions.gateway.caching, while the default list leads with anthropic/claude-* (definitions/vercel-ai-gateway.ts:14-18).",
+    "finding": "vercel-gateway-cache"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:7",
+    "note": "Stores SDK usage; with no marker the cache counts stay 0 for Anthropic models. Gateway docs name the fields only loosely; SDK mapping not read.",
+    "fact": "fetch:9374b89b"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Reads kept, writes dropped.",
+    "note_ref": "Cache writes are not kept in the stored usage"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/vercel-ai-gateway.ts:32",
+    "note": "maxOutputTokens comes from the session Max Output Tokens setting and reaches the request via getCallSettings. "
+   }
+  },
+  {
+   "binding": "OpenRouter",
+   "file": "src/shared/providers/definitions/models/openrouter.ts",
+   "line": 22,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/openrouter.ts:67",
+    "note": "Breakpoints applied when the model id contains \"claude\" (moved to the message for assistant turns); other models rely on automatic caching."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:7",
+    "note": "The app does not add usage fields itself: it stores the AI SDK inputTokens/outputTokens/totalTokens. The fact says input_tokens excludes cache reads and writes, so the total depends on the SDK folding them in; the SDK source was not read (dependencies not installed in the clone). The app also normalises gateway cache reads in cache-read-usage.ts:6-41.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Cache reads go to cachedInputTokens; the cache-write count the provider reports separately (cache_creation_input_tokens) has no field in MessageUsage and is dropped here.",
+    "note_ref": "Cache writes are not kept in the stored usage"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/openrouter.ts:36",
+    "note": "maxOutputTokens comes from the session Max Output Tokens setting and reaches the request via getCallSettings. "
+   }
+  },
+  {
+   "binding": "Chatbox AI service",
+   "file": "src/shared/providers/definitions/models/chatboxai.ts",
+   "line": 85,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/chatboxai.ts:446",
+    "note": "Breakpoints for apiStyle anthropic; the gateway adds a request-level automatic breakpoint, so the helper leaves one slot free."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:7",
+    "note": "The app does not add usage fields itself: it stores the AI SDK inputTokens/outputTokens/totalTokens. The fact says input_tokens excludes cache reads and writes, so the total depends on the SDK folding them in; the SDK source was not read (dependencies not installed in the clone). The app also normalises gateway cache reads in cache-read-usage.ts:6-41.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Cache reads go to cachedInputTokens; the cache-write count the provider reports separately (cache_creation_input_tokens) has no field in MessageUsage and is dropped here.",
+    "note_ref": "Cache writes are not kept in the stored usage"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/chatboxai.ts:195",
+    "note": "maxOutputTokens comes from the session Max Output Tokens setting and reaches the request via getCallSettings. Anthropic style falls back to a default when unset."
+   }
+  },
+  {
+   "binding": "DeepSeek",
+   "file": "src/shared/providers/definitions/models/deepseek.ts",
+   "line": 28,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:339",
+    "note": "DeepSeek caches context on disk automatically; no marker."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/shared/models/cache-read-usage.ts:17",
+    "note": "Reads prompt_cache_hit_tokens for deepseek.* providers and keeps the SDK field when present.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Cached share is recorded as cachedInputTokens."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/deepseek.ts:98",
+    "note": "maxOutputTokens comes from the session Max Output Tokens setting and reaches the request via getCallSettings. "
+   }
+  },
+  {
+   "binding": "Mistral",
+   "file": "src/shared/providers/definitions/models/mistral-ai.ts",
+   "line": 18,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:339",
+    "note": "No marker option known for the chat models; not assessed beyond that."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/shared/models/cache-read-usage.ts:19",
+    "note": "Reads num_cached_tokens for mistral.* providers.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Cached share recorded when reported."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/mistral-ai.ts:32",
+    "note": "maxOutputTokens comes from the session Max Output Tokens setting and reaches the request via getCallSettings. "
+   }
+  },
+  {
+   "binding": "Perplexity",
+   "file": "src/shared/providers/definitions/models/perplexity.ts",
+   "line": 17,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:339",
+    "note": "Search-grounded API with no prompt-cache option known; not assessed."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "No cache fields known for this API."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Not applicable: same reason as the usage cell of this row."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/perplexity.ts:29",
+    "note": "maxTokens passed through the provider definition to the class."
+   }
+  },
+  {
+   "binding": "VolcEngine",
+   "file": "src/shared/providers/definitions/models/volcengine.ts",
+   "line": 20,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:339",
+    "note": "No marker option known; not assessed."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Not assessed."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Not assessed."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/providers/definitions/models/volcengine.ts:34",
+    "note": "maxOutputTokens comes from the session Max Output Tokens setting and reaches the request via getCallSettings. "
+   }
+  },
+  {
+   "binding": "OpenAI-compatible local and hosted hosts (Ollama, LM Studio, Groq, GLM, Qwen, SiliconFlow, LongCat, Hunyuan, MiMo, Zhipu)",
+   "file": "src/shared/models/openai-compatible.ts",
+   "line": 25,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:339",
+    "note": "Chat Completions hosts without a marker option; local engines reuse prefixes by themselves."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/shared/models/cache-read-usage.ts:6",
+    "note": "Generic prompt_tokens_details.cached_tokens, prompt_cache_hit_tokens, cached_tokens, num_cached_tokens are all read.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Cached share recorded when the host reports it."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/retryable-chat-model.ts:13",
+    "note": "Wrapper (all chat rows): retries only 429, 5xx and network errors, at most 5 attempts, backoff 1s doubling or Retry-After; a 429 that means exhausted quota is retried the same way. Bounded, so not flagged."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/models/openai-compatible.ts:47",
+    "note": "maxOutputTokens comes from the session Max Output Tokens setting and reaches the request via getCallSettings. "
+   }
+  },
+  {
+   "binding": "GitHub Copilot routing",
+   "file": "src/shared/providers/definitions/github-copilot-routing.ts",
+   "line": 25,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Routing only: it picks Responses or Chat Completions; requests are built by the rows above."
+  },
+  {
+   "binding": "OpenCode Zen/Go routing",
+   "file": "src/shared/providers/definitions/opencode-shared.ts",
+   "line": 63,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Routing only: it maps model ids to the Claude, Gemini, Responses or Chat classes covered above."
+  },
+  {
+   "binding": "Main chat and tool loop (streamText, every provider)",
+   "file": "src/shared/models/abstract-ai-sdk.ts",
+   "line": 370,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:339",
+    "note": "Hook only: prepareRequestMessages is applied on the first request and every step; the per-provider rows say what it sends."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/shared/models/abstract-ai-sdk.ts:886",
+    "note": "Reads await result.totalUsage, so every step of the loop is summed.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "src/shared/models/message-usage.ts:10",
+    "note": "Reads kept, writes dropped.",
+    "note_ref": "Cache writes are not kept in the stored usage"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/components/chat/Message.tsx:1127",
+    "note": "finishReason is stored (abstract-ai-sdk.ts:818) and a \"cut off, raise Max Output Tokens\" tip is shown when it is length; the answer itself is kept as is, which is fine for a visible chat reply."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/shared/models/abstract-ai-sdk.ts:385",
+    "note": "maxRetries is 0 at the SDK; the wrapper in retryable-chat-model.ts owns retries (5 attempts, retryable statuses only)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/models/abstract-ai-sdk.ts:283",
+    "note": "Settings maxOutputTokens passed on each step."
+   }
+  },
+  {
+   "binding": "Compaction summary (streaming)",
+   "file": "src/renderer/packages/context-management/summary-generator.ts",
+   "line": 148,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/context-management/summary-generator.ts:148",
+    "note": "One-shot call per compaction, a fresh prompt each time; nothing repeats within the cache lifetime."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/context-management/summary-generator.ts:170",
+    "note": "Result carries no usage; the call is a rare one-off."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/context-management/summary-generator.ts:170",
+    "note": "Not applicable: same reason as the usage cell of this row."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/renderer/packages/context-management/summary-generator.ts:170",
+    "note": "finishReason is returned by chat() but never read; the text is stored as the summary of the covered messages.",
+    "note_ref": "A cut-off summary or OCR text is stored as complete"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "src/shared/models/retryable-chat-model.ts:139",
+    "note": "Goes through the same wrapper; no extra retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/renderer/packages/context-management/summary-generator.ts:140",
+    "note": "buildModelSettings copies the session settings, so the session Max Output Tokens applies to the summary too."
+   }
+  },
+  {
+   "binding": "Compaction summary (non-streaming generateSummary)",
+   "file": "src/renderer/packages/context-management/summary-generator.ts",
+   "line": 42,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/context-management/summary-generator.ts:42",
+    "note": "No caller in the tree besides the re-export at context-management/index.ts:30; not reachable from the UI."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/context-management/summary-generator.ts:52",
+    "note": "Not reachable."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/context-management/summary-generator.ts:52",
+    "note": "Not reachable."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/context-management/summary-generator.ts:52",
+    "note": "Not reachable; same gap as the streaming path if it were used."
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/context-management/summary-generator.ts:42",
+    "note": "Not reachable."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/context-management/summary-generator.ts:42",
+    "note": "Not reachable."
+   }
+  },
+  {
+   "binding": "Session title generation",
+   "file": "packages/chatbox-core/src/application/session/SessionNamingService.ts",
+   "line": 262,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/chatbox-core/src/application/session/SessionNamingService.ts:262",
+    "note": "Short one-shot call, below the cacheable minimum for any provider."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/chatbox-core/src/application/session/SessionNamingService.ts:262",
+    "note": "Usage not recorded for titles."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/chatbox-core/src/application/session/SessionNamingService.ts:262",
+    "note": "Not applicable: same reason as the usage cell of this row."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/chatbox-core/src/application/session/SessionNamingService.ts:262",
+    "note": "No finish reason read; a cut title is sanitised and written. Low impact (a title).",
+    "note_ref": "A cut-off summary or OCR text is stored as complete"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "src/shared/models/retryable-chat-model.ts:139",
+    "note": "Same wrapper."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/chatbox-core/src/application/session/SessionNamingService.ts:262",
+    "note": "Session settings (including maxTokens) are used; titles are short."
+   }
+  },
+  {
+   "binding": "Image OCR before chat (agent harness)",
+   "file": "src/renderer/stores/session/ocr-helper.ts",
+   "line": 94,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/renderer/stores/session/ocr-helper.ts:94",
+    "note": "One image per call, each different; no shared prefix."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/renderer/stores/session/ocr-helper.ts:94",
+    "note": "Usage not recorded."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/renderer/stores/session/ocr-helper.ts:94",
+    "note": "Not applicable: same reason as the usage cell of this row."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/renderer/stores/session/ocr-helper.ts:100",
+    "note": "finishReason not read; the text is saved as the image OCR result and reused for later turns.",
+    "note_ref": "A cut-off summary or OCR text is stored as complete"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "src/shared/models/retryable-chat-model.ts:139",
+    "note": "Same wrapper."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/shared/utils/model_settings.ts:12",
+    "note": "Model settings are the global settings, so a global Max Output Tokens would apply."
+   }
+  },
+  {
+   "binding": "Image OCR in message preprocess",
+   "file": "src/renderer/packages/model-calls/preprocess.ts",
+   "line": 39,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/model-calls/preprocess.ts:39",
+    "note": "One image per call."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/model-calls/preprocess.ts:39",
+    "note": "Usage not recorded."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/model-calls/preprocess.ts:39",
+    "note": "Not applicable: same reason as the usage cell of this row."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/renderer/packages/model-calls/preprocess.ts:39",
+    "note": "finishReason not read.",
+    "note_ref": "A cut-off summary or OCR text is stored as complete"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "src/shared/models/retryable-chat-model.ts:139",
+    "note": "Same wrapper."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/model-calls/preprocess.ts:39",
+    "note": "No cap passed by the caller."
+   }
+  },
+  {
+   "binding": "Knowledge-base image OCR (vision model)",
+   "file": "src/main/knowledge-base/parsers/local-parser.ts",
+   "line": 81,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/main/knowledge-base/parsers/local-parser.ts:81",
+    "note": "One image per call."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/main/knowledge-base/parsers/local-parser.ts:81",
+    "note": "Usage not recorded."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/main/knowledge-base/parsers/local-parser.ts:81",
+    "note": "Not applicable: same reason as the usage cell of this row."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/main/knowledge-base/parsers/local-parser.ts:81",
+    "note": "finishReason not read; the text is indexed as the file content.",
+    "note_ref": "A cut-off summary or OCR text is stored as complete"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "src/shared/models/retryable-chat-model.ts:139",
+    "note": "Same wrapper."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/main/knowledge-base/parsers/local-parser.ts:81",
+    "note": "No cap passed."
+   }
+  },
+  {
+   "binding": "Prompt-engineered search decision (legacy tool fallback)",
+   "file": "src/renderer/packages/model-calls/tools.ts",
+   "line": 49,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/model-calls/tools.ts:49",
+    "note": "Sends the whole history behind a new system prompt only for models without tool use; history prefix is the same as the chat call but behind a different system message, so no reuse is possible and the path is a fallback."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/model-calls/tools.ts:49",
+    "note": "Usage not recorded."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/model-calls/tools.ts:49",
+    "note": "Not applicable: same reason as the usage cell of this row."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/model-calls/tools.ts:30",
+    "note": "Result is parsed as JSON; a cut reply fails to parse and falls back to no search."
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "src/shared/models/retryable-chat-model.ts:139",
+    "note": "Same wrapper."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/model-calls/tools.ts:49",
+    "note": "No cap passed."
+   }
+  },
+  {
+   "binding": "Command safety assessment (tool call)",
+   "file": "src/renderer/packages/model-calls/command-explanation.ts",
+   "line": 125,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/model-calls/command-explanation.ts:125",
+    "note": "Short one-shot prompt per command."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/model-calls/command-explanation.ts:125",
+    "note": "Usage not recorded."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/model-calls/command-explanation.ts:125",
+    "note": "Not applicable: same reason as the usage cell of this row."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/renderer/packages/model-calls/command-explanation.ts:138",
+    "note": "A reply without exactly one valid tool call is an error, so a cut-off answer is not accepted."
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "src/shared/models/retryable-chat-model.ts:139",
+    "note": "Same wrapper."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/renderer/packages/model-calls/command-explanation.ts:125",
+    "note": "No cap passed."
+   }
+  },
+  {
+   "binding": "Embeddings for knowledge base and attachment RAG",
+   "file": "src/main/knowledge-base/file-loaders.ts",
+   "line": 134,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/main/knowledge-base/file-loaders.ts:134",
+    "note": "Embedding endpoints have no prompt cache."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/main/knowledge-base/file-loaders.ts:134",
+    "note": "No chat usage."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/main/knowledge-base/file-loaders.ts:134",
+    "note": "Not applicable: same reason as the usage cell of this row."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "src/main/knowledge-base/file-loaders.ts:134",
+    "note": "Embeddings have no stop reason."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/main/knowledge-base/file-loaders.ts:138",
+    "note": "maxRetries is 0 on purpose (comment: billable), so no identical retries."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/main/knowledge-base/file-loaders.ts:134",
+    "note": "No output generated."
+   }
+  },
+  {
+   "binding": "Rerank (Cohere-style and DashScope)",
+   "file": "src/shared/models/rerank.ts",
+   "line": 35,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/shared/models/rerank.ts:35",
+    "note": "Rerank API; no prompt cache."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/shared/models/rerank.ts:35",
+    "note": "No token usage read."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/shared/models/rerank.ts:35",
+    "note": "Not applicable: same reason as the usage cell of this row."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "src/shared/models/rerank.ts:35",
+    "note": "No stop reason."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/shared/models/rerank.ts:35",
+    "note": "No retry loop in this function."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/shared/models/rerank.ts:35",
+    "note": "No generated text."
+   }
+  },
+  {
+   "binding": "Speech transcription",
+   "file": "src/shared/models/transcription.ts",
+   "line": 44,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/shared/models/transcription.ts:44",
+    "note": "Audio endpoint; no prompt cache."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/shared/models/transcription.ts:44",
+    "note": "No token usage."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/shared/models/transcription.ts:44",
+    "note": "Not applicable: same reason as the usage cell of this row."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "src/shared/models/transcription.ts:44",
+    "note": "No stop reason."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/shared/models/transcription.ts:44",
+    "note": "Single fetch, no retry."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/shared/models/transcription.ts:44",
+    "note": "Not applicable to this call path: No cap."
+   }
+  },
+  {
+   "binding": "Image generation (AI SDK, Gemini image, Chatbox paint API)",
+   "file": "src/shared/models/abstract-ai-sdk.ts",
+   "line": 475,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:475",
+    "note": "Image generation; each prompt differs."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:475",
+    "note": "Priced per image."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:475",
+    "note": "Not applicable: same reason as the usage cell of this row."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:475",
+    "note": "No stop reason relevant."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/shared/providers/definitions/models/gemini-base.ts:122",
+    "note": "maxRetries is 0 on image calls (comment: billable), so no identical retries."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/shared/models/abstract-ai-sdk.ts:475",
+    "note": "No text output cap."
+   }
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "bedrock-cache",
+   "terms": "bedrock cache,cachePoint,bedrock prompt caching,bedrock caching",
+   "files": [
+    "src/shared/providers/definitions/models/bedrock.ts",
+    "src/shared/providers/definitions/bedrock.ts"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#3671"
+   ],
+   "coverage": "issues 1228, prs 347, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "vercel-gateway-cache",
+   "terms": "vercel ai gateway cache,gateway caching,anthropic cache gateway,prompt caching",
+   "files": [
+    "src/shared/providers/definitions/models/vercel-ai-gateway.ts",
+    "src/shared/providers/definitions/vercel-ai-gateway.ts"
+   ],
+   "before": null,
+   "matches": [
+    "issue#3690",
+    "commit#5271188b"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 1228, prs 347, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "truncated-summary",
+   "terms": "summary truncated,compaction summary,finish_reason length,max tokens summary,OCR truncated,cut off summary",
+   "files": [
+    "src/renderer/packages/context-management/summary-generator.ts",
+    "src/renderer/stores/session/ocr-helper.ts",
+    "packages/chatbox-core/src/application/context/CompactionService.ts"
+   ],
+   "before": null,
+   "matches": [
+    "pr#4072"
+   ],
+   "pr_file_hits": [
+    "#4051"
+   ],
+   "coverage": "issues 1228, prs 347, discussions 0, commits 300, capped=True"
+  }
+ ]
+}

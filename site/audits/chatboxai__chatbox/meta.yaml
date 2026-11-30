@@ -1,0 +1,21 @@
+repo: https://github.com/chatboxai/chatbox
+visibility: public
+commit: 446bcf43e7a89a0411218821de54d87d7f3cfe11
+leanprompt: 0.1.0-dev.15
+date: 2026-11-30
+status: notified
+maintainer:
+  issue: https://github.com/chatboxai/chatbox/issues/4098
+headline: "Claude on Bedrock and Vercel AI Gateway is sent with no cache marker"
+subtitle: "A desktop and mobile AI chat client; its Claude, OpenRouter and Chatbox AI routes already place cache breakpoints."
+kind: Cache never hits
+figure:
+  finding: bedrock-cache
+  label: prompt tokens per 1,000 calls on Claude through Bedrock processed again instead of read from cache
+# The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
+diagram:
+  app: "Claude via Bedrock, AI Gateway"
+  prompt: "The whole earlier conversation on every turn"
+  cache: "No cachePoint or caching option is set"
+  bill: "Each turn re-billed at the full input price"
+  wrong: "Only four other classes add breakpoints"

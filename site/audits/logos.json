@@ -13,6 +13,10 @@
     "assafelovic": {
       "type": "User"
     },
+    "AstrBotDevs": {
+      "type": "Organization",
+      "file": "astrbotdevs.png"
+    },
     "AsyncFuncAI": {
       "type": "Organization",
       "file": "asyncfuncai.png"
@@ -25,9 +29,17 @@
       "type": "Organization",
       "file": "basecamp.png"
     },
+    "bytedance": {
+      "type": "Organization",
+      "file": "bytedance.png"
+    },
     "career-ops-hq": {
       "type": "Organization",
       "file": "career-ops-hq.png"
+    },
+    "chatboxai": {
+      "type": "Organization",
+      "file": "chatboxai.png"
     },
     "ChatGPTBox-dev": {
       "type": "Organization",
@@ -116,6 +128,10 @@
       "type": "Organization",
       "file": "usagi-org.jpg"
     },
+    "usestrix": {
+      "type": "Organization",
+      "file": "usestrix.png"
+    },
     "VectifyAI": {
       "type": "Organization",
       "file": "vectifyai.png"
@@ -130,6 +146,9 @@
       "type": "User"
     },
     "yihong0618": {
+      "type": "User"
+    },
+    "zhayujie": {
       "type": "User"
     },
     "ZhuLinsen": {

@@ -1,0 +1,20 @@
+repo: https://github.com/usestrix/strix
+visibility: public
+commit: e458d8a76152c34f35965326cf484f7803be923f
+leanprompt: 0.1.0-dev.15
+date: 2026-11-30
+status: notified
+maintainer:
+  issue: https://github.com/usestrix/strix/issues/1878
+headline: "An overflow on the native OpenAI route is resent five times instead of compacted"
+subtitle: "An autonomous security-testing agent; it already compacts history before each cycle and has a recovery path for overflows."
+kind: Retry loop
+figure:
+  label: no token figure; an overflow is rejected before processing, so the cost is a failed run
+# The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
+diagram:
+  app: "openai/ and bare model names"
+  request: "A request larger than the context window"
+  reply: "openai.BadRequestError, not LiteLLM's subclass"
+  then: "Treated as transient: resent 5 times, then fails"
+  wrong: "Overflow check only knows LiteLLM's classes"
