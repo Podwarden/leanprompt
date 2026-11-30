@@ -1,0 +1,724 @@
+{
+  "v": 1,
+  "unattended": true,
+  "average_call": {
+    "prompt_tokens": 6000,
+    "output_tokens": 300
+  },
+  "findings": [],
+  "notes": [
+    {
+      "title": "Two shipped examples default to gpt-4.1, which OpenAI has announced it will shut down",
+      "file": "cookbook/pageindex-vision-rag.ipynb",
+      "line": 153,
+      "rule": "LP-GE-13",
+      "severity": "medium",
+      "private": false,
+      "quote": "\"async def call_vlm(prompt, image_paths=None, model=\\\"gpt-4.1\\\"):\\n\",",
+      "problem": "The vision RAG cookbook's call_vlm sends its requests to gpt-4.1 unless the caller passes another model, and the __main__ block of pageindex/page_index_md.py:315 sets MODEL=\"gpt-4.1\". OpenAI's deprecations page (checked on 2026-11-28) lists GPT-4.1 (gpt-4.1-2025-04-14) as Deprecated with a shutdown date of Jan 14, 2027 and gpt-6-luna as the recommended replacement.",
+      "change": "Use the model the README already recommends for indexing (gpt-6-luna) in both places, or read it from the same config the SDK uses, and check that the vision call works with it.",
+      "why": "After the shutdown date the notebook's helper and the module's example run fail with a model-not-found error.",
+      "verify": "Run the vision cookbook's call_vlm with the new default on one page image and confirm an answer is returned."
+    },
+    {
+      "title": "A node summary cut off by a length stop is stored as is, with its JSON wrapper",
+      "file": "pageindex/utils.py",
+      "line": 650,
+      "rule": "LP-GE-12",
+      "severity": "low",
+      "private": false,
+      "quote": "return response.choices[0].message.content",
+      "problem": "_acompletion returns the reply text and never looks at finish_reason (the sync path does when asked, utils.py:599). For node summaries the reply goes to parse_summary (utils.py:1564), which returns the raw reply when it is not valid JSON, so a reply cut off inside {\"summary\": \"... is saved as the node's summary including the opening brace and key. Indexing sends no max_tokens (utils.py:588-596, 642-649), so a cut can come only from the provider's own default or limit; we did not measure how often that happens.",
+      "change": "Read choices[0].finish_reason in _acompletion; on a length stop raise or retry with a shorter ask, and let SummaryScheduler._visit fall back to fallback_summary (utils.py:1180), which it already does for an empty summary.",
+      "why": "The stored summary is what the search agent reads when it picks nodes, so a half-written JSON string is noise in the tree that nothing flags.",
+      "verify": "Mock one completion with finish_reason length and a truncated JSON body and check that the node ends up with the fallback summary, not the fragment."
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "indexing sync LiteLLM completion (classic TOC, doc description)",
+      "file": "pageindex/utils.py",
+      "line": 588,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "pageindex/utils.py:332",
+        "note": "No cache mark is sent on purpose: _cache_off sends prompt_cache_options explicit with no breakpoints on models that bill cache writes, and nothing on others; each indexing prompt is a distinct document chunk, so no shared prefix is lost."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "pageindex/utils.py:65",
+        "note": "_add_usage adds prompt_tokens, completion_tokens, prompt_tokens_details.cached_tokens and cache_write_tokens (OpenAI-shaped fields LiteLLM returns); fact lists cached_tokens and cache_write_tokens as the usage fields. Not verified here: how LiteLLM maps Anthropic's separate cache fields into prompt_tokens.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "pageindex/utils.py:79",
+        "note": "cached_tokens and cache_write_tokens are kept in their own counters next to prompt_tokens."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "pageindex/utils.py:599",
+        "note": "finish_reason is read when return_finish_reason is set (TOC generation, page_index_classic.py:249, 390, 639, 673) and a length stop raises or continues; the other sync callers (page_index_classic.py:192, 215, 237, 291, 364, 584) do not read it, and a cut reply there parses to {} in extract_json (utils.py:703-711) and is then caught by length checks (page_index_classic.py:745)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "pageindex/utils.py:603",
+        "note": "Identical request is retried only for transport errors, 408/409/429 and 5xx (retry.py:should_retry); up to 9 retries with backoff capped at 30 s (retry.py:11); 400/401/403/404 raise at once (utils.py:434-440)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "pageindex/utils.py:588",
+        "note": "No max_tokens is sent on indexing calls; output length is bounded only by prompt wording and the provider default."
+      }
+    },
+    {
+      "binding": "indexing async LiteLLM acompletion (node summaries, title checks, tree optimize)",
+      "file": "pageindex/utils.py",
+      "line": 642,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "pageindex/utils.py:332",
+        "note": "Same as the sync path: caching deliberately not marked for indexing."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "pageindex/utils.py:649",
+        "note": "Same _add_usage as the sync path.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "pageindex/utils.py:79",
+        "note": "Cache read and write tokens counted separately."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "pageindex/utils.py:650",
+        "note": "_acompletion returns choices[0].message.content and never reads finish_reason; a summary reply cut off by a length stop is accepted (see summary-cut note).",
+        "note_ref": "summary-cut"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "pageindex/utils.py:655",
+        "note": "Same bounded retry policy as the sync path."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "pageindex/utils.py:642",
+        "note": "No max_tokens sent."
+      }
+    },
+    {
+      "binding": "indexing on a Claude subscription (claude_code_complete)",
+      "file": "pageindex/integrations/claude_agent_sdk.py",
+      "line": 377,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "pageindex/integrations/claude_agent_sdk.py:407",
+        "note": "The call sets DISABLE_PROMPT_CACHING=1 for the CLI on purpose, one turn never read back; no cache mark is sent."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "pageindex/integrations/claude_agent_sdk.py:609",
+        "note": "The CLI's cacheReadInputTokens and cacheCreationInputTokens are added with input_tokens into prompt tokens (local_chat.py:2745-2750); Anthropic's input_tokens excludes cache reads and writes.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:2749",
+        "note": "cache_read and cache_creation go to their own counters."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "pageindex/integrations/claude_agent_sdk.py:407",
+        "note": "Returns result text of a one-turn CLI run; a failed run raises, and no stop reason is exposed by the CLI result used here."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "pageindex/integrations/claude_agent_sdk.py:380",
+        "note": "Every failure is final: the CLI already retried what it could, no retry loop in this function."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "pageindex/integrations/claude_agent_sdk.py:377",
+        "note": "CLI takes no output cap here."
+      }
+    },
+    {
+      "binding": "chat on chat_completions lane via openai-agents over LiteLLM",
+      "file": "pageindex/local_chat.py",
+      "line": 1520,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:775",
+        "note": "Claude models get cache_control_injection_points on the system message and the newest message; other models cache by themselves and OpenAI gets prompt_cache_key (local_chat.py:919)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:1281",
+        "note": "_run_usage sums input, output, cached_tokens and cache_write_tokens per call.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:1297",
+        "note": "cached_tokens and cache_write_tokens kept in prompt_tokens_details."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:1566",
+        "note": "A finish_reason in _CUT_SHORT raises a cut-short error carrying the usage."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "pageindex/retry.py:73",
+        "note": "agent_policy retries by the same rule, CHAT_RETRIES=3 (retry.py:12), 8 s backoff cap; max_turns bounds the tool loop."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:945",
+        "note": "max_tokens passed through when the caller sets it; default unset."
+      }
+    },
+    {
+      "binding": "chat streaming on chat_completions lane",
+      "file": "pageindex/local_chat.py",
+      "line": 1851,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:902",
+        "note": "Same extra args as the non-stream lane."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:1876",
+        "note": "usage from _openai_usage(streamed.raw_responses).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:1297",
+        "note": "Same shape with cached and cache_write."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:1872",
+        "note": "finish read from recorded finish_reason; cut-short raises (local_chat.py:1659)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "pageindex/retry.py:73",
+        "note": "Same policy."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:1790",
+        "note": "max_tokens passed through."
+      }
+    },
+    {
+      "binding": "chat on responses protocol lane",
+      "file": "pageindex/local_chat.py",
+      "line": 2012,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:919",
+        "note": "prompt_cache_key per conversation on OpenAI backends; Claude marks via LiteLLM."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:1305",
+        "note": "input_tokens_details cached_tokens and cache_write_tokens summed (local_chat.py:1317).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:1305",
+        "note": "Both kept separately."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:2096",
+        "note": "An incomplete response is detected and raised with its usage (local_chat.py:2102-2124)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "pageindex/retry.py:73",
+        "note": "Same retry policy."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:1963",
+        "note": "max_output_tokens passed through when set."
+      }
+    },
+    {
+      "binding": "chat on Anthropic Messages lane (run_messages, tool_runner)",
+      "file": "pageindex/local_chat.py",
+      "line": 2379,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:2237",
+        "note": "Top-level cache_control plus system breakpoint, skipped when the caller already uses the 4 allowed marks (_cache_marks)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:2269",
+        "note": "_anthropic_usage keeps input, cache_creation and cache_read fields per iteration; fact says input_tokens excludes both.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:2283",
+        "note": "cache_creation_input_tokens and cache_read_input_tokens recorded separately."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "pageindex/chat_stream.py:166",
+        "note": "get_final_text raises unless stop_reason is end_turn or stop_sequence; partial_answer kept."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:2430",
+        "note": "Anthropic SDK's own retries; max_iterations default 10 bounds the loop."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:2446",
+        "note": "max_tokens default 8192 (budget+8192 with thinking), required by the API."
+      }
+    },
+    {
+      "binding": "claude-code chat engine (CLI run per call)",
+      "file": "pageindex/integrations/claude_agent_sdk.py",
+      "line": 341,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:2630",
+        "note": "The conversation goes in as one user message with a block per turn so the CLI's own trailing marker caches the prefix."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:2745",
+        "note": "_claude_code_usage adds input, cache reads and cache writes into prompt tokens.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:2749",
+        "note": "Cached and cache_write kept in prompt_tokens_details."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "pageindex/local_chat.py:2609",
+        "note": "_CLAUDE_CUT maps max_tokens, context-window and refusal stops to finish reasons."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "pageindex/integrations/claude_agent_sdk.py:346",
+        "note": "CLI runs are not retried by this code; an error result raises (line 346-348)."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "pageindex/integrations/claude_agent_sdk.py:341",
+        "note": "The CLI takes no output cap (unsupported args rejected, local_chat.py:2630)."
+      }
+    },
+    {
+      "binding": "client config builders (openai_agent_config, anthropic_runner_config)",
+      "file": "pageindex/client.py",
+      "line": 2698,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "pageindex/client.py:2780",
+        "note": "Hands back a top-level cache_control for the caller's own Anthropic loop; OpenAI models cache on their own."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "pageindex/client.py:2698",
+        "note": "Builds config for the caller's own runner; the app makes no request here, so it keeps no counters."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "pageindex/client.py:2698",
+        "note": "No usage is read here."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "pageindex/client.py:2698",
+        "note": "No request is sent here."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "pageindex/client.py:2719",
+        "note": "max_iterations 10 bound is set in the config; no retry code here."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "pageindex/client.py:2773",
+        "note": "max_tokens default 8192 set in the config."
+      }
+    },
+    {
+      "binding": "cloud API query (submit_query) to the PageIndex service",
+      "file": "pageindex/cloud_api.py",
+      "line": 346,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "HTTP call to the vendor's own hosted service, not a model provider request the app builds; its model calls are not visible in this repository."
+    },
+    {
+      "binding": "cookbook: vision RAG call_vlm (OpenAI SDK chat.completions)",
+      "file": "cookbook/pageindex-vision-rag.ipynb",
+      "line": 169,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "cookbook/pageindex-vision-rag.ipynb:169",
+        "note": "OpenAI caches prompts by itself; one-off notebook call with no shared prefix."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "cookbook/pageindex-vision-rag.ipynb:169",
+        "note": "The helper returns text only and keeps no token counter.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "cookbook/pageindex-vision-rag.ipynb:169",
+        "note": "No counters."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "cookbook/pageindex-vision-rag.ipynb:169",
+        "note": "Returns message content without reading finish_reason; a tutorial helper."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "cookbook/pageindex-vision-rag.ipynb:169",
+        "note": "OpenAI SDK default retries only; no loop."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "cookbook/pageindex-vision-rag.ipynb:169",
+        "note": "No max_tokens."
+      }
+    },
+    {
+      "binding": "cookbook: vs-vector-10k generation, judge and embeddings (litellm.completion / embedding)",
+      "file": "cookbook/pageindex-vs-vector-10k/pageindex-vs-embeddings-10k.ipynb",
+      "line": 414,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "cookbook/pageindex-vs-vector-10k/pageindex-vs-embeddings-10k.ipynb:414",
+        "note": "Via OpenRouter to an OpenAI model that caches itself; the notebook states vector search gets no cache discount on purpose (cost cell)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "cookbook/pageindex-vs-vector-10k/pageindex-vs-embeddings-10k.ipynb:454",
+        "note": "The PageIndex rows record cached_tokens; the vector rows record input and output only and the cost cell prices them with no cache discount by design.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "cookbook/pageindex-vs-vector-10k/pageindex-vs-embeddings-10k.ipynb:454",
+        "note": "cached_tokens recorded for the PageIndex system."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "cookbook/pageindex-vs-vector-10k/pageindex-vs-embeddings-10k.ipynb:414",
+        "note": "finish_reason of generation and judge not read; the judge's JSON is validated and retried 3 times (line 538)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "cookbook/pageindex-vs-vector-10k/pageindex-vs-embeddings-10k.ipynb:538",
+        "note": "Judge retried up to 3 times on invalid JSON, bounded; num_retries=3 for transport."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "cookbook/pageindex-vs-vector-10k/pageindex-vs-embeddings-10k.ipynb:414",
+        "note": "No max_tokens."
+      }
+    },
+    {
+      "binding": "cookbook: vs-vector-10k first notebook (same calls)",
+      "file": "cookbook/pageindex-vs-vector-10k/pageindex-vs-vector-10k.ipynb",
+      "line": 441,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "cookbook/pageindex-vs-vector-10k/pageindex-vs-vector-10k.ipynb:441",
+        "note": "Same as the embeddings notebook."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "cookbook/pageindex-vs-vector-10k/pageindex-vs-vector-10k.ipynb:481",
+        "note": "Same cost accounting as the other notebook.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "cookbook/pageindex-vs-vector-10k/pageindex-vs-vector-10k.ipynb:481",
+        "note": "cached_tokens recorded for PageIndex."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "cookbook/pageindex-vs-vector-10k/pageindex-vs-vector-10k.ipynb:441",
+        "note": "Not read."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "cookbook/pageindex-vs-vector-10k/pageindex-vs-vector-10k.ipynb:565",
+        "note": "Judge retried 3 times, bounded."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "cookbook/pageindex-vs-vector-10k/pageindex-vs-vector-10k.ipynb:441",
+        "note": "No max_tokens."
+      }
+    },
+    {
+      "binding": "cookbook: indexing cost demo (monkeypatched litellm counters)",
+      "file": "cookbook/pageindex-indexing-cost-demo.ipynb",
+      "line": 137,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "cookbook/pageindex-indexing-cost-demo.ipynb:137",
+        "note": "Wraps LiteLLM calls to count tokens; sends no request of its own."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "cookbook/pageindex-indexing-cost-demo.ipynb:132",
+        "note": "count() adds response.usage.prompt_tokens and completion_tokens only; cached_tokens and cache_write_tokens are not tallied, and the notebook measures indexing with the same library calls that report them (utils.py:65). Cost shown is an input/output sum.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "cookbook/pageindex-indexing-cost-demo.ipynb:132",
+        "note": "Cached share not recorded in the demo's tally."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "cookbook/pageindex-indexing-cost-demo.ipynb:137",
+        "note": "Wrapper only."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "cookbook/pageindex-indexing-cost-demo.ipynb:137",
+        "note": "Wrapper only."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "cookbook/pageindex-indexing-cost-demo.ipynb:137",
+        "note": "Wrapper only."
+      }
+    },
+    {
+      "binding": "cookbook: claude subscription demo (client.chat)",
+      "file": "cookbook/pageindex-claude-subscription.py",
+      "line": 28,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "cookbook/pageindex-claude-subscription.py:28",
+        "note": "Goes through the claude-code engine, covered above."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "cookbook/pageindex-claude-subscription.py:28",
+        "note": "No counters in the script.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "cookbook/pageindex-claude-subscription.py:28",
+        "note": "No counters."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "cookbook/pageindex-claude-subscription.py:28",
+        "note": "Library call, covered above."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "cookbook/pageindex-claude-subscription.py:28",
+        "note": "Library call."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "cookbook/pageindex-claude-subscription.py:28",
+        "note": "Library call."
+      }
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "retired-gpt41",
+      "terms": "gpt-4.1,retire,deprecated model,vision-rag",
+      "files": [
+        "cookbook/pageindex-vision-rag.ipynb",
+        "pageindex/page_index_md.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#623",
+        "pr#622",
+        "commit#2e0f4dd3",
+        "issue#328",
+        "issue#329",
+        "pr#368",
+        "pr#367",
+        "pr#564",
+        "pr#703"
+      ],
+      "pr_file_hits": [
+        "#718",
+        "#717",
+        "#713",
+        "#711",
+        "#656",
+        "#623",
+        "#611",
+        "#610",
+        "#555",
+        "#548"
+      ],
+      "coverage": "issues 155, prs 544, discussions 16, commits 300, capped=False"
+    },
+    {
+      "finding": "summary-cut",
+      "terms": "finish_reason,truncated summary,length,cut off,max_tokens",
+      "files": [
+        "pageindex/utils.py"
+      ],
+      "before": null,
+      "matches": [
+        "issue#60",
+        "pr#21",
+        "issue#62",
+        "pr#63",
+        "issue#104",
+        "pr#434",
+        "issue#323",
+        "pr#590",
+        "pr#607",
+        "pr#353"
+      ],
+      "pr_file_hits": [
+        "#700",
+        "#688",
+        "#687",
+        "#352",
+        "#356",
+        "#659",
+        "#655",
+        "#622",
+        "#644",
+        "#623",
+        "#480",
+        "#572",
+        "#603",
+        "#581",
+        "#595",
+        "#590",
+        "#589",
+        "#566",
+        "#568",
+        "#565",
+        "#554",
+        "#552",
+        "#550",
+        "#541",
+        "#504",
+        "#507",
+        "#542"
+      ],
+      "coverage": "issues 155, prs 544, discussions 16, commits 300, capped=False"
+    },
+    {
+      "finding": "reason-truncation",
+      "terms": "reason tool truncated,brainstorm finish_reason length,max_tokens cut off,#1545 truncated",
+      "files": [
+        "deeptutor/tools/reason.py",
+        "deeptutor/tools/brainstorm.py"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [
+        "#3061"
+      ],
+      "coverage": "issues 484, prs 1500, discussions 45, commits 300, capped=True"
+    },
+    {
+      "finding": "no-cache-marks-loops",
+      "terms": "cache_control,prompt caching,OpenRouter claude cache,cache hit anthropic",
+      "files": [
+        "deeptutor/runtime/agentic/labeled_step.py",
+        "deeptutor/capabilities/explore_context/explorer.py",
+        "deeptutor/runtime/agentic/loop.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2085",
+        "pr#2081",
+        "issue#2078",
+        "pr#2358",
+        "discussion#653",
+        "pr#978",
+        "issue#2077",
+        "issue#2621",
+        "pr#2670"
+      ],
+      "pr_file_hits": [
+        "#2800",
+        "#2827",
+        "#3006"
+      ],
+      "coverage": "issues 484, prs 1500, discussions 45, commits 300, capped=True"
+    },
+    {
+      "finding": "retired-model-ids",
+      "terms": "o4-mini retired,gpt-4o deprecated,claude-sonnet-4-20250514,model retirement,deprecated models",
+      "files": [
+        "deeptutor_cli/init_wizard.py",
+        "deeptutor/runtime/agentic/client.py",
+        "deeptutor/services/llm/provider_core/anthropic_provider.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2888"
+      ],
+      "pr_file_hits": [
+        "#3032",
+        "#2827",
+        "#2724"
+      ],
+      "coverage": "issues 484, prs 1500, discussions 45, commits 300, capped=True"
+    }
+  ]
+}

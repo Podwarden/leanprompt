@@ -1,0 +1,20 @@
+repo: https://github.com/VectifyAI/PageIndex
+visibility: public
+commit: 0f0d5f77932e01f3704e696225ac6dbe5c338ac0
+leanprompt: 0.1.0-dev.15
+date: 2026-11-29
+status: notified
+maintainer:
+  issue: https://github.com/VectifyAI/PageIndex/issues/728
+headline: "Two examples default to gpt-4.1, which OpenAI shuts down on Jan 14, 2027"
+subtitle: "A reasoning-based document index for RAG without vectors; its README already names the current model as the indexing default."
+kind: Retired model
+figure:
+  label: no token figure; the problems found cost no tokens of their own
+# The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
+diagram:
+  app: "Two example scripts"
+  model: "gpt-4.1, the default in both"
+  provider: "OpenAI: shutdown on Jan 14, 2027"
+  result: "After that date both return model not found"
+  wrong: "The examples still default to a model being shut down"
