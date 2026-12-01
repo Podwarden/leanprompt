@@ -1,0 +1,642 @@
+{
+ "v": 1,
+ "unattended": true,
+ "run": "one doctor, onboard or API call",
+ "average_call": {
+  "prompt_tokens": 600,
+  "output_tokens": 100
+ },
+ "findings": [],
+ "notes": [
+  {
+   "title": "Key check uses a retired model id",
+   "rule": "LP-GE-13",
+   "severity": "medium",
+   "file": "cli/src/checks/llm-check.ts",
+   "line": 31,
+   "problem": "The doctor and onboard key probes hardcode claude-sonnet-4-5-20250929, which Anthropic retired on 2026-11-30; a retired id returns 404, which the probes report as a warning or 'could not validate', not as a valid key.",
+   "change": "Probe with GET /v1/models?limit=1 as server/src/services/ai-api-key-test.ts:69 already does, or use a current id.",
+   "verify": "Run paperclipai doctor with a valid Anthropic key: it should report the key valid.",
+   "known": {
+    "kind": "in-progress",
+    "url": "https://github.com/paperclipai/paperclip/pull/21346",
+    "note": "Open PR #21346 switches the check to claude-sonnet-5-5; issue #23327 (open, 2026-11-30) tracks the same retirement."
+   },
+   "quote": "model: \"claude-sonnet-4-5-20250929\","
+  },
+  {
+   "title": "claude_local folds cache writes into input tokens",
+   "rule": "LP-GE-11",
+   "severity": "low",
+   "file": "packages/adapters/claude-local/src/server/parse.ts",
+   "line": 157,
+   "problem": "cache_creation_input_tokens is added to inputTokens and UsageSummary.cacheWriteTokens, declared as a subset of inputTokens, is never set for claude_local, so the cache-write share is not recorded separately.",
+   "change": "Also set cacheWriteTokens from cache_creation_input_tokens (cursor-local does this).",
+   "verify": "A claude_local run with cache creation shows a non-zero cacheWriteTokens in the run usage.",
+   "quote": "inputTokens: asNumber(usageObj.input_tokens, 0) + asNumber(usageObj.cache_creation_input_tokens, 0),"
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "CLI doctor Claude key probe (raw fetch /v1/messages)",
+   "file": "cli/src/checks/llm-check.ts",
+   "line": 23,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "cli/src/checks/llm-check.ts:33",
+    "note": "One 'hi' user message, 1 output token: far below the minimum cacheable length (fact anthropic-prompt-caching), nothing to cache."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "cli/src/checks/llm-check.ts:36",
+    "note": "Response body and usage are never read; only the HTTP status is used.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "cli/src/checks/llm-check.ts:36",
+    "note": "No usage is read, so there is no counter to break down."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "cli/src/checks/llm-check.ts:36",
+    "note": "Probe reads status only; max_tokens 1 is the intended cut-off."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "cli/src/checks/llm-check.ts:23",
+    "note": "Single request per doctor run, no retry loop."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "cli/src/checks/llm-check.ts:32",
+    "note": "max_tokens: 1, honoured by the API."
+   },
+   "note_ref": "Key check uses a retired model id",
+   "quote": "const res = await fetch(\"https://api.anthropic.com/v1/messages\", {"
+  },
+  {
+   "binding": "CLI doctor OpenAI key probe (GET /v1/models)",
+   "file": "cli/src/checks/llm-check.ts",
+   "line": 54,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "cli/src/checks/llm-check.ts:54",
+    "note": "GET with no body, no generation."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "cli/src/checks/llm-check.ts:57",
+    "note": "No usage exists on a models listing.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "cli/src/checks/llm-check.ts:57",
+    "note": "No usage exists on a models listing."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "cli/src/checks/llm-check.ts:57",
+    "note": "No generation."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "cli/src/checks/llm-check.ts:54",
+    "note": "Single request, no retry."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "cli/src/checks/llm-check.ts:54",
+    "note": "No generation, so no output cap applies."
+   },
+   "quote": "const res = await fetch(\"https://api.openai.com/v1/models\", {"
+  },
+  {
+   "binding": "CLI onboard Claude key probe (raw fetch /v1/messages)",
+   "file": "cli/src/commands/onboard.ts",
+   "line": 606,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "cli/src/commands/onboard.ts:616",
+    "note": "One 'hi' message, 1 output token: below the minimum cacheable length (fact anthropic-prompt-caching)."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "cli/src/commands/onboard.ts:619",
+    "note": "Only the HTTP status is read.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "cli/src/commands/onboard.ts:619",
+    "note": "No usage is read."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "cli/src/commands/onboard.ts:619",
+    "note": "Status only; max_tokens 1 is intended."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "cli/src/commands/onboard.ts:606",
+    "note": "Single request, no retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "cli/src/commands/onboard.ts:615",
+    "note": "max_tokens: 1."
+   },
+   "note_ref": "Key check uses a retired model id",
+   "quote": "const res = await fetch(\"https://api.anthropic.com/v1/messages\", {"
+  },
+  {
+   "binding": "CLI onboard OpenAI key probe (GET /v1/models)",
+   "file": "cli/src/commands/onboard.ts",
+   "line": 627,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "cli/src/commands/onboard.ts:627",
+    "note": "GET with no body."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "cli/src/commands/onboard.ts:630",
+    "note": "No usage on a models listing.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "cli/src/commands/onboard.ts:630",
+    "note": "No usage on a models listing."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "cli/src/commands/onboard.ts:630",
+    "note": "No generation."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "cli/src/commands/onboard.ts:627",
+    "note": "Single request, no retry."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "cli/src/commands/onboard.ts:627",
+    "note": "No generation."
+   },
+   "quote": "const res = await fetch(\"https://api.openai.com/v1/models\", {"
+  },
+  {
+   "binding": "Server API key verification (GET /models, 5 providers)",
+   "file": "server/src/services/ai-api-key-test.ts",
+   "line": 77,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "server/src/services/ai-api-key-test.ts:77",
+    "note": "Models listing, no generation, no body."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "server/src/services/ai-api-key-test.ts:92",
+    "note": "No usage on a models listing.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "server/src/services/ai-api-key-test.ts:92",
+    "note": "No usage on a models listing."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "server/src/services/ai-api-key-test.ts:92",
+    "note": "No generation."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "server/src/services/ai-api-key-test.ts:77",
+    "note": "Single request with a 15 s timeout, no retry."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "server/src/services/ai-api-key-test.ts:77",
+    "note": "No generation."
+   },
+   "quote": "response = await request(endpoints[provider], {"
+  },
+  {
+   "binding": "Fast response / text generation (AI SDK generateText: anthropic, openai, google, xai, bedrock, openrouter)",
+   "file": "server/src/services/fast-response-provider.ts",
+   "line": 254,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "server/src/services/fast-response-provider.ts:23",
+    "note": "System prompt is about 130 words (about 200 tokens) plus a small JSON context, below the minimum cacheable length (fact anthropic-prompt-caching); OpenAI caches automatically from 1024 tokens (fact openai-prompt-caching). No cache option is sent and none is needed."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "server/src/services/fast-response-provider.ts:282",
+    "note": "inputTokens is the SDK total, cacheReadTokens and cacheWriteTokens are read from inputTokenDetails and priced separately (priceAnthropicReceipt subtracts cacheWriteTokens from inputTokens and prices reads and writes at their own rates).",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "server/src/services/responsibility-summary-generator.ts:109",
+    "note": "The provider receipt (DecisionProviderReceipt) has no cache fields, and the summary settlement writes cachedInputTokens: 0. Costs are priced from the separate cache counts inside runTextGenerationProvider, so only the stored breakdown column is zero. Single short call with a prompt below the cacheable minimum, so the cached share is 0 in practice; not a finding."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "server/src/services/fast-response-provider.ts:317",
+    "note": "finishReason is passed to accept(); length is rejected as invalid_output at line 181-182 and the usage is still recorded."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "server/src/services/fast-response-provider.ts:260",
+    "note": "maxRetries: 0."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "server/src/services/fast-response-provider.ts:259",
+    "note": "maxOutputTokens 256 (fast response) or the caller's value, sent on every call."
+   },
+   "quote": "const result = await generateText({"
+  },
+  {
+   "binding": "Prompt-injection classifier (AI SDK generateText via OpenRouter)",
+   "file": "server/src/services/prompt-injection-provider.ts",
+   "line": 94,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "server/src/services/prompt-injection-provider.ts:13",
+    "note": "Policy of about 2,500 characters (about 650 tokens) is below the minimum cacheable length (fact anthropic-prompt-caching); OpenRouter routes the model, cache is provider-side."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "server/src/services/prompt-injection-provider.ts:99",
+    "note": "Reads inputTokens and outputTokens from the SDK total plus the provider-reported cost (usage include true); the reported cost already reflects cache pricing.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "server/src/services/prompt-injection-provider.ts:99",
+    "note": "Prompt is below the cacheable minimum; no cached share to break down."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "server/src/services/prompt-injection-provider.ts:101",
+    "note": "finishReason === 'stop' required, anything else is invalid_output."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "server/src/services/prompt-injection-provider.ts:95",
+    "note": "maxRetries: 0, 10 s deadline."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "server/src/services/prompt-injection-provider.ts:95",
+    "note": "maxOutputTokens 4096 (PROMPT_INJECTION_MAX_OUTPUT_TOKENS)."
+   },
+   "quote": "const result = await generateText({ model, system: PROMPT_INJECTION_POLICY, prompt: input.prompt,"
+  },
+  {
+   "binding": "Responsibility summaries (calls runTextGenerationProvider)",
+   "file": "server/src/services/responsibility-summary-generator.ts",
+   "line": 264,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "server/src/services/responsibility-summary-generator.ts:264",
+    "note": "Same provider call path as the fast-response row; one-shot summary prompts."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "server/src/services/fast-response-provider.ts:282",
+    "note": "Same receipt path as the fast-response row.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "server/src/services/responsibility-summary-generator.ts:109",
+    "note": "Late-receipt correction sets cachedInputTokens: 0; see fast-response row."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "server/src/services/responsibility-summary-generator.ts:266",
+    "note": "accept rejects finishReason === 'length'."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "server/src/services/fast-response-provider.ts:260",
+    "note": "maxRetries: 0."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "server/src/services/responsibility-summary-generator.ts:264",
+    "note": "maxOutputTokens from the request."
+   },
+   "quote": "system: request.system, prompt: request.prompt, maxOutputTokens: request.maxOutputTokens, signal: request.signal,"
+  },
+  {
+   "binding": "Decision model (AI SDK experimental decide, OpenAI/OpenRouter)",
+   "file": "server/src/services/decision-model-provider.ts",
+   "line": 60,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "server/src/services/decision-model-provider.ts:60",
+    "note": "Short decision requests, bounded to 32,000 input tokens; no cache option exists on the decision API."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "server/src/services/decision-model-provider.ts:37",
+    "note": "Priced at a flat 10 cents per million on total inputTokens (openai-decisions rate card); the decisions endpoint has its own rate and no cached tier is applied, by design (comment line 36).",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "server/src/services/decision-model-provider.ts:37",
+    "note": "The decisions rate card has no cached tier."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "server/src/services/decision-model-provider.ts:60",
+    "note": "Returns answers, not a text with a stop reason; refusals are mapped at line 83."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "server/src/services/decision-model-provider.ts:60",
+    "note": "maxRetries: 0."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "server/src/services/decision-model-provider.ts:60",
+    "note": "The decide API takes no output cap."
+   },
+   "quote": "const result = await decide({ model, ...input.request, maxRetries: 0, abortSignal: input.signal,"
+  },
+  {
+   "binding": "OpenAI Images (generate_image tool, raw fetch)",
+   "file": "server/src/services/native-runtime/generate-image-tool.ts",
+   "line": 68,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "server/src/services/native-runtime/generate-image-tool.ts:71",
+    "note": "Image generation, no cacheable text prefix."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "server/src/services/native-runtime/generate-image-tool.ts:112",
+    "note": "Reads text and image input tokens and output tokens; the images API reports no cached share.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "server/src/services/native-runtime/generate-image-tool.ts:112",
+    "note": "No cached share on this API."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "server/src/services/native-runtime/generate-image-tool.ts:68",
+    "note": "Image endpoint, no stop reason."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "server/src/services/native-runtime/generate-image-tool.ts:68",
+    "note": "Single request, 180 s timeout."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "server/src/services/native-runtime/generate-image-tool.ts:71",
+    "note": "Image endpoint takes no output cap."
+   },
+   "quote": "limits: { maxResponseBytes?: number } = {}): Promise<GeneratedImage> {"
+  },
+  {
+   "binding": "Cloud trial proxy (pass-through to OpenRouter)",
+   "file": "server/src/services/cloud-trial-proxy.ts",
+   "line": 309,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "server/src/services/cloud-trial-proxy.ts:309",
+    "note": "Body is forwarded unchanged; the caller (a runner CLI) builds the request."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "server/src/services/cloud-trial-proxy.ts:309",
+    "note": "Usage is billed by the upstream; the proxy only forwards.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "server/src/services/cloud-trial-proxy.ts:309",
+    "note": "Pass-through, no counters of its own."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "server/src/services/cloud-trial-proxy.ts:309",
+    "note": "Pass-through."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "server/src/services/cloud-trial-proxy.ts:309",
+    "note": "One upstream request per client request, 180 s timeout."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "server/src/services/cloud-trial-proxy.ts:309",
+    "note": "Body forwarded as sent; model is pinned, caps are the caller's."
+   },
+   "quote": "upstream = await fetchImpl(upstreamUrl, {"
+  },
+  {
+   "binding": "OpenCode provider proxy (pass-through chat/completions)",
+   "file": "packages/paperclip-runner/src/drivers/opencode/opencode-server-driver.ts",
+   "line": 2606,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/paperclip-runner/src/drivers/opencode/opencode-server-driver.ts:2606",
+    "note": "Body forwarded after redaction; OpenCode builds the request."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/paperclip-runner/src/cli/opencode-proxy-usage.ts:97",
+    "note": "OpenCode's cache.read and cache.write are kept as cachedInputTokens and cacheWriteTokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "packages/paperclip-runner/src/cli/opencode-proxy-usage.ts:98",
+    "note": "cachedInputTokens and cacheWriteTokens are separate fields in the measurement."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "packages/paperclip-runner/src/drivers/opencode/opencode-server-driver.ts:2606",
+    "note": "Pass-through; the harness reads stop reasons."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/paperclip-runner/src/drivers/opencode/opencode-server-driver.ts:2606",
+    "note": "No proxy retry; 600 s timeout."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "packages/paperclip-runner/src/drivers/opencode/opencode-server-driver.ts:2606",
+    "note": "Caps are set by OpenCode, not the proxy."
+   },
+   "quote": "const outgoing = (upstreamUrl.protocol === \"https:\" ? requestHttps : requestHttp)(upstreamUrl, {"
+  },
+  {
+   "binding": "claude_local adapter (spawns the Claude CLI; usage parser)",
+   "file": "packages/adapters/claude-local/src/server/parse.ts",
+   "line": 157,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/adapters/claude-local/src/server/parse.ts:157",
+    "note": "The Claude CLI builds and sends requests; this code only parses its output."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/adapters/claude-local/src/server/parse.ts:157",
+    "note": "input_tokens plus cache_creation_input_tokens go to inputTokens, cache_read_input_tokens to cachedInputTokens; the three add up to the total.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/adapters/claude-local/src/server/parse.ts:157",
+    "note": "cache_creation_input_tokens is folded into inputTokens; UsageSummary.cacheWriteTokens (a declared subset of inputTokens, adapter-utils/src/types.ts:38-39) is never set here, while cursor-local sets it.",
+    "note_ref": "claude_local folds cache writes into input tokens"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "packages/adapters/claude-local/src/server/parse.ts:157",
+    "note": "Handled by the CLI."
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "packages/adapters/claude-local/src/server/parse.ts:157",
+    "note": "Handled by the CLI."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "packages/adapters/claude-local/src/server/parse.ts:157",
+    "note": "Set by the CLI."
+   },
+   "quote": "inputTokens: asNumber(usageObj.input_tokens, 0) + asNumber(usageObj.cache_creation_input_tokens, 0),"
+  },
+  {
+   "binding": "Other CLI adapters (codex-local, cursor-local, gemini-local, pi-local, grok-local, hermes, openclaw-gateway)",
+   "file": "packages/adapters/codex-local/src/index.ts",
+   "line": 16,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "They spawn third-party CLIs or a gateway and parse their output; the app builds no request body, and their model lists are pickers whose defaults are current ids."
+  },
+  {
+   "binding": "Native runtime providers (aws_agentcore, claude_managed, cursor_cloud, codex native)",
+   "file": "server/src/services/native-runtime/native-session-executor.ts",
+   "line": 19189,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "The executor passes limits (maxOutputTokens capped at 4096, maxIterations, timeout) to a remote runner or managed provider; the request is built by that provider, not in this repo's code."
+  },
+  {
+   "binding": "Promptfoo heartbeat evals",
+   "file": "evals/promptfoo/promptfooconfig.yaml",
+   "line": 23,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Offline eval config run by hand through OpenRouter slugs, not shipped app traffic; the slug is an OpenRouter id, so the Anthropic retirement table does not decide it."
+  },
+  {
+   "binding": "Billing and quota readers (provider-billing-import, claude-local quota.ts)",
+   "file": "packages/adapters/claude-local/src/server/quota.ts",
+   "line": 268,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "They call provider usage and billing endpoints, not inference endpoints; no prompt or output is involved."
+  },
+  {
+   "binding": "End-to-end test models (tests/runner-e2e/*)",
+   "file": "tests/runner-e2e/eval-gateway.ts",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Test harness code that exercises the product; not part of the shipped request paths."
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "retired-key-check",
+   "terms": "claude-sonnet-4-5-20250929,llm-check,onboard validate API key,retired model",
+   "files": [
+    "cli/src/checks/llm-check.ts",
+    "cli/src/commands/onboard.ts"
+   ],
+   "before": null,
+   "matches": [
+    "issue#23327",
+    "pr#21346",
+    "pr#8735"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 462, prs 1500, discussions 240, commits 300, capped=True"
+  },
+  {
+   "finding": "claude-cache-write",
+   "terms": "cacheWriteTokens,cache_creation_input_tokens,claude_local cache write,cache write tokens",
+   "files": [
+    "packages/adapters/claude-local/src/server/parse.ts"
+   ],
+   "before": null,
+   "matches": [
+    "pr#16177"
+   ],
+   "pr_file_hits": [
+    "#17229",
+    "#21355",
+    "#21351",
+    "#22193",
+    "#17766",
+    "#19481"
+   ],
+   "coverage": "issues 462, prs 1500, discussions 240, commits 300, capped=True"
+  },
+  {
+   "finding": "promptfoo-retired-eval",
+   "terms": "promptfoo,evals/promptfoo,claude-sonnet-4-20250514,eval model",
+   "files": [
+    "evals/promptfoo/promptfooconfig.yaml"
+   ],
+   "before": null,
+   "matches": [
+    "discussion#808"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 462, prs 1500, discussions 240, commits 300, capped=True"
+  }
+ ]
+}

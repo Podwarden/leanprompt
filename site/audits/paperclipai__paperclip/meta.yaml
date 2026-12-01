@@ -1,0 +1,18 @@
+repo: https://github.com/paperclipai/paperclip
+visibility: public
+commit: ea56320e108b2b951fbd5c1c523e5a069b00f57f
+leanprompt: 0.1.0-dev.17
+date: 2026-12-01
+status: published
+no_channel: >-
+  Nothing new to report. The one problem found, a key check that uses a retired Claude model, is already in issue #23327 and fixed in open pull request #21346.
+headline: "The API key check still asks for a Claude model that Anthropic has retired"
+subtitle: "An orchestration platform for teams of AI agents; its direct model calls already set an output cap, read the stop reason and do not retry."
+kind: Retired model
+figure:
+  label: no token figure; the audit found no token waste in the direct model calls
+diagram:
+  app: "CLI check and onboarding"
+  model: "claude-sonnet-4-5-20250929, hardcoded"
+  provider: "Anthropic retired it on 2026-11-30"
+  wrong: "The key probe asks for a model that no longer answers"

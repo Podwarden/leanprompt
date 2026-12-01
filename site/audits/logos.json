@@ -114,6 +114,10 @@
       "type": "Organization",
       "file": "openmontageinc.png"
     },
+    "paperclipai": {
+      "type": "Organization",
+      "file": "paperclipai.png"
+    },
     "Podwarden": {
       "type": "User"
     },
