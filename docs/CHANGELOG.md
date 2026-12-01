@@ -43,7 +43,7 @@ The first release.
 
 ## 0.1.0-dev.17 – 2026-12-01
 
-The version number 0.1.0-dev.16 was reserved on npm by a staged upload that was never released, so these changes ship as 0.1.0-dev.17.
+0.1.0-dev.17 has the same content as 0.1.0-dev.16. npm took several minutes to make 0.1.0-dev.16 available, so it was released again under a new number.
 
 Rules sharpened by the audits of 2026-11-28 to 2026-11-30: each change names a pattern that real repositories had and the rule did not yet describe.
 
