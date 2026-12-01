@@ -44,7 +44,7 @@ Python:
 rg -n 'input_tokens|prompt_tokens|cached_tokens|cache_read_input_tokens|cache_creation_input_tokens' -g '*.py'
 rg -n 'PRICE|price_per|cost\s*[+*]=|budget|spend|quota' -g '*.py'
 ```
-Shapes: `cost = usage.input_tokens * IN_PRICE + usage.output_tokens * OUT_PRICE` on Anthropic with no cache field; `usage.prompt_tokens + usage.prompt_tokens_details.cached_tokens` on OpenAI (double count); a price table with no cached-input or cache-write rate; a usage record written after `json.loads(answer)` succeeds, so a cut-off or failed reply is never metered.
+Shapes: `cost = usage.input_tokens * IN_PRICE + usage.output_tokens * OUT_PRICE` on Anthropic with no cache field; `usage.prompt_tokens + usage.prompt_tokens_details.cached_tokens` on OpenAI (double count); a price table with no cached-input or cache-write rate; a usage record written after `json.loads(answer)` succeeds, so a cut-off or failed reply is never metered; a per-provider adapter that rebuilds usage into the OpenAI shape from `input_tokens`, `output_tokens` and `total_tokens` only, dropping `prompt_tokens_details.cached_tokens` (Alibaba DashScope reports implicit cache hits there, [providers/alibaba-model-studio.md](../../../providers/alibaba-model-studio.md)), so a cache that does hit shows 0 in every counter. When the repo already maps cache fields for some providers, check every adapter.
 
 TS/JS:
 ```
