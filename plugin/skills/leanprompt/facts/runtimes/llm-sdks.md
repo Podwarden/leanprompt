@@ -66,4 +66,4 @@ Status: documented, not yet measured here. Used by the generation-economy rules 
 - The Codex SDK README does not show the shape of a `run()` result's usage, and the `model` option is not in the README (it is in the docs page).
 - The AI SDK reference page states no major version, no default timeout, and does not say how `generateObject` or `Output.object` behave beyond the `NoObjectGeneratedError` page (which says a length stop "could result in a JSON parsing error"). `generateObject` and `Output.object` reference pages were not read.
 - The AI SDK pages read do not say which `finishReason` a provider reports for a cut-off answer beyond the `'length'` value being listed.
-<!-- leanprompt:generated v0.1.0-dev.16: written by leanprompt install; leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.17: written by leanprompt install; leanprompt update replaces local edits -->

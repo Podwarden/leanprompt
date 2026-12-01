@@ -67,4 +67,4 @@ The fix changes when the app gives up, not what it asks. Do not shorten a timeou
 
 ## Waste signal
 No token share: a timeout's meaning costs time and failed runs, so it never enters the score. The audit records a match as a note with `"rule": "LP-GE-15"` and a severity. High: a per-call value used as a whole-run deadline on a path where runs make many calls (the larger the input, the more certain the failure). Medium: no timeout on an interactive path whose SDK default is minutes, or a total wait (timeout times attempts) far longer than the caller waits. Low: a value whose documentation and code disagree with no failure shown. When the timeout also makes the app resend calls the server was still generating, record that as an LP-GE-04 finding and link the note to it with `finding`.
-<!-- leanprompt:generated v0.1.0-dev.16: written by npx leanprompt install; npx leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.17: written by npx leanprompt install; npx leanprompt update replaces local edits -->

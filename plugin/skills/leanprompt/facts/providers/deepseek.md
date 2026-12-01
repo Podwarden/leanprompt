@@ -101,4 +101,4 @@ The page gives causes and fixes, not an explicit retry table. "Retry" below is s
 - Any rate limit response headers, and any `Retry-After` behaviour.
 - A batch API or flex tier.
 - What `deepseek-chat` and `deepseek-reasoner` return after 2026-07-24.
-<!-- leanprompt:generated v0.1.0-dev.16: written by leanprompt install; leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.17: written by leanprompt install; leanprompt update replaces local edits -->

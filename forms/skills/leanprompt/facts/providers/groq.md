@@ -94,4 +94,4 @@ Used by the `generation-economy` rules.
 - The full list of `finish_reason` values, including `length`.
 - Per-model cache minimums, the cache unit size, and whether cached tokens appear in streaming usage.
 - Exact per-account rate limits (the page gives base Developer plan figures only, and the models page disagrees with them).
-<!-- leanprompt:generated v0.1.0-dev.16: written by npx leanprompt install; npx leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.17: written by npx leanprompt install; npx leanprompt update replaces local edits -->

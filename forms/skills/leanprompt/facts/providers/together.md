@@ -82,4 +82,4 @@ The reasoning guide (https://docs.together.ai/docs/inference/chat/reasoning.md, 
 - Any response headers (rate limit, retry).
 - Batch discount for chat models (only Whisper is listed).
 - Not read: the batch tutorial and management pages, and the OpenAI compatibility page that describes per-model usage shapes.
-<!-- leanprompt:generated v0.1.0-dev.16: written by npx leanprompt install; npx leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.17: written by npx leanprompt install; npx leanprompt update replaces local edits -->

@@ -32,4 +32,4 @@ Status: measured here on 2026-11-27 with the tokenizers named below, on one shor
 - Ratios vary with the text (legal prose here; code, chat and JSON differ) and with the tokenizer, so treat the table as a rough guide for sizing output limits.
 - When it matters, count a real sample of the app's own text with the target model's tokenizer.
 - Anthropic and Gemini models are not in the table. For those, use the provider's token-counting endpoint: the Messages `count_tokens` endpoint (https://platform.claude.com/docs/en/build-with-claude/token-counting, read 2026-11-27) and the Gemini `countTokens` method (https://ai.google.dev/gemini-api/docs/tokens, read 2026-11-27).
-<!-- leanprompt:generated v0.1.0-dev.16: written by leanprompt install; leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.17: written by leanprompt install; leanprompt update replaces local edits -->

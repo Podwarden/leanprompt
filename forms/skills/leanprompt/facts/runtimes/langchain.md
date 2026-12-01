@@ -35,4 +35,4 @@ Status: documented in source, not yet measured here. Read on 2026-11-27. LangCha
 | `GenerationInfo["TotalTokens"]`, OpenAI | Set from the API's `usage.total_tokens` (`result.Usage.TotalTokens`), next to `PromptTokens` and `CompletionTokens`. Whether the total includes cached or reasoning tokens is the API's definition, not stated in this source | https://github.com/tmc/langchaingo/blob/v0.1.15/llms/openai/openaillm.go |
 | `GenerationInfo` keys, Anthropic | `InputTokens`, `OutputTokens`, `CacheCreationInputTokens`, `CacheReadInputTokens`. There is no `TotalTokens` key, so a sum must be computed by the caller | https://github.com/tmc/langchaingo/blob/v0.1.15/llms/anthropic/anthropicllm.go |
 | OpenAI cached tokens | `GenerationInfo["PromptCachedTokens"]` from `PromptTokensDetails.CachedTokens` | https://github.com/tmc/langchaingo/blob/v0.1.15/llms/openai/openaillm.go |
-<!-- leanprompt:generated v0.1.0-dev.16: written by npx leanprompt install; npx leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.17: written by npx leanprompt install; npx leanprompt update replaces local edits -->

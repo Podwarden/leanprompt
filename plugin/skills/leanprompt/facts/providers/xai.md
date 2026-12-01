@@ -75,4 +75,4 @@ Retired 2026-05-15 at 12:00 PM PT. The old ids still resolve and are redirected,
 - Which error codes are retryable, and any `Retry-After` or rate-limit headers.
 - Max output tokens per model; whether `n` exists on Responses.
 - Not read: troubleshooting-reasoning, cost-tracking, and the legacy API page.
-<!-- leanprompt:generated v0.1.0-dev.16: written by leanprompt install; leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.17: written by leanprompt install; leanprompt update replaces local edits -->

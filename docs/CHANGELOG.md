@@ -41,7 +41,9 @@ The first release.
 - `npm run check:numbers`: every number with a unit in the README, the public docs and the skills cites an evidence row or a measured result.
 - Apache-2.0 for code, CC BY 4.0 for the skills and docs; README, CONTRIBUTING, GOVERNANCE and SECURITY (the last three under `.github/`).
 
-## 0.1.0-dev.16 – 2026-11-30
+## 0.1.0-dev.17 – 2026-12-01
+
+The version number 0.1.0-dev.16 was reserved on npm by a staged upload that was never released, so these changes ship as 0.1.0-dev.17.
 
 Rules sharpened by the audits of 2026-11-28 to 2026-11-30: each change names a pattern that real repositories had and the rule did not yet describe.
 

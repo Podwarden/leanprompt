@@ -68,4 +68,4 @@ A key that starts to hit makes the app skip calls it used to make. Check that ev
 
 ## Waste signal
 Measured: the calls of the second run over unchanged input count as generation waste (repeated identical calls). Static: severity high when the miss is on a scheduled or batch path (every run redoes every input), medium when it is on a path a person triggers. The share is the fraction of calls the working key would have skipped, from the schedule and how much of the input changes between runs. When a run is a natural unit (one nightly job, one ingest), give the tokens per run (`"unit": "run"`). When the miss causes no repeated LLM call (a cache in front of a non-LLM step), it is not this rule: record it as a note.
-<!-- leanprompt:generated v0.1.0-dev.16: written by leanprompt install; leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.17: written by leanprompt install; leanprompt update replaces local edits -->

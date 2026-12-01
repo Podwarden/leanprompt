@@ -90,4 +90,4 @@ The fix changes no prompt and no answer. It can change what users see: a cap tha
 
 ## Waste signal
 No token share: a meter that undercounts wastes no tokens, so it never enters the score. The audit records a match as a note with `"rule": "LP-GE-11"` and a severity. High: a spend cap or per-user budget that enforces a limit and undercounts (Anthropic `input_tokens` alone with cache marks set; failures never metered on a path that retries). Medium: a cost log or dashboard that misreports without enforcing anything, or a cap that overcounts (cached tokens added twice). High: a gateway or proxy that charges its clients from a price book with no cache-read or cache-write rate (cached tokens billed at the input rate), or that keeps a reservation as the charge when the provider returned usage. Low: cached reads priced at the full input rate in a report only.
-<!-- leanprompt:generated v0.1.0-dev.16: written by leanprompt install; leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.17: written by leanprompt install; leanprompt update replaces local edits -->

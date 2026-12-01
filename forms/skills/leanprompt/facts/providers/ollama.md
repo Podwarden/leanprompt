@@ -55,4 +55,4 @@ Used by the `generation-economy` rules.
 - A minimum prompt length, a step size or a cache lifetime for cached prompt tokens.
 - What happens to a prompt that exceeds the context window on the generate and chat endpoints.
 - The `length` value of `done_reason`.
-<!-- leanprompt:generated v0.1.0-dev.16: written by npx leanprompt install; npx leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.17: written by npx leanprompt install; npx leanprompt update replaces local edits -->

@@ -97,4 +97,4 @@ The fix changes what the app does with a partial answer, not what it asks. Do no
 
 ## Waste signal
 No token share: accepting a cut-off answer is billed once, so it never enters the score. The audit records a match as a note with `"rule": "LP-GE-12"` and a severity. High: a cut-off answer saved, committed, published, cached or sent on to another call as complete, on a path that runs without a person reading it (a batch job, a translation, an agent step), or written to a cache that serves it again. Medium: a cut-off answer shown to a person who can see it ends early. Low: a log line or a debug path. When the same code also resends the cut-off answer unchanged, record that resend as an LP-GE-05 finding and link the note to it with `finding`.
-<!-- leanprompt:generated v0.1.0-dev.16: written by leanprompt install; leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.17: written by leanprompt install; leanprompt update replaces local edits -->
