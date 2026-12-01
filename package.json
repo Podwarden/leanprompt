@@ -1,14 +1,34 @@
 {
   "name": "leanprompt",
-  "version": "0.1.0-dev.15",
+  "version": "0.1.0-dev.16",
   "description": "Get more from every LLM call your app makes: skills that make prompts cacheable, cut dead weight, stop wasted output and speed up first tokens, without changing the answers, plus a CLI to measure the result.",
   "type": "module",
   "license": "Apache-2.0 AND CC-BY-4.0",
   "author": "The LM Warden Team",
-  "bin": { "leanprompt": "cli/dist/main.js" },
-  "files": ["cli/dist", "skills", "providers", "models", "runtimes", "forms", "docs/evidence.md", "NOTICE", "LICENSE-DOCS", "!**/__pycache__"],
-  "exports": { "./log": { "types": "./cli/dist/log/logger.d.ts", "default": "./cli/dist/log/logger.js" } },
-  "engines": { "node": ">=20.19" },
+  "bin": {
+    "leanprompt": "cli/dist/main.js"
+  },
+  "files": [
+    "cli/dist",
+    "skills",
+    "providers",
+    "models",
+    "runtimes",
+    "forms",
+    "docs/evidence.md",
+    "NOTICE",
+    "LICENSE-DOCS",
+    "!**/__pycache__"
+  ],
+  "exports": {
+    "./log": {
+      "types": "./cli/dist/log/logger.d.ts",
+      "default": "./cli/dist/log/logger.js"
+    }
+  },
+  "engines": {
+    "node": ">=20.19"
+  },
   "scripts": {
     "prepare": "npm run build",
     "test": "vitest run",

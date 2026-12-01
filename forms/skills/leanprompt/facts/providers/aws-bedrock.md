@@ -54,4 +54,4 @@ Source: [Understanding token quota management](https://docs.aws.amazon.com/bedro
 | Consequence | a `max_tokens` far above real output (for example the model maximum on every call) lowers how many requests fit in the tokens-per-minute quota, so requests are throttled earlier; AWS: "try reducing max_tokens to better approximate the size of your completions" | docs |
 | Burndown | output tokens count several times against the quota for recent Claude models (10x for Claude Sonnet 5, Opus 5 and Opus 5.5; the page lists each model) | docs |
 | Unset limit (LangChain) | `langchain-aws` 1.9.0 sends `max_tokens=1024` on InvokeModel for Anthropic models when none is set, and a model-level `max_tokens` overrides a per-call `bind(max_tokens=...)` | code, langchain_aws/llms/bedrock.py, read 2026-11-30 |
-<!-- leanprompt:generated v0.1.0-dev.15: written by npx leanprompt install; npx leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.16: written by npx leanprompt install; npx leanprompt update replaces local edits -->

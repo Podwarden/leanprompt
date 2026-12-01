@@ -67,4 +67,4 @@ A model change can change answers. Run the app's answer check (or a small fixed 
 
 ## Waste signal
 No token share: a failed call is not billed, so it never enters the score. The audit records a match as a note with `"rule": "LP-GE-13"` and a severity. High: the default the app ships (chat, image or embedding) is already retired, or is silently redirected to another model. Medium: the default has a published shutdown date within about six months of the audit; selectable ids (picker entries) that are already retired; a README or compose example that names a retired id (label it docs only). Low: a shutdown date further out, or an id listed as deprecated with no date. Give the id, the page, its date and the date read in the note.
-<!-- leanprompt:generated v0.1.0-dev.15: written by npx leanprompt install; npx leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.16: written by npx leanprompt install; npx leanprompt update replaces local edits -->

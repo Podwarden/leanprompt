@@ -70,4 +70,4 @@ A cap that starts to work can cut answers that used to finish, especially on rea
 
 ## Waste signal
 No token share: an ignored setting is a correctness problem, so it never enters the score. The audit records a match as a note with `"rule": "LP-GE-17"` and a severity. High: the default deployment's main path ignores the owner's cap. Medium: one path or one model family ignores it. Low: the cap reaches the request but counts something else than the settings page says. When answers on that path run far past what the task needs, record the token loss as an LP-GE-03 finding and link the note to it with `finding`.
-<!-- leanprompt:generated v0.1.0-dev.15: written by npx leanprompt install; npx leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.16: written by npx leanprompt install; npx leanprompt update replaces local edits -->

@@ -70,4 +70,4 @@ A fallback model can answer differently. Keep the fallback for the errors it fix
 
 ## Waste signal
 No token share: a fallback on a non-retryable error costs time and hides the cause, so it never enters the score. The audit records a match as a note with `"rule": "LP-GE-16"` and a severity. High: the fallback sends the user's data to another provider the user did not choose, or uses another key without saying so. Medium: a fallback on every error, including authentication, quota and invalid requests. Low: a fallback that also runs on 400s but logs the original error. When the fallback re-runs a task whose first attempt was billed (after a timeout, a truncation or a parse failure), record that as an LP-GE-05 finding and link the note to it with `finding`.
-<!-- leanprompt:generated v0.1.0-dev.15: written by npx leanprompt install; npx leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.16: written by npx leanprompt install; npx leanprompt update replaces local edits -->

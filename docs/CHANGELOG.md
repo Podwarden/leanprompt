@@ -41,6 +41,28 @@ The first release.
 - `npm run check:numbers`: every number with a unit in the README, the public docs and the skills cites an evidence row or a measured result.
 - Apache-2.0 for code, CC BY 4.0 for the skills and docs; README, CONTRIBUTING, GOVERNANCE and SECURITY (the last three under `.github/`).
 
+## 0.1.0-dev.16 – 2026-11-30
+
+Rules sharpened by the audits of 2026-11-28 to 2026-11-30: each change names a pattern that real repositories had and the rule did not yet describe.
+
+### Score change
+
+None. A findings file valid in 0.1.0-dev.15 scores the same.
+
+### Added
+
+- Findings and notes accept an optional `quote`, the verbatim text of the cited line at the audited commit; `binding_matrix` and `prior_art_log` are documented as unscored top-level fields.
+- Amazon Bedrock facts: the output cap (`max_tokens`) is reserved against the tokens-per-minute quota at the start of each request, output tokens count several times against the quota on recent Claude models, and `langchain-aws` sends `max_tokens=1024` for Anthropic models when none is set ([providers/aws-bedrock.md](../providers/aws-bedrock.md)). LP-GE-03 names the quota cost of a cap far above real output.
+- Call shapes for Amazon Bedrock and Claude on Google Vertex in the audit's call inventory.
+
+### Changed
+
+- LP-PC-01: marks in one call path or one route do not cover the others. Check every loop that builds its own request, and every route to Claude (Bedrock, Vercel AI Gateway, OpenRouter, a framework wrapper such as LangChain's `ChatAnthropic`) separately.
+- LP-GE-12: check every output the app keeps, not only the chat reply: compaction summaries, OCR and document text, rewrite endpoints, text-only agent turns. Two half-fixes are named: the stop reason read only when a turn has tool calls, and cut-off tool-call arguments replaced with `{}`.
+- LP-GE-05: an error classifier that tests against one library's exception classes (LiteLLM's subclass the OpenAI SDK's) misses a context-overflow 400 raised by another client, which is then resent as if transient.
+- LP-GE-11: a provider adapter that rebuilds usage from input, output and total tokens drops the cached-token count, so cache hits show as 0.
+- The audit's next steps name a finding by rule and place, never by number.
+
 ## 0.1.0-dev.15 – 2026-11-27
 
 New checks from what the latest real audits taught us: in every recent audit the most useful item was outside the rules. Cut-off answers, retired models, caches that never hit, timeouts and fallbacks now have rules; gateways get their own checklist; small tools get a fast path.

@@ -165,4 +165,4 @@ Source page read 2026-11-27 (aistudio.google.com/docs/deprecations). The page li
 ## DeepSeek and others
 
 Other providers are not in this table; check their own pages (for example DeepSeek's news/pricing page) and record the date read.
-<!-- leanprompt:generated v0.1.0-dev.15: written by npx leanprompt install; npx leanprompt update replaces local edits -->
+<!-- leanprompt:generated v0.1.0-dev.16: written by npx leanprompt install; npx leanprompt update replaces local edits -->
