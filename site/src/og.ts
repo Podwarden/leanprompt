@@ -117,7 +117,7 @@ export function cardContent(a: Audit): CardContent {
     ...(big
       ? big.kind === "count"
         ? { figure: { number: big.text, label: big.label, tag: "counted from their own output" } }
-        : { figure: { number: `≈ ${big.text}`, unit: `tokens per 1,000 ${big.unit}`, label: big.label, tag: "estimate" } }
+        : { figure: { number: `≈ ${big.text}`, unit: big.unit === "runs" ? "tokens per run" : "tokens per 1,000 calls", label: big.label, tag: "estimate" } }
       : {}),
   };
 }

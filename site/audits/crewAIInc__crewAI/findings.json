@@ -1,0 +1,1497 @@
+{
+ "v": 1,
+ "unattended": true,
+ "run": "one agent task execution, about 5 model calls (estimate)",
+ "average_call": {
+  "prompt_tokens": 4500,
+  "output_tokens": 500
+ },
+ "findings": [
+  {
+   "id": "bedrock-cachepoint",
+   "rule": "LP-PC-01",
+   "file": "lib/crewai/src/crewai/llms/providers/bedrock/completion.py",
+   "line": 517,
+   "saves": "prefill",
+   "severity": "high",
+   "share": 0.4,
+   "unit": "run",
+   "tokens_per_run": {
+    "uncached": 10000,
+    "cache_write": 2500
+   },
+   "status": "frequency-unknown",
+   "confirm": "how many runs use a Claude model on Bedrock; on a real run, cacheReadInputTokens in the Converse usage stays 0 on calls 2 and later",
+   "reach": "only runs whose model is a Claude model on Bedrock",
+   "problem": "The Bedrock Converse request carries the agent's system prompt and toolConfig with no cachePoint block, so Claude on Bedrock caches nothing. The executor already marks the stable prefix with cache_breakpoint and the Anthropic adapter turns it into cache_control, but the Bedrock adapter drops the flag.",
+   "change": "In the Bedrock adapter, read the cache_breakpoint flag before it is stripped and append {\"cachePoint\": {\"type\": \"default\"}} after the system text block, after the tool list and after the newest message, for models AWS lists for explicit caching.",
+   "why": "Each call of an agent loop re-sends the same system prompt and tool definitions and pays full input price for them; with a checkpoint, calls 2 and later read them at the cached price.",
+   "estimate": "about 10,000 prompt tokens per run not served from cache (estimate)",
+   "assumptions": "one run is about 5 model calls; system prompt plus tools about 2,500 tokens (above Bedrock's 512 to 4,096 minimums for Claude models); share is of an affected run's prompt tokens, about 22,500 per run.",
+   "verify": "Run two agent steps on a Bedrock Claude model: cacheReadInputTokens in the second response's usage rises from 0 to about the size of the system prompt and tools.",
+   "quote": "cast(object, [{\"text\": system_message}]),"
+  },
+  {
+   "id": "anthropic-tail",
+   "rule": "LP-PC-01",
+   "file": "lib/crewai/src/crewai/llms/providers/anthropic/completion.py",
+   "line": 1058,
+   "saves": "prefill",
+   "severity": "medium",
+   "share": 0.35,
+   "unit": "run",
+   "tokens_per_run": {
+    "uncached": 10000,
+    "cache_write": 5000
+   },
+   "status": "size-unknown",
+   "confirm": "average tokens added per tool round trip: cache_read_input_tokens against input_tokens on a real multi-tool run",
+   "reach": "only runs on the native Anthropic provider",
+   "problem": "On the native Anthropic path only the system prompt and the first user message get cache_control. Every assistant tool call and tool result the agent loop appends after that is sent at full input price on every later call.",
+   "change": "After the existing stamps, also put cache_control on the last content block of the last message of the request, so the mark moves forward with the conversation (or use Anthropic's top-level automatic caching, which does this). Up to 4 marks are allowed; this makes 3.",
+   "why": "A tool-heavy run of N calls re-sends all earlier tool results N-1 times, uncached; a moving mark makes each next call read them from cache and write only the new round trip.",
+   "estimate": "about 10,000 prompt tokens per run not served from cache (estimate)",
+   "assumptions": "one run is about 5 model calls; each tool round trip adds about 1,000 tokens; the next call follows within the 5-minute lifetime; share is of an affected run's prompt tokens (about 22,500 per run).",
+   "verify": "Run a 4-tool agent task on a Claude model: cache_read_input_tokens on each call after the first includes the earlier tool results, not only the system prompt and task.",
+   "quote": "for needle in cache_match_contents:"
+  }
+ ],
+ "notes": [
+  {
+   "title": "DallETool defaults to dall-e-3, which OpenAI has shut down",
+   "rule": "LP-GE-13",
+   "severity": "high",
+   "file": "lib/crewai-tools/src/crewai_tools/tools/dalle_tool/dalle_tool.py",
+   "line": 22,
+   "problem": "DallETool(), exported by crewai_tools, sends model=\"dall-e-3\" unless the caller overrides it, and the README example sets it too. OpenAI's deprecations page lists dall-e-3 with a shutdown date of May 12, 2026 and gpt-image-2, gpt-image-1 or gpt-image-1-mini as replacements (checked on 2026-11-28). The default quality \"standard\" is also a dall-e-3 value.",
+   "change": "Default model to a served image model (gpt-image-1 or gpt-image-2) and quality to a value that model accepts (the Literal already lists low, medium, high, auto); update dalle_tool/README.MD line 30 the same way.",
+   "why": "A call to a retired model fails, so every image request from the default tool errors.",
+   "verify": "DallETool()._run(image_description=...) returns an image URL or data instead of an error from the provider.",
+   "quote": "model: str = \"dall-e-3\""
+  },
+  {
+   "title": "Bedrock prompt_tokens leaves out cache read and write tokens",
+   "rule": "LP-GE-11",
+   "severity": "medium",
+   "file": "lib/crewai/src/crewai/llms/providers/bedrock/completion.py",
+   "line": 2263,
+   "problem": "BedrockCompletion._track_token_usage_internal adds inputTokens only; AWS says inputTokens excludes cache reads and writes, and cache writes are never recorded. UsageMetrics.from_provider_dict already handles this shape.",
+   "change": "Route the Bedrock usage dict through UsageMetrics.from_provider_dict or add the two cache fields.",
+   "verify": "For one cached Bedrock request, prompt_tokens equals inputTokens + cacheReadInputTokens + cacheWriteInputTokens.",
+   "known": {
+    "kind": "in-progress",
+    "url": "https://github.com/crewAIInc/crewAI/issues/9190",
+    "note": "open issue #9190 with open PR #9191 'fix(bedrock): include cache read/write tokens in prompt_tokens'"
+   },
+   "quote": "self._token_usage[\"prompt_tokens\"] += input_tokens"
+  },
+  {
+   "title": "A cut-off answer is accepted as complete",
+   "rule": "LP-GE-12",
+   "severity": "medium",
+   "file": "lib/crewai/src/crewai/llms/providers/anthropic/completion.py",
+   "line": 2123,
+   "problem": "stop_reason and finish_reason are read and passed to the call-completed event only. A response stopped at the output limit is returned as the agent's final answer.",
+   "change": "Warn or continue when the reason is max_tokens / length / MAX_TOKENS.",
+   "verify": "A call with a tiny max_tokens logs a truncation warning.",
+   "known": {
+    "kind": "in-progress",
+    "url": "https://github.com/crewAIInc/crewAI/pull/8058",
+    "note": "open PRs #8058 and #7110 add a truncation warning across providers; issue #7013 closed as stale"
+   },
+   "quote": "getattr(message, \"stop_reason\", None),"
+  },
+  {
+   "title": "Azure completions path drops max_completion_tokens",
+   "rule": "LP-GE-17",
+   "severity": "medium",
+   "file": "lib/crewai/src/crewai/llms/providers/azure/completion.py",
+   "line": 721,
+   "problem": "The Azure chat path sends max_tokens only; the max_completion_tokens the owner sets is not sent.",
+   "change": "Send max_completion_tokens when set.",
+   "verify": "Request body contains max_completion_tokens.",
+   "known": {
+    "kind": "reported",
+    "url": "https://github.com/crewAIInc/crewAI/issues/8798",
+    "note": "open issue #8798 'Azure completions path drops max_completion_tokens and reasoning_effort'"
+   },
+   "quote": "params[\"max_tokens\"] = self.max_tokens"
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "OpenAI Chat Completions (native)",
+   "file": "lib/crewai/src/crewai/llms/providers/openai/completion.py",
+   "line": 2257,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:2257",
+    "note": "OpenAI caches automatically; no marker is needed or sent (fact openai-prompt-caching, implicit breakpoint on the latest eligible message)."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:3209",
+    "note": "Reads prompt_tokens (which already includes cached_tokens) and completion_tokens; cached_tokens is recorded separately, not added on top.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:3216",
+    "note": "cached_tokens forwarded as cached_prompt_tokens into UsageMetrics (base_llm.py:1226). crewAI never sends prompt_cache_options, so no write counts are reported."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:3181",
+    "note": "finish/stop reason is read and forwarded raw to the call-completed event, never acted on; the agent returns the cut-off text as the answer. Open PRs #7110 and #8058 already add a warning (note 'A cut-off answer is accepted as complete').",
+    "note_ref": "Truncation accepted as complete (events only)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/base_llm.py:263",
+    "note": "Every provider call() is wrapped: up to 3 attempts, only on throttling errors (retry.py), plus the provider SDK's own retries (max_retries=2 on Anthropic/OpenAI/Azure); identical request, bounded, rate-limit class only."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:2280",
+    "note": "max_completion_tokens or max_tokens is sent when the owner sets one; unset by default (provider default)."
+   }
+  },
+  {
+   "binding": "OpenAI Responses API (native)",
+   "file": "lib/crewai/src/crewai/llms/providers/openai/completion.py",
+   "line": 1071,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:1071",
+    "note": "OpenAI caches automatically; no marker is needed or sent."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:1843",
+    "note": "input_tokens (includes cached) and output_tokens read; cached recorded separately.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:1850",
+    "note": "cached_tokens forwarded; cache_write_tokens not forwarded but only reported when prompt_cache_options is set, which crewAI never sets."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:3190",
+    "note": "finish/stop reason is read and forwarded raw to the call-completed event, never acted on; the agent returns the cut-off text as the answer. Open PRs #7110 and #8058 already add a warning (note 'A cut-off answer is accepted as complete').",
+    "note_ref": "Truncation accepted as complete (events only)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/base_llm.py:263",
+    "note": "Every provider call() is wrapped: up to 3 attempts, only on throttling errors (retry.py), plus the provider SDK's own retries (max_retries=2 on Anthropic/OpenAI/Azure); identical request, bounded, rate-limit class only."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:1147",
+    "note": "max_output_tokens sent when the owner sets a cap."
+   }
+  },
+  {
+   "binding": "Anthropic Messages API (native)",
+   "file": "lib/crewai/src/crewai/llms/providers/anthropic/completion.py",
+   "line": 630,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/anthropic/completion.py:1058",
+    "note": "cache_control stamped on the system prompt and on the first user message only; the growing tool-loop history after it is never marked.",
+    "finding": "anthropic-tail"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/anthropic/completion.py:2142",
+    "note": "input_tokens plus cache_read_input_tokens plus cache_creation_input_tokens are summed into the app's prompt total.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/anthropic/completion.py:2148",
+    "note": "cache reads and cache writes are kept in separate counters (base_llm.py:1226-1228)."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/providers/anthropic/completion.py:2123",
+    "note": "finish/stop reason is read and forwarded raw to the call-completed event, never acted on; the agent returns the cut-off text as the answer. Open PRs #7110 and #8058 already add a warning (note 'A cut-off answer is accepted as complete').",
+    "note_ref": "Truncation accepted as complete (events only)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/anthropic/completion.py:274",
+    "note": "SDK retries (2) plus the 3-attempt throttling wrapper in base_llm.py; identical request, bounded, 429/overload only."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/anthropic/completion.py:653",
+    "note": "max_tokens is always sent; defaults to the model's maximum (32k to 128k), so truncation by the default is rare."
+   }
+  },
+  {
+   "binding": "AWS Bedrock Converse (native)",
+   "file": "lib/crewai/src/crewai/llms/providers/bedrock/completion.py",
+   "line": 2189,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/providers/bedrock/completion.py:517",
+    "note": "The system prompt, toolConfig and messages go out with no cachePoint block anywhere in the file; the cache_breakpoint marker is stripped in base_llm.py:1101 and never translated.",
+    "finding": "bedrock-cachepoint"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/providers/bedrock/completion.py:2263",
+    "note": "prompt_tokens adds inputTokens only; cacheReadInputTokens and cacheWriteInputTokens are left out although AWS says inputTokens excludes them. Already reported as #9190 with open PR #9191.",
+    "note_ref": "Bedrock prompt_tokens leaves out cache read and write tokens",
+    "fact": "bedrock-usage-total-input"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/providers/bedrock/completion.py:2267",
+    "note": "Cache reads go to cached_prompt_tokens; cache writes (cacheWriteInputTokens) are never recorded in cache_creation_tokens. Same issue #9190.",
+    "note_ref": "Bedrock prompt_tokens leaves out cache read and write tokens"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/providers/bedrock/completion.py:826",
+    "note": "max_tokens stop is logged as a warning and the cut-off text is returned as the answer (non-streaming and streaming).",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/base_llm.py:263",
+    "note": "Every provider call() is wrapped: up to 3 attempts, only on throttling errors (retry.py), plus the provider SDK's own retries (max_retries=2 on Anthropic/OpenAI/Azure); identical request, bounded, rate-limit class only."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/bedrock/completion.py:2189",
+    "note": "inferenceConfig carries maxTokens when the owner sets one."
+   }
+  },
+  {
+   "binding": "Google Gemini (native)",
+   "file": "lib/crewai/src/crewai/llms/providers/gemini/completion.py",
+   "line": 528,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/llms/providers/gemini/completion.py:528",
+    "note": "Gemini 2.5 and newer cache implicitly with no cache-write surcharge (fact fetch:5e528bc9); no marker is sent and none is needed."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/gemini/completion.py:1522",
+    "note": "prompt_token_count already includes cached_content_token_count; candidates plus thoughts tokens are the completion count.",
+    "fact": "fetch:c64e0822"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/gemini/completion.py:1527",
+    "note": "cached_content_token_count forwarded separately."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/providers/gemini/completion.py:1490",
+    "note": "finish/stop reason is read and forwarded raw to the call-completed event, never acted on; the agent returns the cut-off text as the answer. Open PRs #7110 and #8058 already add a warning (note 'A cut-off answer is accepted as complete').",
+    "note_ref": "Truncation accepted as complete (events only)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/base_llm.py:263",
+    "note": "Every provider call() is wrapped: up to 3 attempts, only on throttling errors (retry.py), plus the provider SDK's own retries (max_retries=2 on Anthropic/OpenAI/Azure); identical request, bounded, rate-limit class only."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/gemini/completion.py:568",
+    "note": "max_output_tokens sent when the owner sets it."
+   }
+  },
+  {
+   "binding": "Azure AI Inference / Azure OpenAI (native)",
+   "file": "lib/crewai/src/crewai/llms/providers/azure/completion.py",
+   "line": 671,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/llms/providers/azure/completion.py:730",
+    "note": "Azure OpenAI caches automatically; an optional prompt_cache_key from additional_params is passed through."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/azure/completion.py:1385",
+    "note": "prompt_tokens (includes cached) and completion_tokens read.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/azure/completion.py:1388",
+    "note": "cached_tokens forwarded."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/providers/azure/completion.py:1361",
+    "note": "finish/stop reason is read and forwarded raw to the call-completed event, never acted on; the agent returns the cut-off text as the answer. Open PRs #7110 and #8058 already add a warning (note 'A cut-off answer is accepted as complete').",
+    "note_ref": "Truncation accepted as complete (events only)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/azure/completion.py:91",
+    "note": "SDK retries (2) plus the throttling wrapper; bounded."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/providers/azure/completion.py:721",
+    "note": "Only max_tokens is sent on this path; max_completion_tokens (the field newer Azure chat models need) is dropped. Already reported as #8798.",
+    "note_ref": "Azure completions path drops max_completion_tokens"
+   }
+  },
+  {
+   "binding": "OpenAI-compatible providers (OpenRouter, DeepSeek, Ollama, etc.)",
+   "file": "lib/crewai/src/crewai/llms/providers/openai_compatible/completion.py",
+   "line": 137,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/base_llm.py:1101",
+    "note": "The marker is stripped and nothing is sent in its place. Providers here cache automatically except Claude/Gemini models behind OpenRouter, which would need cache_control; the model behind the router is not known from code, so not raised."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:3209",
+    "note": "Inherits the OpenAI Chat Completions usage reader.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:3216",
+    "note": "Inherited."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:3181",
+    "note": "finish/stop reason is read and forwarded raw to the call-completed event, never acted on; the agent returns the cut-off text as the answer. Open PRs #7110 and #8058 already add a warning (note 'A cut-off answer is accepted as complete').",
+    "note_ref": "Truncation accepted as complete (events only)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/base_llm.py:263",
+    "note": "Every provider call() is wrapped: up to 3 attempts, only on throttling errors (retry.py), plus the provider SDK's own retries (max_retries=2 on Anthropic/OpenAI/Azure); identical request, bounded, rate-limit class only."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:2282",
+    "note": "Inherited: max_tokens sent when set."
+   }
+  },
+  {
+   "binding": "Snowflake Cortex (OpenAI subclass)",
+   "file": "lib/crewai/src/crewai/llms/providers/snowflake/completion.py",
+   "line": 49,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/providers/snowflake/completion.py:49",
+    "note": "No marker is sent; the store has no fact for Snowflake caching, so not raised."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:3209",
+    "note": "Inherits the OpenAI usage reader.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:3216",
+    "note": "Inherited."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/providers/openai/completion.py:3181",
+    "note": "finish/stop reason is read and forwarded raw to the call-completed event, never acted on; the agent returns the cut-off text as the answer. Open PRs #7110 and #8058 already add a warning (note 'A cut-off answer is accepted as complete').",
+    "note_ref": "Truncation accepted as complete (events only)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/base_llm.py:263",
+    "note": "Every provider call() is wrapped: up to 3 attempts, only on throttling errors (retry.py), plus the provider SDK's own retries (max_retries=2 on Anthropic/OpenAI/Azure); identical request, bounded, rate-limit class only."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/providers/snowflake/completion.py:365",
+    "note": "max_tokens is renamed to max_completion_tokens for Claude models on Snowflake."
+   }
+  },
+  {
+   "binding": "LiteLLM fallback (LLM class)",
+   "file": "lib/crewai/src/crewai/llm.py",
+   "line": 760,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llm.py:785",
+    "note": "The marker is removed before LiteLLM (needed for strict APIs) and not translated to cache_control, so Anthropic or Bedrock models routed through LiteLLM get no marks. Same gap as the Bedrock native finding, left to that finding.",
+    "finding": "bedrock-cachepoint"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/types/usage_metrics.py:131",
+    "note": "UsageMetrics.from_provider_dict adds Anthropic cache read and write keys and Bedrock inputTokens plus cache fields to prompt_tokens.",
+    "fact": "bedrock-usage-total-input"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/types/usage_metrics.py:187",
+    "note": "cache_creation_tokens and cached_prompt_tokens kept apart."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llm.py:2354",
+    "note": "finish/stop reason is read and forwarded raw to the call-completed event, never acted on; the agent returns the cut-off text as the answer. Open PRs #7110 and #8058 already add a warning (note 'A cut-off answer is accepted as complete').",
+    "note_ref": "Truncation accepted as complete (events only)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llms/base_llm.py:263",
+    "note": "Every provider call() is wrapped: up to 3 attempts, only on throttling errors (retry.py), plus the provider SDK's own retries (max_retries=2 on Anthropic/OpenAI/Azure); identical request, bounded, rate-limit class only."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/llm.py:804",
+    "note": "Cap sent when set."
+   }
+  },
+  {
+   "binding": "Output converter (to_pydantic / to_json)",
+   "file": "lib/crewai/src/crewai/utilities/converter.py",
+   "line": 105,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/converter.py:105",
+    "note": "One-shot rewrite of an answer; the prefix never repeats."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/converter.py:105",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/converter.py:105",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/utilities/converter.py:105",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/utilities/converter.py:105",
+    "note": "Retries the identical request on any exception (including auth and bad-request errors) up to max_attempts=3; for a cut-off JSON answer the retry resends the same text."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/utilities/converter.py:105",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "Agent final-answer retry on empty response",
+   "file": "lib/crewai/src/crewai/utilities/agent_utils.py",
+   "line": 529,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/agent_utils.py:529",
+    "note": "Marked messages are passed through to the provider binding rows."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/agent_utils.py:529",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/agent_utils.py:529",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/utilities/agent_utils.py:529",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/utilities/agent_utils.py:529",
+    "note": "One identical retry when the first answer is empty, then EmptyLLMResponseError; bounded to 1."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/agent_utils.py:529",
+    "note": "Cap comes from the provider binding."
+   }
+  },
+  {
+   "binding": "Max-iterations forced final answer",
+   "file": "lib/crewai/src/crewai/utilities/agent_utils.py",
+   "line": 387,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/agent_utils.py:387",
+    "note": "Reuses the executor's marked messages through the provider bindings."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/agent_utils.py:387",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/agent_utils.py:387",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/utilities/agent_utils.py:387",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/utilities/agent_utils.py:387",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/agent_utils.py:387",
+    "note": "Cap comes from the provider binding."
+   }
+  },
+  {
+   "binding": "Context-window summarisation",
+   "file": "lib/crewai/src/crewai/llms/context_window.py",
+   "line": 341,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/llms/context_window.py:341",
+    "note": "One-off compaction call; it replaces the marked first user message, which resets the cache once after compaction (expected)."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/llms/context_window.py:341",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/llms/context_window.py:341",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/context_window.py:341",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/context_window.py:341",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/llms/context_window.py:341",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "Memory extraction and analysis",
+   "file": "lib/crewai/src/crewai/memory/analyze.py",
+   "line": 182,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/memory/analyze.py:182",
+    "note": "Short one-shot prompts per memory save; below any provider's minimum cacheable size."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/memory/analyze.py:182",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/memory/analyze.py:182",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/memory/analyze.py:182",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/memory/analyze.py:182",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/memory/analyze.py:182",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "Memory recall flow",
+   "file": "lib/crewai/src/crewai/memory/recall_flow.py",
+   "line": 320,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/memory/recall_flow.py:320",
+    "note": "Short one-shot prompt per recall."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/memory/recall_flow.py:320",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/memory/recall_flow.py:320",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/memory/recall_flow.py:320",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/memory/recall_flow.py:320",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/memory/recall_flow.py:320",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "Planning: step executor",
+   "file": "lib/crewai/src/crewai/agents/step_executor.py",
+   "line": 364,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/agents/step_executor.py:364",
+    "note": "Step calls build their own messages with no marker; each step re-sends the plan context. Not raised separately (planning is opt-in)."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/agents/step_executor.py:364",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/agents/step_executor.py:364",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/agents/step_executor.py:364",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/agents/step_executor.py:364",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/agents/step_executor.py:364",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "Planning: planner observer",
+   "file": "lib/crewai/src/crewai/agents/planner_observer.py",
+   "line": 159,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/agents/planner_observer.py:159",
+    "note": "Optional per-step observation; no marker."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/agents/planner_observer.py:159",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/agents/planner_observer.py:159",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/agents/planner_observer.py:159",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/agents/planner_observer.py:159",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/agents/planner_observer.py:159",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "Planning: plan synthesis in agent executor",
+   "file": "lib/crewai/src/crewai/agents/agent_executor.py",
+   "line": 2816,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/agents/agent_executor.py:2816",
+    "note": "One call per run."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/agents/agent_executor.py:2816",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/agents/agent_executor.py:2816",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/agents/agent_executor.py:2816",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/agents/agent_executor.py:2816",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/agents/agent_executor.py:2816",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "Reasoning / planning loop",
+   "file": "lib/crewai/src/crewai/utilities/reasoning_handler.py",
+   "line": 378,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/reasoning_handler.py:378",
+    "note": "Refine prompts differ per round; no marker."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/reasoning_handler.py:378",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/reasoning_handler.py:378",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/utilities/reasoning_handler.py:378",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/utilities/reasoning_handler.py:378",
+    "note": "The refine loop has no bound by default (PlanningConfig.max_attempts is None) and the text path only stops on an exact sentence; already reported as #7895."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/utilities/reasoning_handler.py:378",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "Agent knowledge query rewriting",
+   "file": "lib/crewai/src/crewai/agent/core.py",
+   "line": 1763,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/agent/core.py:1763",
+    "note": "Short one-shot query rewrite."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/agent/core.py:1763",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/agent/core.py:1763",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/agent/core.py:1763",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/agent/core.py:1763",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/agent/core.py:1763",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "Crew chat (CLI)",
+   "file": "lib/crewai/src/crewai/utilities/crew_chat.py",
+   "line": 96,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/crew_chat.py:96",
+    "note": "Interactive CLI helper; small prompts."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/crew_chat.py:96",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/crew_chat.py:96",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/utilities/crew_chat.py:96",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/utilities/crew_chat.py:96",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/utilities/crew_chat.py:96",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "Training converter",
+   "file": "lib/crewai/src/crewai/utilities/training_converter.py",
+   "line": 79,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/training_converter.py:79",
+    "note": "One-shot per training item."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/training_converter.py:79",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/training_converter.py:79",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/utilities/training_converter.py:79",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/utilities/training_converter.py:79",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/utilities/training_converter.py:79",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "Flow human feedback",
+   "file": "lib/crewai/src/crewai/flow/human_feedback.py",
+   "line": 369,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/flow/human_feedback.py:369",
+    "note": "One-shot per feedback."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/flow/human_feedback.py:369",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/flow/human_feedback.py:369",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/flow/human_feedback.py:369",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/flow/human_feedback.py:369",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/flow/human_feedback.py:369",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "Flow runtime LLM step",
+   "file": "lib/crewai/src/crewai/flow/runtime/__init__.py",
+   "line": 3983,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/flow/runtime/__init__.py:3983",
+    "note": "Caller supplies the messages; no marker added here."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/flow/runtime/__init__.py:3983",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/flow/runtime/__init__.py:3983",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/flow/runtime/__init__.py:3983",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/flow/runtime/__init__.py:3983",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/flow/runtime/__init__.py:3983",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "Conversational flow mixin",
+   "file": "lib/crewai/src/crewai/flow/conversational_mixin.py",
+   "line": 1467,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/flow/conversational_mixin.py:1467",
+    "note": "Caller supplies the messages; history is re-sent each turn with no marker (conversational flows; not raised, needs a usage log)."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/flow/conversational_mixin.py:1467",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/flow/conversational_mixin.py:1467",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/flow/conversational_mixin.py:1467",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/flow/conversational_mixin.py:1467",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/flow/conversational_mixin.py:1467",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "Experimental evaluation metrics (LLM judges)",
+   "file": "lib/crewai/src/crewai/experimental/evaluation/metrics/goal_metrics.py",
+   "line": 71,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/experimental/evaluation/metrics/goal_metrics.py:71",
+    "note": "Judge prompts are one-shot."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/experimental/evaluation/metrics/goal_metrics.py:71",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/experimental/evaluation/metrics/goal_metrics.py:71",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/experimental/evaluation/metrics/goal_metrics.py:71",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/experimental/evaluation/metrics/goal_metrics.py:71",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/experimental/evaluation/metrics/goal_metrics.py:71",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "InternalInstructor structured output",
+   "file": "lib/crewai/src/crewai/utilities/internal_instructor.py",
+   "line": 150,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/internal_instructor.py:150",
+    "note": "One-shot conversion."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/internal_instructor.py:150",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/utilities/internal_instructor.py:150",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/utilities/internal_instructor.py:150",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "lib/crewai/src/crewai/utilities/internal_instructor.py:150",
+    "note": "instructor's own retry count applies; not set by crewAI here (library default)."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/utilities/internal_instructor.py:150",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "crewai-tools VisionTool",
+   "file": "lib/crewai-tools/src/crewai_tools/tools/vision_tool/vision_tool.py",
+   "line": 169,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/vision_tool/vision_tool.py:169",
+    "note": "One image per call."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/vision_tool/vision_tool.py:169",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/vision_tool/vision_tool.py:169",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/vision_tool/vision_tool.py:169",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/vision_tool/vision_tool.py:169",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/vision_tool/vision_tool.py:169",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "crewai-tools OCRTool",
+   "file": "lib/crewai-tools/src/crewai_tools/tools/ocr_tool/ocr_tool.py",
+   "line": 92,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/ocr_tool/ocr_tool.py:92",
+    "note": "One image per call."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/ocr_tool/ocr_tool.py:92",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/ocr_tool/ocr_tool.py:92",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/ocr_tool/ocr_tool.py:92",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/ocr_tool/ocr_tool.py:92",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/ocr_tool/ocr_tool.py:92",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "crewai-tools AIMindTool",
+   "file": "lib/crewai-tools/src/crewai_tools/tools/ai_mind_tool/ai_mind_tool.py",
+   "line": 93,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/ai_mind_tool/ai_mind_tool.py:93",
+    "note": "One-shot per tool call."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/ai_mind_tool/ai_mind_tool.py:93",
+    "note": "No usage meter of its own: tokens are metered by the provider binding rows above."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/ai_mind_tool/ai_mind_tool.py:93",
+    "note": "Delegates to the provider binding's counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/ai_mind_tool/ai_mind_tool.py:93",
+    "note": "Reads the returned text only; no finish reason, as for every binding above.",
+    "note_ref": "A cut-off answer is accepted as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/ai_mind_tool/ai_mind_tool.py:93",
+    "note": "No loop around the call."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/ai_mind_tool/ai_mind_tool.py:93",
+    "note": "No output cap is set for this call; it uses the LLM instance's setting if any."
+   }
+  },
+  {
+   "binding": "crewai-tools DallETool (OpenAI Images API)",
+   "file": "lib/crewai-tools/src/crewai_tools/tools/dalle_tool/dalle_tool.py",
+   "line": 59,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/dalle_tool/dalle_tool.py:59",
+    "note": "Image generation call; no prompt cache."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/dalle_tool/dalle_tool.py:59",
+    "note": "Image API, no token usage kept."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/dalle_tool/dalle_tool.py:59",
+    "note": "No counters."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/dalle_tool/dalle_tool.py:59",
+    "note": "Image API has no finish reason."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/dalle_tool/dalle_tool.py:59",
+    "note": "No retry in the tool; the SDK default applies."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "lib/crewai-tools/src/crewai_tools/tools/dalle_tool/dalle_tool.py:59",
+    "note": "Image API has no output-token cap."
+   }
+  },
+  {
+   "binding": "Embeddings: OpenAI and the other embedding providers (rag/embeddings/providers/*)",
+   "file": "lib/crewai/src/crewai/rag/embeddings/providers/openai/embedding_callable.py",
+   "line": 14,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/rag/embeddings/providers/openai/embedding_callable.py:14",
+    "note": "Embedding calls have no prompt cache."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/rag/embeddings/providers/openai/embedding_callable.py:14",
+    "note": "Embedding usage is not metered by the app."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/rag/embeddings/providers/openai/embedding_callable.py:14",
+    "note": "No counters."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/rag/embeddings/providers/openai/embedding_callable.py:14",
+    "note": "Embeddings return no finish reason."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/crewai/src/crewai/rag/embeddings/providers/openai/embedding_callable.py:14",
+    "note": "No retry loop of the app's own; SDK defaults apply."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "lib/crewai/src/crewai/rag/embeddings/providers/openai/embedding_callable.py:14",
+    "note": "No output cap on embeddings."
+   }
+  },
+  {
+   "binding": "devtools release tooling (docs_check, cli)",
+   "file": "lib/devtools/src/crewai_devtools/docs_check.py",
+   "line": 225,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/devtools/src/crewai_devtools/docs_check.py:225",
+    "note": "One-shot maintainer tooling; no repeated prefix."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/devtools/src/crewai_devtools/docs_check.py:225",
+    "note": "Tooling keeps no usage counters."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/devtools/src/crewai_devtools/docs_check.py:225",
+    "note": "No counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "lib/devtools/src/crewai_devtools/docs_check.py:225",
+    "note": "Reads message content only."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/devtools/src/crewai_devtools/docs_check.py:225",
+    "note": "No retry loop."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "lib/devtools/src/crewai_devtools/docs_check.py:225",
+    "note": "No output cap; tool for maintainers. It also hard-codes gpt-4o / gpt-4o-mini (OpenAI lists both as deprecated with shutdown on Jan 14, 2027), not raised: maintainers' own tooling."
+   }
+  },
+  {
+   "binding": "OpenAI file uploader (crewai-files)",
+   "file": "lib/crewai-files/src/crewai_files/uploaders/openai.py",
+   "line": 253,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "File upload to the provider's storage, not a generation request; no tokens are sent or counted."
+  },
+  {
+   "binding": "CLI project templates (crewai create flow)",
+   "file": "lib/cli/src/crewai_cli/templates/flow/main.py",
+   "line": 31,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Template code generated for a user's project, not a call the library makes; the gate hit is a function named generate_content."
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "bedrock-cachepoint",
+   "terms": "bedrock cachePoint,bedrock prompt caching,bedrock cache_control,cache_breakpoint bedrock",
+   "files": [
+    "lib/crewai/src/crewai/llms/providers/bedrock/completion.py"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#9948",
+    "#10046",
+    "#8793",
+    "#9914"
+   ],
+   "coverage": "issues 629, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "bedrock-usage",
+   "terms": "bedrock token usage cache,cacheReadInputTokens,cache_creation_tokens bedrock,bedrock prompt_tokens undercount",
+   "files": [
+    "lib/crewai/src/crewai/llms/providers/bedrock/completion.py"
+   ],
+   "before": null,
+   "matches": [
+    "issue#9190",
+    "pr#9191",
+    "pr#8198",
+    "pr#9727"
+   ],
+   "pr_file_hits": [
+    "#9948",
+    "#10046",
+    "#8793",
+    "#9914"
+   ],
+   "coverage": "issues 629, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "anthropic-tail",
+   "terms": "anthropic cache_control history,prompt caching agent loop,cache_breakpoint,prompt cache tool results",
+   "files": [
+    "lib/crewai/src/crewai/llms/providers/anthropic/completion.py",
+    "lib/crewai/src/crewai/agents/agent_executor.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#7176",
+    "pr#9371",
+    "commit#34c64226",
+    "pr#6790"
+   ],
+   "pr_file_hits": [
+    "#10026",
+    "#8738",
+    "#8673",
+    "#8227"
+   ],
+   "coverage": "issues 629, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "truncation-note",
+   "terms": "finish_reason length truncated,stop_reason max_tokens truncated,response truncated max_tokens,cut off output",
+   "files": [
+    "lib/crewai/src/crewai/utilities/agent_utils.py",
+    "lib/crewai/src/crewai/llms/providers/anthropic/completion.py"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#10046",
+    "#8738",
+    "#8673"
+   ],
+   "coverage": "issues 629, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "dalle-note",
+   "terms": "dall-e-3,DallETool,gpt-image",
+   "files": [
+    "lib/crewai-tools/src/crewai_tools/tools/dalle_tool/dalle_tool.py"
+   ],
+   "before": null,
+   "matches": [
+    "issue#9662",
+    "pr#9735",
+    "issue#9734"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 629, prs 1500, discussions 0, commits 300, capped=True"
+  }
+ ]
+}

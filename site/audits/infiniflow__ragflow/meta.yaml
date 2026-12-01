@@ -1,0 +1,18 @@
+repo: https://github.com/infiniflow/ragflow
+visibility: public
+commit: f4ffbe063bd7521e636aec8df3dc7ed537ae46e5
+leanprompt: 0.1.0-dev.17
+date: 2026-12-01
+status: notified
+maintainer:
+  issue: https://github.com/infiniflow/ragflow/issues/23050
+headline: "A reply cut off at the output limit is stored and parsed as a finished answer"
+subtitle: "An open-source RAG engine with deep document understanding; its knowledge compiler already retries only transient errors."
+kind: Cut-off answer
+figure:
+  label: no token figure; how often a reply is cut off is not known
+diagram:
+  app: "RAPTOR summaries, wiki planning"
+  cap: "max_tokens, the 1024 default or the model's limit"
+  then: "Stored in the index or parsed as JSON"
+  wrong: "ChatResponse has no field for the stop reason"

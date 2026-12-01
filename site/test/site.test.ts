@@ -224,7 +224,7 @@ describe("the audits index", () => {
     const bigs = [...h.matchAll(/<p class="big[^"]*">([\s\S]*?)<\/p>/g)].map((m) => m[1]!);
     expect(bigs.length).toBe(audits().filter((a) => bigNumberOf(a)).length);
     for (const b of bigs) {
-      if (b.includes("≈")) expect(b).toMatch(/tokens per 1,000 (calls|runs)[\s\S]*<span class="big-tag">estimate<\/span>$/);
+      if (b.includes("≈")) expect(b).toMatch(/tokens per (1,000 calls|run)[\s\S]*<span class="big-tag">estimate<\/span>$/);
       else expect(b).toMatch(/<span class="big-tag">counted from their own output<\/span>$/);
     }
     for (const a of audits()) {

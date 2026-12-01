@@ -1,0 +1,1340 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 6000,
+  "output_tokens": 700
+ },
+ "findings": [
+  {
+   "id": "toolloop-retry",
+   "rule": "LP-GE-05",
+   "file": "internal/entity/models/chat_tools.go",
+   "line": 89,
+   "saves": "both",
+   "severity": "medium",
+   "share_prefill": 0.01,
+   "share_output": 0.005,
+   "status": "frequency-unknown",
+   "confirm": "how often a tool-bound chat fails partway through (server logs for 'ChatWithTools failed after' and 'ChatStreamlyWithTools failed after')",
+   "tokens_per_1k": {
+    "prompt": 640000,
+    "output": 20000
+   },
+   "quote": "for attempt := 0; attempt < maxRetries; attempt++ {",
+   "problem": "When a tool-bound chat fails at any point, ChatWithTools and ChatStreamlyWithTools rerun the whole tool loop from the start, up to 3 attempts, without looking at the error. A rejected request (bad key, 400) is sent again as is, a failure in round 3 pays for rounds 1 and 2 again, and the final error ('failed after 3 retries') drops the real cause.",
+   "change": "Retry only errors common.IsTransientError accepts (the same check the knowledge compiler uses), return the last error wrapped, and do not rerun a stream whose deltas already reached the client.",
+   "why": "Each rerun resends the system prompt (which carries the retrieved passages) and the history for every round it repeats, and the provider bills those prompt tokens again.",
+   "estimate": "about 640k prompt and 20k output tokens per 1,000 calls (estimate)",
+   "assumptions": "1,000 calls of the whole app, 10% tool-bound; 20% of those fail mid-loop after round 2; the 20 failing calls are rerun twice, 2 rounds each, at about 8,000 prompt tokens per round. The failure rate is assumed, which is why the status says frequency-unknown.",
+   "verify": "A stub provider that returns HTTP 400 on the first request: the loop makes 1 request, not 3, and the returned error names the 400."
+  },
+  {
+   "id": "tools-no-cache",
+   "rule": "LP-PC-01",
+   "file": "internal/entity/models/chat_tools.go",
+   "line": 62,
+   "saves": "prefill",
+   "severity": "medium",
+   "share": 0.02,
+   "status": "frequency-unknown",
+   "confirm": "what share of tool-bound chats run on Anthropic or Bedrock models, and the size of the system prompt plus tool list on those chats",
+   "tokens_per_1k": {
+    "uncached": 1200000
+   },
+   "quote": "func (cm *ChatModel) ChatWithTools(ctx context.Context, system string, history []Message, chatCfg *ChatConfig) (string, int, error) {",
+   "problem": "The tool loop sends the same system prompt, tool list and growing history on every round, and the Anthropic and Bedrock drivers add no cache marker, so rounds 2 to 5 pay full price for a prefix that did not change. If a marker is added, the drivers' usage counters must also add cache reads and writes, or they undercount.",
+   "change": "For Anthropic add a top-level cache_control to the request in the tool-loop path (Bedrock: a cachePoint after the system block), and add the cache fields to the usage counters at the same time.",
+   "why": "A multi-round loop returns to the same prefix within seconds, so a 5-minute cache entry is read again almost every round.",
+   "estimate": "about 1.2M uncached prompt tokens per 1,000 calls (estimate)",
+   "assumptions": "10% of 1,000 calls are tool-bound Anthropic chats of 3 rounds with a 6,000-token stable prefix, so 2 repeated rounds x 6,000 x 100 chats. Models differ in minimum cacheable size; deployments that do not use Anthropic or Bedrock lose nothing.",
+   "verify": "On the second round of one tool chat, cache_read_input_tokens is about the size of the first round's prompt."
+  }
+ ],
+ "notes": [
+  {
+   "title": "No driver reports why generation stopped, so a cut-off answer looks complete",
+   "rule": "LP-GE-12",
+   "severity": "high",
+   "file": "internal/entity/models/types.go",
+   "line": 82,
+   "quote": "type ChatResponse struct {",
+   "problem": "ChatResponse has no field for a finish or stop reason, and no driver fills one. The Anthropic stream reads message_delta for usage only (anthropic.go:775), Bedrock declares StopReason and never reads it (bedrock.go:407), and the OpenAI-compatible handler reads finish_reason only to mark the stream as ended (response_handler.go:145). raptor.go:117 strips a length notice that nothing in the tree produces. So a reply cut at max_tokens is stored or parsed as final: a RAPTOR summary that stops mid-sentence, or wiki plan JSON that stops mid-array and fails as a parse error.",
+   "change": "Add FinishReason to ChatResponse and to the streamed result (as UsageResult already is), fill it in each driver from stop_reason, stopReason or finish_reason, and let the callers that parse JSON or store summaries treat 'length' or 'max_tokens' as a cut-off: retry once with a larger cap or report it.",
+   "why": "The cap that cuts the answer is silent, so the failure shows up later as bad JSON or a short stored summary, far from its cause.",
+   "verify": "A stub provider that answers with stop_reason max_tokens: the returned ChatResponse carries FinishReason max_tokens and the wiki planner reports a cut-off instead of a JSON parse error."
+  },
+  {
+   "title": "A configured max_tokens is never sent on the Bedrock Converse binding",
+   "rule": "LP-GE-17",
+   "severity": "medium",
+   "file": "internal/entity/models/bedrock.go",
+   "line": 521,
+   "quote": "inf := &bedrockInferenceConfig{}",
+   "problem": "mapChatConfigToInference builds inferenceConfig from temperature, top_p and stop only. The struct has a maxTokens field (bedrock.go:385) and its comment says explicitly set fields are emitted, but cfg.MaxTokens is never copied, and the test named TestMapChatConfigToInferenceForwardsAllFields asserts that maxTokens is omitted (bedrock_test.go:225). A chat's max_tokens setting therefore does nothing on Bedrock; the model default applies. If the omission is deliberate, a comment saying why would help.",
+   "change": "Set inf.MaxTokens from cfg.MaxTokens when it is greater than zero, and update the test.",
+   "why": "An owner who sets a cap to limit cost or length gets no cap on this binding, and the prompt budget math that assumes the cap is wrong.",
+   "verify": "With MaxTokens set to 512, the marshalled Converse body contains inferenceConfig.maxTokens 512."
+  },
+  {
+   "title": "The knowledge compiler plans from the model's max_output but never sends it",
+   "rule": "LP-GE-17",
+   "severity": "medium",
+   "file": "internal/ingestion/task/knowledge_compiler_wiring.go",
+   "line": 816,
+   "quote": "// defaults apply untouched. It deliberately does not inject the model's",
+   "problem": "chatConfigForRequest states it does not inject the model's max_output as max_tokens, while wiki_budget.go:30 and :194 size the wiki page plan from that same max_output. The driver default decides the real cap: 1024 on the Anthropic driver (anthropic.go:139) against a catalog max_output of 64000 to 128000.",
+   "change": "Send the planned output size as max_tokens for the compiler's JSON calls, or plan against the cap the driver will actually apply.",
+   "why": "The plan is sized for an output the request does not allow.",
+   "verify": "A compiler call on a model with max_output 64000 sends max_tokens at the value the planner used.",
+   "known": {
+    "kind": "in-progress",
+    "url": "https://github.com/infiniflow/ragflow/pull/22133",
+    "note": "open PR #22133 (issue #22132) makes the Anthropic driver use the catalog max_output instead of 1024 (capped at 21333 for non-streaming); the other drivers' defaults are not covered"
+   }
+  },
+  {
+   "title": "Anthropic and Bedrock usage counters leave out cache reads and writes",
+   "rule": "LP-GE-11",
+   "severity": "medium",
+   "file": "internal/entity/models/anthropic.go",
+   "line": 502,
+   "quote": "PromptTokens:     result.Usage.InputTokens,",
+   "problem": "Usage is read as input_tokens plus output_tokens; Anthropic's input_tokens excludes cache reads and writes, and Bedrock's inputTokens does the same when caching is on (bedrock.go:418). The counters undercount for any request that is cached, for example through a proxy that adds cache_control.",
+   "change": "Add cache_read_input_tokens and cache_creation_input_tokens (Bedrock: cacheReadInputTokens and cacheWriteInputTokens) to the total, and keep the cached share in its own field.",
+   "why": "The usage dashboard and token accounting report less than the provider bills.",
+   "verify": "For one cached request the recorded total equals the provider's input plus cache read plus cache write plus output.",
+   "known": {
+    "kind": "reported",
+    "url": "https://github.com/infiniflow/ragflow/issues/22155",
+    "note": "issue #22155 and open PR #22158 cover the Anthropic driver; the Bedrock driver is not part of that PR"
+   }
+  },
+  {
+   "title": "The Anthropic model catalog still lists retired model ids",
+   "rule": "LP-GE-13",
+   "severity": "low",
+   "file": "conf/models/anthropic.json",
+   "line": 176,
+   "quote": "\"name\": \"claude-3-5-sonnet-20241022\",",
+   "problem": "conf/models/anthropic.json lists claude-3-5-sonnet-20241022 (retired 2025-10-28), claude-3-7-sonnet-20250219 (retired 2026-02-19), claude-3-5-haiku-20241022 (retired 2026-02-19), claude-sonnet-4-20250514 and claude-opus-4-20250514 (retired 2026-06-15) and claude-opus-4-1-20250805 (retired 2026-08-05), checked on 2026-12-01 against the provider's deprecations page. claude-sonnet-4-5-20250929 reaches its shutdown date on 2026-11-30.",
+   "change": "Drop the retired ids from the catalog, or mark them so the model picker hides them.",
+   "why": "A tenant who picks one gets a provider error on every call.",
+   "verify": "The model list in the settings page no longer offers an id the provider has retired."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "Anthropic Messages driver, non-streaming chat",
+   "file": "internal/entity/models/anthropic.go",
+   "line": 71,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/entity/models/anthropic.go:93",
+    "note": "request carries model, messages, system, max_tokens and sampling fields; no cache_control anywhere in the driver, and Anthropic caches only where the request marks it (fact)"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "internal/entity/models/anthropic.go:502",
+    "note": "usage is read as input_tokens + output_tokens only; Anthropic's input_tokens excludes cache reads and writes (total input = cache_read + cache_creation + input_tokens). Latent today because no cache_control is sent; already tracked as #22155 / PR #22158",
+    "fact": "anthropic-prompt-caching",
+    "note_ref": "Anthropic and Bedrock usage counters leave out cache reads and writes"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "internal/entity/models/anthropic.go:502",
+    "note": "TokenUsage has prompt/completion/total only (types.go:92); cache read and write counts are not recorded"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/entity/models/anthropic.go:128",
+    "note": "stop_reason is not parsed from the response; a max_tokens stop returns as a normal answer",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/entity/models/anthropic.go:128",
+    "note": "the driver sends once; retries live in the callers (failover, compiler) and are bounded"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "internal/entity/models/anthropic.go:139",
+    "note": "max_tokens defaults to 1024 when the caller sets none, whatever the catalog max_output is (conf/models/anthropic.json lists 64000 to 128000); PR #22133 changes this default"
+   }
+  },
+  {
+   "binding": "Anthropic Messages driver, streaming chat",
+   "file": "internal/entity/models/anthropic.go",
+   "line": 622,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/entity/models/anthropic.go:656",
+    "note": "streaming path reuses applyAnthropicChatConfig; no cache_control is sent"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "internal/entity/models/anthropic.go:767",
+    "note": "stream usage keeps message_start input_tokens and message_delta output_tokens only; cache_read_input_tokens and cache_creation_input_tokens in message_start are ignored",
+    "fact": "anthropic-prompt-caching",
+    "note_ref": "Anthropic and Bedrock usage counters leave out cache reads and writes"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "internal/entity/models/anthropic.go:767",
+    "note": "no cached share is recorded"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/entity/models/anthropic.go:775",
+    "note": "message_delta is read for usage only; its delta.stop_reason is never read, so a max_tokens cut-off ends the stream like a normal stop",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/entity/models/anthropic.go:622",
+    "note": "single send per call; no retry inside the driver"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "internal/entity/models/anthropic.go:139",
+    "note": "same 1024 default as the non-streaming path (applyAnthropicChatConfig)"
+   }
+  },
+  {
+   "binding": "AWS Bedrock Converse driver, non-streaming chat",
+   "file": "internal/entity/models/bedrock.go",
+   "line": 609,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/entity/models/bedrock.go:510",
+    "note": "buildConverseRequest builds messages, system and inferenceConfig; no cachePoint is added (Bedrock needs cachePoint in Converse, fact bedrock-prompt-caching)"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "internal/entity/models/bedrock.go:418",
+    "note": "inputTokens, outputTokens and totalTokens only; with caching on, Bedrock's inputTokens excludes cache reads and writes (total = inputTokens + cacheReadInputTokens + cacheWriteInputTokens). Latent: no cachePoint is sent",
+    "fact": "bedrock-usage-total-input",
+    "note_ref": "Anthropic and Bedrock usage counters leave out cache reads and writes"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "internal/entity/models/bedrock.go:418",
+    "note": "cacheReadInputTokens and cacheWriteInputTokens exist in the Converse usage object but bedrockUsage does not declare them"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/entity/models/bedrock.go:407",
+    "note": "StopReason is declared on the response struct and never read",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/entity/models/bedrock.go:609",
+    "note": "single send; retries are in the callers"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/entity/models/bedrock.go:521",
+    "note": "mapChatConfigToInference never copies cfg.MaxTokens into inferenceConfig, and bedrock_test.go:225 asserts it is omitted; a configured max_tokens does nothing on this binding",
+    "note_ref": "A configured max_tokens is never sent on the Bedrock Converse binding"
+   }
+  },
+  {
+   "binding": "AWS Bedrock Converse driver, streaming chat",
+   "file": "internal/entity/models/bedrock.go",
+   "line": 690,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/entity/models/bedrock.go:510",
+    "note": "same buildConverseRequest; no cachePoint"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "internal/entity/models/bedrock.go:759",
+    "note": "usage from the stream metadata through bedrockUsageFromMap: input, output, total only",
+    "fact": "bedrock-usage-total-input",
+    "note_ref": "Anthropic and Bedrock usage counters leave out cache reads and writes"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "internal/entity/models/bedrock.go:759",
+    "note": "cache read/write tokens are not forwarded"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/entity/models/bedrock.go:766",
+    "note": "messageStop frames are consumed for end of stream; stopReason is not read",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/entity/models/bedrock.go:690",
+    "note": "single send; no retry in the driver"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/entity/models/bedrock.go:521",
+    "note": "same mapChatConfigToInference: maxTokens is never sent",
+    "note_ref": "A configured max_tokens is never sent on the Bedrock Converse binding"
+   }
+  },
+  {
+   "binding": "AWS Bedrock embeddings (Titan and Cohere models)",
+   "file": "internal/entity/models/bedrock.go",
+   "line": 1008,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "internal/entity/models/bedrock.go:1008",
+    "note": "embedding requests have no prompt cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/entity/models/bedrock.go:1008",
+    "note": "embedding usage carries no cache fields"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/entity/models/bedrock.go:1008",
+    "note": "no cache on embeddings"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "internal/entity/models/bedrock.go:1008",
+    "note": "an embedding call has no stop reason"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/entity/models/bedrock.go:1008",
+    "note": "single send per batch in the driver"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "internal/entity/models/bedrock.go:1008",
+    "note": "embeddings have no output token cap"
+   }
+  },
+  {
+   "binding": "Google Gemini driver (genai SDK), chat and streaming chat",
+   "file": "internal/entity/models/google.go",
+   "line": 477,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/entity/models/google.go:333",
+    "note": "request sets MaxOutputTokens, sampling, tools; no cachedContent. Gemini's docs pages are script-rendered (lp-facts gemini captures are NOT PROOF), so implicit caching is not verified here"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/entity/models/google.go:457",
+    "note": "app sums PromptTokenCount + ToolUsePromptTokenCount and Candidates + Thoughts tokens; no cache field is used and the Gemini docs could not be captured as proof (NOT PROOF), so no claim is made on whether promptTokenCount already includes cached tokens"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "internal/entity/models/google.go:457",
+    "note": "no cached-content count is forwarded; the app's TokenUsage has no field for it"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/entity/models/google.go:515",
+    "note": "candidate finish reason is not read, in either the non-streaming (515) or streaming (597) path",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/entity/models/google.go:477",
+    "note": "single send; retries are in the callers"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "internal/entity/models/google.go:337",
+    "note": "MaxOutputTokens is sent when the caller sets max_tokens, otherwise the model default applies"
+   }
+  },
+  {
+   "binding": "Cohere v2 chat driver",
+   "file": "internal/entity/models/cohere.go",
+   "line": 136,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "internal/entity/models/cohere.go:136",
+    "note": "the Cohere chat usage object lists billed_units and tokens only (fetch:40cf5b78); no cache marker exists to send"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/entity/models/cohere.go:77",
+    "note": "buildCohereTokenUsage takes input_tokens and output_tokens; Cohere reports no cache fields (fact)",
+    "fact": "fetch:40cf5b78"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/entity/models/cohere.go:77",
+    "note": "no cache fields reported by the provider"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/entity/models/cohere.go:58",
+    "note": "finish_reason is parsed into the struct; the stream path (349) uses it only to accept end of stream; length is not acted on",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/entity/models/cohere.go:136",
+    "note": "single send; retries are in the callers"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/entity/models/cohere.go:136",
+    "note": "the request builder sets no max_tokens field; a configured cap does nothing on this binding (no 'max_tokens' string in cohere.go)"
+   }
+  },
+  {
+   "binding": "OpenAI-compatible chat family (about 85 adapter files sharing buildRequestBody, usage_parser and response_handler)",
+   "file": "internal/entity/models/base_model.go",
+   "line": 622,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "internal/entity/models/base_model.go:622",
+    "note": "OpenAI and the compatible hosts cache implicit prefixes without a marker (fact openai-prompt-caching: only implicit caching is supported on this route); no request field is needed"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "internal/entity/models/usage_parser.go:46",
+    "note": "prompt_tokens, which on OpenAI semantics already include cached tokens, plus completion_tokens; total is provider total or the sum, so cached tokens are counted once",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "internal/entity/models/usage_parser.go:46",
+    "note": "prompt_tokens_details.cached_tokens is not read; moonshot.go:72 declares CachedTokens and never forwards it"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/entity/models/response_handler.go:145",
+    "note": "finish_reason is read only to set sawTerminal; a 'length' reason is not acted on or surfaced",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/entity/models/base_model.go:622",
+    "note": "single send in the adapters; retries are in the callers"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "internal/entity/models/base_model.go:635",
+    "note": "max_tokens is sent when set; when unset the host's own default applies"
+   }
+  },
+  {
+   "binding": "OpenAI-compatible adapters with their own usage structs (openai, deepseek, groq, moonshot, mistral, minimax, novita, longcat, volcengine, zhipu and others)",
+   "file": "internal/entity/models/openai.go",
+   "line": 67,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "internal/entity/models/openai.go:67",
+    "note": "implicit caching on OpenAI-style hosts (fact), no marker field"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "internal/entity/models/openai.go:156",
+    "note": "prompt_tokens (inclusive of cached on OpenAI semantics) and completion_tokens are read, so cached tokens are counted once",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "internal/entity/models/moonshot.go:72",
+    "note": "moonshot declares CachedTokens in its usage struct and does not forward it; the others do not declare it"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/entity/models/moonshot.go:66",
+    "note": "finish_reason is declared in the response struct (also longcat.go:61, deepseek.go:61) and never read",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/entity/models/openai.go:67",
+    "note": "single send; retries are in the callers"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "internal/entity/models/base_model.go:635",
+    "note": "shared max_tokens forwarding (buildRequestBody) when set"
+   }
+  },
+  {
+   "binding": "Embedding bindings (generic /embeddings drivers, Jina, Voyage, Mistral, Aliyun native, Google embedContent) and the embed service call",
+   "file": "internal/service/model_call.go",
+   "line": 128,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "internal/service/model_call.go:128",
+    "note": "embeddings have no prompt cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/service/model_call.go:128",
+    "note": "embedding usage has no cache fields (mistral.go:194 declares a cached count in its embedding usage and nothing reads it)"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/service/model_call.go:128",
+    "note": "no cache on embeddings"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "internal/service/model_call.go:128",
+    "note": "an embedding call has no stop reason"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/service/model_call.go:128",
+    "note": "one failover-wrapped call; the failover predicate (AuxChatFailoverCanRetry) excludes rejected payloads"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "internal/service/model_call.go:128",
+    "note": "embeddings produce vectors, no output cap"
+   }
+  },
+  {
+   "binding": "Rerank bindings (Jina, Voyage, Cohere, Aliyun, generic) and the rerank service call",
+   "file": "internal/service/model_call.go",
+   "line": 177,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "internal/service/model_call.go:177",
+    "note": "rerank has no prompt cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/service/model_call.go:177",
+    "note": "rerank usage is a token total, no cache field"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/service/model_call.go:177",
+    "note": "no cache on rerank"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "internal/service/model_call.go:177",
+    "note": "no stop reason on rerank"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/service/model_call.go:177",
+    "note": "one failover-wrapped call"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "internal/service/model_call.go:177",
+    "note": "rerank returns scores"
+   }
+  },
+  {
+   "binding": "Document and media services (MinerU, PaddleOCR, MonkeyOCR, SoMark, FunASR, FishAudio, Aliyun ASR/TTS, mistral_ocr, minicpm_ocr drivers)",
+   "file": "internal/entity/models/mineru.go",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "OCR, parsing, speech and TTS services billed per page or second, not chat-token requests; the vision chat calls that parse images go through the chat rows below"
+  },
+  {
+   "binding": "harness provider adapters (anthropic and openai in the Eino-based agent harness)",
+   "file": "internal/harness/core/profile/providers/providers.go",
+   "line": 64,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "the harness profile providers are registered adapters used by the harness profile system; no call from the RAGFlow server paths reaches them (the 'anthropic:claude-sonnet-4-6' string in coding.go is a doc comment)"
+  },
+  {
+   "binding": "CLI HTTP client (cmd/ragflow-cli, internal/cli)",
+   "file": "internal/cli/user_command.go",
+   "line": 3428,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "the CLI talks to RAGFlow's own HTTP API, not to a model provider; the vet hits are comments naming the chat completions route"
+  },
+  {
+   "binding": "scripts/tokenizer_coverage.py",
+   "file": "scripts/tokenizer_coverage.py",
+   "line": 48,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "a tokenizer coverage script that lists embedding model ids; it makes no provider request"
+  },
+  {
+   "binding": "RAG chat pipeline, non-streaming and streaming chat and the tool-bound path",
+   "file": "internal/service/chat_pipeline.go",
+   "line": 1671,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/service/chat_pipeline.go:1671",
+    "note": "the system prompt is built from the template with retrieved knowledge in it, so only the template head is stable; no driver sends a cache marker (see driver rows)"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/service/chat_pipeline.go:1671",
+    "note": "usage passes through the driver's TokenUsage; see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/service/chat_pipeline.go:1671",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/service/chat_pipeline.go:1671",
+    "note": "no finish reason is carried back: ChatResponse has no such field (types.go:82)",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/service/chat_pipeline.go:1560",
+    "note": "failover retries once, only before any delta reached the client"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/service/chat_pipeline.go:5461",
+    "note": "max_tokens is sent only when the chat's LLMSetting sets it (chat_pipeline.go:5344); otherwise the pipeline reserves 4096 (5422) for the answer in its prompt budget but sends nothing, so the driver or host default applies"
+   }
+  },
+  {
+   "binding": "Chat tool loop (ChatWithTools and ChatStreamlyWithTools, rounds up to 5)",
+   "file": "internal/entity/models/chat_tools.go",
+   "line": 62,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/entity/models/chat_tools.go:62",
+    "note": "each round resends system, tool list and the growing history; no cache marker is added for Anthropic or Bedrock",
+    "finding": "tools-no-cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/entity/models/chat_tools.go:149",
+    "note": "per-round usage is summed from the driver's TokenUsage; see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/entity/models/chat_tools.go:149",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/entity/models/chat_tools.go:149",
+    "note": "a round that ends without tool calls is returned as the answer; no finish reason exists to check",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "internal/entity/models/chat_tools.go:89",
+    "note": "on any error the whole tool loop is rerun from the base history, up to 3 attempts, with no classification of the error and the cause dropped from the final error (line 104)",
+    "finding": "toolloop-retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "internal/entity/models/chat_tools.go:62",
+    "note": "uses the caller's chatCfg, so max_tokens only when set"
+   }
+  },
+  {
+   "binding": "Agent canvas LLM and Agent components (Eino chat model)",
+   "file": "internal/agent/component/agent.go",
+   "line": 1630,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/agent/component/agent.go:1630",
+    "note": "no cache marker; goes through the same drivers"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/agent/component/agent.go:1630",
+    "note": "see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/agent/component/agent.go:1630",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/agent/component/agent.go:1630",
+    "note": "no finish reason is read",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/agent/component/agent.go:1630",
+    "note": "retries are bounded and counted in agent_retry (MaxRetries), not identical-resend loops; not traced further"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "internal/agent/component/agent.go:1633",
+    "note": "MaxTokens is forwarded when set; the component's budget math uses min(1024, context/4) when unset (line 225) while nothing is sent"
+   }
+  },
+  {
+   "binding": "Knowledge compiler chat adapter (wiki, merge judging, dedupe, extractor-style JSON replies)",
+   "file": "internal/ingestion/task/knowledge_compiler_wiring.go",
+   "line": 775,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/ingestion/task/knowledge_compiler_wiring.go:775",
+    "note": "no cache marker; each compile call is a one-shot with its own prompt"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/ingestion/task/knowledge_compiler_wiring.go:775",
+    "note": "see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/ingestion/task/knowledge_compiler_wiring.go:775",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/ingestion/task/knowledge_compiler_wiring.go:775",
+    "note": "resp.Answer is used as content; the planners parse JSON from it and nothing checks for a cut-off beforehand",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "internal/ingestion/task/knowledge_compiler_wiring.go:801",
+    "note": "retries only errors common.IsTransientError accepts, at most kcChatRetryMax=5; permanent 4xx are not retried"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/ingestion/task/knowledge_compiler_wiring.go:816",
+    "note": "the code states it does not inject the model's max_output as max_tokens, while wiki_budget.go:30 and :194 plan page counts from that same max_output",
+    "note_ref": "The knowledge compiler plans from the model's max_output but never sends it"
+   }
+  },
+  {
+   "binding": "RAPTOR summariser (summarizeTexts)",
+   "file": "internal/ingestion/component/knowledge_compiler/tree/raptor.go",
+   "line": 457,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/ingestion/component/knowledge_compiler/tree/raptor.go:457",
+    "note": "one-shot summary prompts, no marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/ingestion/component/knowledge_compiler/tree/raptor.go:457",
+    "note": "see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/ingestion/component/knowledge_compiler/tree/raptor.go:457",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/ingestion/component/knowledge_compiler/tree/raptor.go:490",
+    "note": "a length notice is stripped by regex; no code in the tree produces that notice, and no finish reason is read",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "internal/ingestion/component/knowledge_compiler/tree/raptor.go:473",
+    "note": "any error leads to 'continue' and an identical resend, up to raptorMaxRetries=3, with no check of the error class",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/ingestion/component/knowledge_compiler/tree/raptor.go:443",
+    "note": "maxToken is deliberately not sent as MaxTokens; it only appears in the prompt text"
+   }
+  },
+  {
+   "binding": "Deep researcher JSON helper (genJSON) and sufficiency/multi-query calls",
+   "file": "internal/service/deep_researcher.go",
+   "line": 675,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/service/deep_researcher.go:675",
+    "note": "one-shot prompt through the driver; no cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/service/deep_researcher.go:675",
+    "note": "see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/service/deep_researcher.go:675",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/service/deep_researcher.go:675",
+    "note": "the reply is used as returned; no finish reason is available",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/service/deep_researcher.go:675",
+    "note": "genJSON reprompts with the broken JSON and the parse error (not an identical resend), at most 2 attempts"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/service/deep_researcher.go:675",
+    "note": "no cap is set on this call; the driver or host default applies"
+   }
+  },
+  {
+   "binding": "Metadata filter generation (GenMetaFilter)",
+   "file": "internal/service/metadata_filter.go",
+   "line": 245,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/service/metadata_filter.go:245",
+    "note": "one-shot prompt through the driver; no cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/service/metadata_filter.go:245",
+    "note": "see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/service/metadata_filter.go:245",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/service/metadata_filter.go:245",
+    "note": "the reply is used as returned; no finish reason is available",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/service/metadata_filter.go:245",
+    "note": "single failover-wrapped call"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/service/metadata_filter.go:245",
+    "note": "no cap is set on this call; the driver or host default applies"
+   }
+  },
+  {
+   "binding": "Mind map generation (streaming)",
+   "file": "internal/handler/mindmap.go",
+   "line": 104,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/handler/mindmap.go:104",
+    "note": "one-shot prompt through the driver; no cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/handler/mindmap.go:104",
+    "note": "see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/handler/mindmap.go:104",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/handler/mindmap.go:104",
+    "note": "the reply is used as returned; no finish reason is available",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/handler/mindmap.go:104",
+    "note": "a single stream per request"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/handler/mindmap.go:104",
+    "note": "no cap is set on this call; the driver or host default applies"
+   }
+  },
+  {
+   "binding": "Related questions",
+   "file": "internal/service/related_question.go",
+   "line": 63,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/service/related_question.go:63",
+    "note": "one-shot prompt through the driver; no cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/service/related_question.go:63",
+    "note": "see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/service/related_question.go:63",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/service/related_question.go:63",
+    "note": "the reply is used as returned; no finish reason is available",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/service/related_question.go:63",
+    "note": "single failover-wrapped call; max_tokens is set from search config when present (line 131)"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/service/related_question.go:63",
+    "note": "no cap is set on this call; the driver or host default applies"
+   }
+  },
+  {
+   "binding": "Memory extractor",
+   "file": "internal/service/memory_extractor.go",
+   "line": 537,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/service/memory_extractor.go:537",
+    "note": "one-shot prompt through the driver; no cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/service/memory_extractor.go:537",
+    "note": "see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/service/memory_extractor.go:537",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/service/memory_extractor.go:537",
+    "note": "the reply is used as returned; no finish reason is available",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/service/memory_extractor.go:537",
+    "note": "single failover-wrapped call"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/service/memory_extractor.go:537",
+    "note": "no cap is set on this call; the driver or host default applies"
+   }
+  },
+  {
+   "binding": "Navigation merge / naming LLM",
+   "file": "internal/service/nav_merge_llm.go",
+   "line": 249,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/service/nav_merge_llm.go:249",
+    "note": "one-shot prompt through the driver; no cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/service/nav_merge_llm.go:249",
+    "note": "see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/service/nav_merge_llm.go:249",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/service/nav_merge_llm.go:249",
+    "note": "the reply is used as returned; no finish reason is available",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/service/nav_merge_llm.go:249",
+    "note": "navNamingMaxRetries=2 on JSON parse failure through the compiler chat adapter"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/service/nav_merge_llm.go:249",
+    "note": "no cap is set on this call; the driver or host default applies"
+   }
+  },
+  {
+   "binding": "Generator helpers (keywords, questions, citations, title)",
+   "file": "internal/service/generator.go",
+   "line": 93,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/service/generator.go:93",
+    "note": "one-shot prompt through the driver; no cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/service/generator.go:93",
+    "note": "see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/service/generator.go:93",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/service/generator.go:93",
+    "note": "the reply is used as returned; no finish reason is available",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/service/generator.go:93",
+    "note": "single failover-wrapped call"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/service/generator.go:93",
+    "note": "no cap is set on this call; the driver or host default applies"
+   }
+  },
+  {
+   "binding": "Graph retrieval question rewrite",
+   "file": "internal/service/graph/retrieval.go",
+   "line": 248,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/service/graph/retrieval.go:248",
+    "note": "one-shot prompt through the driver; no cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/service/graph/retrieval.go:248",
+    "note": "see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/service/graph/retrieval.go:248",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/service/graph/retrieval.go:248",
+    "note": "the reply is used as returned; no finish reason is available",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/service/graph/retrieval.go:248",
+    "note": "single call; no retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/service/graph/retrieval.go:248",
+    "note": "no cap is set on this call; the driver or host default applies"
+   }
+  },
+  {
+   "binding": "Vision enhancement (per-image describe)",
+   "file": "internal/ingestion/component/vision_enhancement.go",
+   "line": 581,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/ingestion/component/vision_enhancement.go:581",
+    "note": "one-shot prompt through the driver; no cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/ingestion/component/vision_enhancement.go:581",
+    "note": "see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/ingestion/component/vision_enhancement.go:581",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/ingestion/component/vision_enhancement.go:581",
+    "note": "the reply is used as returned; no finish reason is available",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/ingestion/component/vision_enhancement.go:581",
+    "note": "per-image call with failover; documented 30 s timeout and 3 retries (line 62)"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/ingestion/component/vision_enhancement.go:581",
+    "note": "no cap is set on this call; the driver or host default applies"
+   }
+  },
+  {
+   "binding": "PDF vision dispatch",
+   "file": "internal/ingestion/component/pdf_vision_dispatch.go",
+   "line": 3257,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/ingestion/component/pdf_vision_dispatch.go:3257",
+    "note": "one-shot prompt through the driver; no cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/ingestion/component/pdf_vision_dispatch.go:3257",
+    "note": "see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/ingestion/component/pdf_vision_dispatch.go:3257",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/ingestion/component/pdf_vision_dispatch.go:3257",
+    "note": "the reply is used as returned; no finish reason is available",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/ingestion/component/pdf_vision_dispatch.go:3257",
+    "note": "single failover-wrapped call"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/ingestion/component/pdf_vision_dispatch.go:3257",
+    "note": "no cap is set on this call; the driver or host default applies"
+   }
+  },
+  {
+   "binding": "Media dispatch (image/audio/video description)",
+   "file": "internal/ingestion/component/media_dispatch.go",
+   "line": 480,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/ingestion/component/media_dispatch.go:480",
+    "note": "one-shot prompt through the driver; no cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/ingestion/component/media_dispatch.go:480",
+    "note": "see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/ingestion/component/media_dispatch.go:480",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/ingestion/component/media_dispatch.go:480",
+    "note": "the reply is used as returned; no finish reason is available",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/ingestion/component/media_dispatch.go:480",
+    "note": "single failover-wrapped call"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/ingestion/component/media_dispatch.go:480",
+    "note": "no cap is set on this call; the driver or host default applies"
+   }
+  },
+  {
+   "binding": "Extractor component (tag and field extraction)",
+   "file": "internal/ingestion/component/extractor.go",
+   "line": 618,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "internal/ingestion/component/extractor.go:618",
+    "note": "one-shot prompt through the driver; no cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "internal/ingestion/component/extractor.go:618",
+    "note": "see the driver rows"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "internal/ingestion/component/extractor.go:618",
+    "note": "see the driver rows"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/ingestion/component/extractor.go:618",
+    "note": "the reply is used as returned; no finish reason is available",
+    "note_ref": "No driver reports why generation stopped, so a cut-off answer looks complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/ingestion/component/extractor.go:618",
+    "note": "RetryWithBackoff with extractorRetryMax, transient errors only"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "internal/ingestion/component/extractor.go:618",
+    "note": "no cap is set on this call; the driver or host default applies"
+   }
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "F1",
+   "terms": "anthropic max_tokens,max_tokens 1024,stop_reason,finish_reason truncated,max_output not sent,anthropic truncated",
+   "files": [
+    "internal/entity/models/anthropic.go",
+    "internal/ingestion/task/knowledge_compiler_wiring.go",
+    "internal/entity/models/types.go"
+   ],
+   "before": null,
+   "matches": [
+    "pr#22133"
+   ],
+   "pr_file_hits": [
+    "#22932",
+    "#23020",
+    "#22976",
+    "#22938"
+   ],
+   "coverage": "issues 341, prs 1500, discussions 500, commits 300, capped=True"
+  },
+  {
+   "finding": "F2",
+   "terms": "finish_reason length truncated answer,stop_reason max_tokens,cut off answer truncated,reply truncated finish reason,ChatResponse finish reason",
+   "files": [
+    "internal/entity/models/types.go",
+    "internal/entity/models/base_model.go",
+    "internal/entity/models/response_handler.go"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#23020",
+    "#22976"
+   ],
+   "coverage": "issues 341, prs 1500, discussions 500, commits 300, capped=True"
+  },
+  {
+   "finding": "F3",
+   "terms": "ChatWithTools retry,tool loop retry,ChatWithTools failed after retries,runToolLoop",
+   "files": [
+    "internal/entity/models/chat_tools.go"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [],
+   "coverage": "issues 341, prs 1500, discussions 500, commits 300, capped=True"
+  },
+  {
+   "finding": "F4",
+   "terms": "bedrock maxTokens,bedrock max_tokens ignored,bedrock inferenceConfig,bedrock converse max tokens",
+   "files": [
+    "internal/entity/models/bedrock.go"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [],
+   "coverage": "issues 341, prs 1500, discussions 500, commits 300, capped=True"
+  },
+  {
+   "finding": "F5",
+   "terms": "prompt caching,cache_control,anthropic cache,cachePoint,cache_read_input_tokens",
+   "files": [
+    "internal/entity/models/anthropic.go",
+    "internal/entity/models/bedrock.go"
+   ],
+   "before": null,
+   "matches": [
+    "issue#22155",
+    "pr#22158"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 341, prs 1500, discussions 500, commits 300, capped=True"
+  },
+  {
+   "finding": "toolloop-retry",
+   "terms": "tool loop retry,ChatWithTools retries,ChatStreamlyWithTools retry,tool call retry duplicate,max_retries tool",
+   "files": [
+    "internal/entity/models/chat_tools.go"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [],
+   "coverage": "issues 341, prs 1500, discussions 500, commits 300, capped=True"
+  },
+  {
+   "finding": "tools-no-cache",
+   "terms": "prompt caching,cache_control anthropic,cachePoint bedrock,cache tool loop,prompt cache",
+   "files": [
+    "internal/entity/models/anthropic.go",
+    "internal/entity/models/bedrock.go",
+    "internal/entity/models/chat_tools.go"
+   ],
+   "before": null,
+   "matches": [
+    "pr#22158",
+    "issue#22155"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 341, prs 1500, discussions 500, commits 300, capped=True"
+  }
+ ]
+}

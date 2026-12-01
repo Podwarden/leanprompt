@@ -1,0 +1,21 @@
+repo: https://github.com/crewAIInc/crewAI
+visibility: public
+commit: 7e0a6e89a05f6d803efd83e7374d94cd07575f66
+leanprompt: 0.1.0-dev.17
+date: 2026-12-01
+status: notified
+maintainer:
+  issue: https://github.com/crewAIInc/crewAI/issues/10105
+headline: "Claude on Bedrock gets no cachePoint, so each agent step pays in full"
+subtitle: "A framework for multi-agent automations; its executor already marks the stable prompt prefix and the Anthropic adapter honours it."
+kind: Cache never hits
+figure:
+  finding: bedrock-cachepoint
+  label: prompt tokens per agent run on Claude through Bedrock not served from cache
+  unit: runs
+diagram:
+  app: "Agents on Claude via Bedrock"
+  prompt: "Same system prompt and tools on every step"
+  cache: "The Bedrock adapter strips the cache mark"
+  bill: "Every step billed at the full input price"
+  wrong: "No cachePoint block is ever built"

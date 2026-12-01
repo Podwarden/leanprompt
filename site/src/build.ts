@@ -722,7 +722,7 @@ function bigNumber(a: Audit, onPage = false): string {
   const cls = onPage ? "big big-page" : "big";
   if (b.kind === "count")
     return `<p class="${cls}"><span class="big-n">${e(b.text)}</span> <span class="big-u">${e(b.label)}</span> <span class="big-tag">counted from their own output</span></p>`;
-  return `<p class="${cls}"><span class="big-n">≈ ${b.text}</span> <span class="big-u">tokens per 1,000 ${b.unit}, ${e(b.label)}</span> <span class="big-tag">estimate</span></p>`;
+  return `<p class="${cls}"><span class="big-n">≈ ${b.text}</span> <span class="big-u">tokens ${b.unit === "runs" ? "per run" : "per 1,000 calls"}, ${e(b.label)}</span> <span class="big-tag">estimate</span></p>`;
 }
 
 function scoreOf(findings: Finding[], date: string, version: string): ScoreFile {
