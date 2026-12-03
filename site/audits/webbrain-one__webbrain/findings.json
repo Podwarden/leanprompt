@@ -8,6 +8,7 @@
  "findings": [
   {
    "id": "f1",
+   "fixed": true,
    "rule": "LP-PC-01",
    "file": "src/chrome/src/providers/anthropic.js",
    "line": 435,
@@ -32,6 +33,7 @@
   },
   {
    "id": "f2",
+   "fixed": true,
    "rule": "LP-PC-01",
    "file": "src/chrome/src/providers/aws-bedrock.js",
    "line": 164,

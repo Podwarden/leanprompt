@@ -3,9 +3,13 @@ visibility: public
 commit: e399fad33ae6bed317f827dabad896e9ebecabbf
 leanprompt: 0.1.0-dev.15
 date: 2026-11-30
-status: notified
+status: fixed
 maintainer:
   issue: https://github.com/career-ops-hq/career-ops/issues/8060
+  pr: https://github.com/career-ops-hq/career-ops/pull/8153
+  response: >-
+    A contributor took the fix with our agreement, and the maintainer merged it on 2026-12-01: the batch tiers now name current Gemini models and the cost estimate counts thought tokens.
+  response_date: 2026-12-01
 headline: "Batch evaluation defaults to Gemini 2.5 models that reroute on Dec 1, 2026"
 subtitle: "An AI job search agent that scans job boards and scores offers; its single-offer evaluator already defaults to a current Gemini model."
 kind: Retired model

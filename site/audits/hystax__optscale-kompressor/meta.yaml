@@ -3,7 +3,7 @@ visibility: public
 commit: afcd4def7fbca0f6f14f6985e4e9cdfe0a5eddf6
 leanprompt: 0.1.0-dev.15
 date: 2026-11-27
-status: notified
+status: fixed
 headline: "Keep-warm pings go out for requests that carry no cache mark"
 subtitle: "A prompt-compression proxy for coding agents that keeps its output byte-stable for the provider cache and checks its savings against the real bill."
 kind: Cache never hits
@@ -16,6 +16,10 @@ illustration:
   alt: A brass alarm clock stands against a stack of paper tied with a brown band, a string running from it to an empty wire tray.
 maintainer:
   issue: https://github.com/hystax/optscale-kompressor/issues/54
+  pr: https://github.com/hystax/optscale-kompressor/pull/55
+  response: >-
+    The maintainer reproduced it and merged a fix on 2026-12-02: keep-warm no longer pings Anthropic requests that carry no cache_control mark, with regression tests.
+  response_date: 2026-12-02
 # The mechanism diagram drawn on the page and its cards (site/audits/README.md, "The diagram").
 diagram:
   prompt: "Keep-warm ping re-sends the whole prompt"
