@@ -1,0 +1,783 @@
+{
+ "v": 1,
+ "unattended": true,
+ "run": "one regenerate_closets call: one LLM call per source file",
+ "average_call": {
+  "prompt_tokens": 2400,
+  "output_tokens": 700
+ },
+ "findings": [
+  {
+   "id": "closet-trunc-retry",
+   "rule": "LP-GE-05",
+   "file": "mempalace/closet_llm.py",
+   "line": 205,
+   "saves": "both",
+   "severity": "high",
+   "share_prefill": 0.07,
+   "share_output": 0.09,
+   "status": "frequency-unknown",
+   "confirm": "how many source files in a real run end with finish_reason length or an empty reply from a reasoning model at max_tokens 1500 (the 'LLM failed' count in the run's own output, against the tokens printed)",
+   "tokens_per_1k": {
+    "prompt": 160000,
+    "output": 60000
+   },
+   "quote": "retry = (",
+   "problem": "closet_llm never reads why the model stopped. A reply cut off at the 1,500-token cap, or an empty reply from a reasoning model that spent the cap thinking, fails the JSON parse and is retried with the same request and the same cap, up to 3 attempts.",
+   "change": "Read choices[0].finish_reason. On 'length', do not resend the same body: stop for that file (it keeps its regex closets), or raise the cap once, as the code already does for max_completion_tokens.",
+   "why": "A cut-off call is billed in full and the identical resend stops at the same place. Each wasted attempt carries the file's whole prompt, up to 30,000 characters, plus up to 1,500 output tokens, and the failed attempts are not in the printed token total.",
+   "estimate": "about 160k prompt tokens and 60k output tokens per 1,000 source files (estimate)",
+   "assumptions": "1,000 files regenerated; 2% of them are cut off every time; 4,000-token prompts and the full 1,500-token cap on each of the 2 resends; average call 2,400 prompt and 700 output tokens. The 2% is an assumption.",
+   "verify": "Point it at an endpoint that returns finish_reason 'length' for every reply and count requests per file: 3 now, 1 after the change."
+  }
+ ],
+ "notes": [
+  {
+   "title": "Closet token total leaves out failed and retried attempts",
+   "rule": "LP-GE-11",
+   "severity": "medium",
+   "file": "mempalace/closet_llm.py",
+   "line": 357,
+   "quote": "if usage:",
+   "problem": "The 'Tokens: N in + M out' line adds usage only from the one attempt that parsed (357-359). _call_llm returns (None, None) after a failed attempt, so the prompt and output tokens of every retry and of every file that ended '[FAIL]' are billed but never counted. cached_tokens is not read either.",
+   "change": "Return the usage of every attempt from _call_llm (a running total on the config), add it before the parse check, and print cached tokens from prompt_tokens_details when the endpoint reports them.",
+   "verify": "Run against a stub that fails twice then succeeds for one file: the printed input total should be 3 prompts, not 1."
+  },
+  {
+   "title": "OpenAI-compatible provider reads the finish reason only for an empty reply",
+   "rule": "LP-GE-12",
+   "severity": "medium",
+   "file": "mempalace/llm_client.py",
+   "line": 653,
+   "quote": "if isinstance(choice, dict) and choice.get(\"finish_reason\") == \"length\":",
+   "problem": "finish_reason == 'length' is checked only inside 'if not text:'. A cut-off reply that has some text is returned as a normal LLMResponse; the callers' JSON parsers happen to reject an open object, but the provider itself does not say the answer was cut, unlike the Anthropic provider that raises on stop_reason max_tokens (751).",
+   "change": "Check finish_reason for every reply and raise the same cut-off LLMError that the Anthropic provider raises, so rooms, KG normalize and entity refine report 'cut off' rather than 'could not parse'.",
+   "verify": "Feed a stub reply with finish_reason 'length' and non-empty text: classify() should raise instead of returning text."
+  },
+  {
+   "title": "Rerank treats a cut-off reasoning trace as the model's pick",
+   "rule": "LP-GE-12",
+   "severity": "medium",
+   "file": "benchmarks/locomo_bench.py",
+   "line": 528,
+   "quote": "raw = (msg.get(\"content\") or \"\").strip() or (msg.get(\"reasoning\") or \"\").strip()",
+   "problem": "On the ollama/OpenAI-compatible rerank branch the cap is 1,024 tokens (496). A reasoning model that spends it thinking returns empty content, the code falls back to the cut-off 'reasoning' text and takes its last integer in range as the chosen passage (528-536), promoting an arbitrary candidate to rank 1 with no error. longmemeval_bench.py:2868 has the same copy.",
+   "change": "Read finish_reason; on 'length' (or empty content) return the original ranking instead of parsing the reasoning trace, or raise the cap.",
+   "verify": "Stub a reply with empty content, a reasoning string ending in '7' and finish_reason 'length': the ranking should be unchanged."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "closet_llm._call_llm: OpenAI-compatible /chat/completions (closet regeneration)",
+   "file": "mempalace/closet_llm.py",
+   "line": 181,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "mempalace/closet_llm.py:181",
+    "note": "User-chosen OpenAI-compatible endpoint; prefix is per-file content, with the 230-token rules after it. Caching on OpenAI is implicit, no marker exists (fact openai-prompt-caching: 'Only implicit caching is supported'); local engines cache automatically. Prompt order puts per-file content before static rules, so the shared part is only the first line; ruled out as too small to matter."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "mempalace/closet_llm.py:359",
+    "fact": "openai-prompt-caching",
+    "note": "Reads usage.prompt_tokens and completion_tokens, and only for a successful call (357-359). On OpenAI prompt_tokens already includes cached tokens, so the sum is right, but tokens of failed or retried attempts are never added: see note_ref.",
+    "note_ref": "Closet token total leaves out failed and retried attempts"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "mempalace/closet_llm.py:359",
+    "note": "cached_tokens (prompt_tokens_details) is not read or recorded separately; the printed total has no place for it. Cost depends on provider, as the code says.",
+    "note_ref": "Closet token total leaves out failed and retried attempts"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "mempalace/closet_llm.py:186",
+    "note": "finish_reason never read; a reply cut at max_tokens (or an empty reply from a reasoning model that spent the cap thinking) fails JSON parse and is retried.",
+    "finding": "closet-trunc-retry"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "mempalace/closet_llm.py:205",
+    "note": "ValueError (any unparsable or empty reply) is retried up to 3 attempts with 1s,2s sleep, with the same body and same max_tokens=1500 (the cap changes only on an OpenAI 400 naming max_completion_tokens, 198-201).",
+    "finding": "closet-trunc-retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "mempalace/closet_llm.py:118",
+    "note": "max_tokens=1500 (MAX_OUTPUT_TOKENS, line 68) sent in the body at 177; on a 400 naming max_completion_tokens it becomes 25000 (200). The cap does take effect; it is the same on every retry."
+   }
+  },
+  {
+   "binding": "OllamaProvider.classify: Ollama /api/chat (rooms, KG normalize, entity refine, corpus origin)",
+   "file": "mempalace/llm_client.py",
+   "line": 457,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "mempalace/llm_client.py:485",
+    "note": "Ollama keeps its own KV prefix cache automatically; no marker exists in the API."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "mempalace/llm_client.py:486",
+    "note": "No usage is read from the reply (only message.content), and the app has no token counter for these calls; nothing to add up."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "mempalace/llm_client.py:486",
+    "note": "No counter exists for this binding, so there is no cached share to record."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "mempalace/llm_client.py:486",
+    "note": "Ollama's done_reason is never read. A cut-off reply is returned as text and the callers' JSON parser rejects an open object, so the effect is an error, not silent acceptance (parse_json_reply ends the scan on an open span, 354-394).",
+    "finding": "closet-trunc-retry"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "mempalace/llm_client.py:485",
+    "note": "No retry in the provider; callers do not resend either (llm_refine.py:361 records the error and moves on)."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "mempalace/llm_client.py:485",
+    "note": "No num_predict is sent; Ollama's own default applies. Not a defect: no owner-set cap exists for this path."
+   }
+  },
+  {
+   "binding": "OpenAICompatProvider.classify: /v1/chat/completions (init, rooms, KG normalize, entity refine)",
+   "file": "mempalace/llm_client.py",
+   "line": 584,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "mempalace/llm_client.py:631",
+    "note": "Implicit caching on OpenAI-compatible targets (fact openai-prompt-caching: only implicit caching); system prompts here are 270 to 1,900 characters, under the 1,024-token minimum."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "mempalace/llm_client.py:631",
+    "fact": "openai-prompt-caching",
+    "note": "The provider returns the raw reply in LLMResponse.raw and no caller reads usage, so the app keeps no counter for this path."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "mempalace/llm_client.py:631",
+    "note": "No counter exists for this binding."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "mempalace/llm_client.py:653",
+    "note": "finish_reason=='length' is read, but only inside 'if not text' (652-653): an empty cut-off is explained, a non-empty cut-off is returned as complete text. Every caller parses JSON, which rejects an open object, so the damage is an error rather than a stored partial answer.",
+    "note_ref": "OpenAI-compatible provider reads the finish reason only for an empty reply"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "mempalace/llm_client.py:631",
+    "note": "One call per classify; the loop at 628-645 retries only after a 400 that names a field it then drops, so each retry changes the body and the loop ends when nothing is left to drop."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "mempalace/llm_client.py:612",
+    "note": "No max_tokens in the body: the server default applies. No owner-set cap exists for this path; kg_normalize asks for one reply that lists every off-vocabulary fact (kg_normalize.py:117), so its length is unbounded by the app."
+   }
+  },
+  {
+   "binding": "AnthropicProvider.classify: Anthropic /v1/messages",
+   "file": "mempalace/llm_client.py",
+   "line": 717,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "mempalace/llm_client.py:732",
+    "note": "No cache_control sent. System prompts here (270 to 1,900 characters, about 70 to 470 tokens) are under the smallest minimum cacheable length of 512 tokens (fact anthropic-prompt-caching), so a mark would do nothing; not a finding."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "mempalace/llm_client.py:742",
+    "fact": "anthropic-prompt-caching",
+    "note": "No usage field is read and the app has no token counter for these calls."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "mempalace/llm_client.py:742",
+    "note": "No counter exists for this binding."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "mempalace/llm_client.py:751",
+    "note": "stop_reason=='max_tokens' raises LLMError with the cap named; the answer is not used."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "mempalace/llm_client.py:742",
+    "note": "One call; no retry in the provider."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "mempalace/llm_client.py:732",
+    "note": "max_tokens=8192 default (DEFAULT_MAX_TOKENS), passed through from the constructor; takes effect."
+   }
+  },
+  {
+   "binding": "embedding.OpenAICompatEmbeddingFunction: /v1/embeddings",
+   "file": "mempalace/embedding.py",
+   "line": 890,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "mempalace/embedding.py:890",
+    "note": "Embeddings call; no prompt cache applies."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "mempalace/embedding.py:890",
+    "note": "Embedding calls return no generation usage the app meters."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "mempalace/embedding.py:890",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "mempalace/embedding.py:890",
+    "note": "An embedding call has no stop reason."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "mempalace/embedding.py:890",
+    "note": "No retry; a failure raises EmbeddingAPIError."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "mempalace/embedding.py:890",
+    "note": "No output cap on an embedding request."
+   }
+  },
+  {
+   "binding": "locomo_bench._llm_call: Anthropic /v1/messages (palace room assignment, eval)",
+   "file": "benchmarks/locomo_bench.py",
+   "line": 368,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "benchmarks/locomo_bench.py:373",
+    "note": "One-shot 600-character prompts, far under any minimum cacheable length."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "benchmarks/locomo_bench.py:388",
+    "note": "Usage is not read; an eval script with no counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "benchmarks/locomo_bench.py:388",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "benchmarks/locomo_bench.py:388",
+    "note": "stop_reason not read; the answer is a room name looked up in a fixed list, with 'general' as the fallback."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "benchmarks/locomo_bench.py:388",
+    "note": "Single attempt; any exception returns an empty string."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "benchmarks/locomo_bench.py:373",
+    "note": "max_tokens=20 from the caller; takes effect for a one-word answer."
+   }
+  },
+  {
+   "binding": "locomo_bench.llm_rerank_locomo: Anthropic branch (/v1/messages)",
+   "file": "benchmarks/locomo_bench.py",
+   "line": 504,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "benchmarks/locomo_bench.py:508",
+    "note": "One-shot rerank prompt of ten 300-character passages; under the minimum cacheable length."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "benchmarks/locomo_bench.py:530",
+    "note": "No usage read; eval script."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "benchmarks/locomo_bench.py:530",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "benchmarks/locomo_bench.py:530",
+    "note": "stop_reason not read; max_tokens is 8 and the answer is a number, so a cut-off is not a realistic case."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "benchmarks/locomo_bench.py:540",
+    "note": "Retries only on socket timeout, 3 attempts with a 3 s pause; a timeout is a retryable cause."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "benchmarks/locomo_bench.py:508",
+    "note": "max_tokens=8; takes effect."
+   }
+  },
+  {
+   "binding": "locomo_bench.llm_rerank_locomo: ollama / OpenAI-compatible branch (/v1/chat/completions)",
+   "file": "benchmarks/locomo_bench.py",
+   "line": 491,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "benchmarks/locomo_bench.py:491",
+    "note": "Local or cloud Ollama endpoint; automatic prefix cache, no marker."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "benchmarks/locomo_bench.py:528",
+    "note": "No usage read; eval script."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "benchmarks/locomo_bench.py:528",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "benchmarks/locomo_bench.py:528",
+    "note": "finish_reason not read. When a reasoning model spends max_tokens=1024 thinking, content is empty and the code reads the cut-off 'reasoning' text and takes its last integer as the pick (528-536).",
+    "note_ref": "Rerank treats a cut-off reasoning trace as the model's pick"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "benchmarks/locomo_bench.py:540",
+    "note": "Timeouts only, 3 attempts; a truncation is not retried."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "benchmarks/locomo_bench.py:496",
+    "note": "max_tokens=1024 in the body; takes effect, and is the cause of the cut-off on reasoning models."
+   }
+  },
+  {
+   "binding": "longmemeval_bench.diary_ingest_session: Anthropic /v1/messages (diary topics)",
+   "file": "benchmarks/longmemeval_bench.py",
+   "line": 2370,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "benchmarks/longmemeval_bench.py:2411",
+    "note": "One-shot 1,200-character prompt; under any minimum cacheable length."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "benchmarks/longmemeval_bench.py:2433",
+    "note": "No usage read; eval script."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "benchmarks/longmemeval_bench.py:2433",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "benchmarks/longmemeval_bench.py:2433",
+    "note": "stop_reason not read; a cut-off JSON reply fails json.loads and the function returns None, so the session is skipped, not stored partially."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "benchmarks/longmemeval_bench.py:2431",
+    "note": "Single attempt; any exception returns None."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "benchmarks/longmemeval_bench.py:2414",
+    "note": "max_tokens=200; takes effect, a little tight for topics plus summary but a cut-off becomes None."
+   }
+  },
+  {
+   "binding": "longmemeval_bench.llm_rerank: Anthropic branch (/v1/messages)",
+   "file": "benchmarks/longmemeval_bench.py",
+   "line": 2844,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "benchmarks/longmemeval_bench.py:2841",
+    "note": "One-shot rerank prompt of ten 500-character sessions; under the minimum cacheable length."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "benchmarks/longmemeval_bench.py:2870",
+    "note": "No usage read; eval script."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "benchmarks/longmemeval_bench.py:2870",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "benchmarks/longmemeval_bench.py:2870",
+    "note": "stop_reason not read; max_tokens is 8 and the answer is a number."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "benchmarks/longmemeval_bench.py:2881",
+    "note": "Retries only on socket timeout, 3 attempts."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "benchmarks/longmemeval_bench.py:2844",
+    "note": "max_tokens=8; takes effect."
+   }
+  },
+  {
+   "binding": "longmemeval_bench.llm_rerank: ollama / OpenAI-compatible branch (/v1/chat/completions)",
+   "file": "benchmarks/longmemeval_bench.py",
+   "line": 2832,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "benchmarks/longmemeval_bench.py:2828",
+    "note": "Local or cloud Ollama endpoint; automatic prefix cache, no marker."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "benchmarks/longmemeval_bench.py:2868",
+    "note": "No usage read; eval script."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "benchmarks/longmemeval_bench.py:2868",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "benchmarks/longmemeval_bench.py:2868",
+    "note": "finish_reason not read; same fallback to a cut-off 'reasoning' trace as the LoCoMo copy.",
+    "note_ref": "Rerank treats a cut-off reasoning trace as the model's pick"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "benchmarks/longmemeval_bench.py:2881",
+    "note": "Retries only on socket timeout, 3 attempts."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "benchmarks/longmemeval_bench.py:2832",
+    "note": "max_tokens=1024; takes effect."
+   }
+  },
+  {
+   "binding": "test_ninfer_qwen27b.call_ninfer_chat: /v1/chat/completions tool-call eval",
+   "file": "benchmarks/test_ninfer_qwen27b.py",
+   "line": 47,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "benchmarks/test_ninfer_qwen27b.py:47",
+    "note": "Local self-hosted engine with automatic prefix cache; no marker in the API; a short test-case prompt."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "benchmarks/test_ninfer_qwen27b.py:47",
+    "note": "Reads timing only (_elapsed_sec); no token counter in the harness."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "benchmarks/test_ninfer_qwen27b.py:47",
+    "note": "No token counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "benchmarks/test_ninfer_qwen27b.py:47",
+    "note": "Stop reason not read; a harness scoring whether the model calls the right tool, where a cut-off call counts as a miss."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "benchmarks/test_ninfer_qwen27b.py:47",
+    "note": "Single attempt per request despite the name; the function does no retry."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "benchmarks/test_ninfer_qwen27b.py:47",
+    "note": "No output cap sent; engine default."
+   }
+  },
+  {
+   "binding": "test_ollama_ornith_routine.call_ollama_chat: Ollama /api/chat tool-call eval",
+   "file": "benchmarks/test_ollama_ornith_routine.py",
+   "line": 356,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "benchmarks/test_ollama_ornith_routine.py:356",
+    "note": "Local self-hosted engine with automatic prefix cache; no marker in the API; a short test-case prompt."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "benchmarks/test_ollama_ornith_routine.py:356",
+    "note": "Reads timing only (_elapsed_sec); no token counter in the harness."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "benchmarks/test_ollama_ornith_routine.py:356",
+    "note": "No token counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "benchmarks/test_ollama_ornith_routine.py:356",
+    "note": "Stop reason not read; a harness scoring whether the model calls the right tool, where a cut-off call counts as a miss."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "benchmarks/test_ollama_ornith_routine.py:356",
+    "note": "Single attempt per request despite the name; the function does no retry."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "benchmarks/test_ollama_ornith_routine.py:356",
+    "note": "No output cap sent; engine default."
+   }
+  },
+  {
+   "binding": "test_ollama_medical_private_palace.call_ollama: Ollama /api/chat tool-call eval",
+   "file": "benchmarks/test_ollama_medical_private_palace.py",
+   "line": 331,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "benchmarks/test_ollama_medical_private_palace.py:331",
+    "note": "Local self-hosted engine with automatic prefix cache; no marker in the API; a short test-case prompt."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "benchmarks/test_ollama_medical_private_palace.py:331",
+    "note": "Reads timing only (_elapsed_sec); no token counter in the harness."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "benchmarks/test_ollama_medical_private_palace.py:331",
+    "note": "No token counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "benchmarks/test_ollama_medical_private_palace.py:331",
+    "note": "Stop reason not read; a harness scoring whether the model calls the right tool, where a cut-off call counts as a miss."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "benchmarks/test_ollama_medical_private_palace.py:331",
+    "note": "Single attempt per request despite the name; the function does no retry."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "benchmarks/test_ollama_medical_private_palace.py:331",
+    "note": "No output cap sent; engine default."
+   }
+  },
+  {
+   "binding": "test_ollama_high_sensitivity.call_ollama_with_retry: Ollama /api/chat tool-call eval",
+   "file": "benchmarks/test_ollama_high_sensitivity.py",
+   "line": 314,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "benchmarks/test_ollama_high_sensitivity.py:314",
+    "note": "Local self-hosted engine with automatic prefix cache; no marker in the API; a short test-case prompt."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "benchmarks/test_ollama_high_sensitivity.py:314",
+    "note": "Reads timing only (_elapsed_sec); no token counter in the harness."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "benchmarks/test_ollama_high_sensitivity.py:314",
+    "note": "No token counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "benchmarks/test_ollama_high_sensitivity.py:314",
+    "note": "Stop reason not read; a harness scoring whether the model calls the right tool, where a cut-off call counts as a miss."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "benchmarks/test_ollama_high_sensitivity.py:314",
+    "note": "Single attempt per request despite the name; the function does no retry."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "benchmarks/test_ollama_high_sensitivity.py:314",
+    "note": "No output cap sent; engine default."
+   }
+  },
+  {
+   "binding": "model_eval.translate_datasets.translate: Ollama /api/generate (stream)",
+   "file": "benchmarks/model_eval/translate_datasets.py",
+   "line": 82,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "benchmarks/model_eval/translate_datasets.py:90",
+    "note": "Local Ollama, automatic prefix cache, no marker; the system prompt is fixed first."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "benchmarks/model_eval/translate_datasets.py:108",
+    "note": "No usage read; dataset translation helper."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "benchmarks/model_eval/translate_datasets.py:108",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "benchmarks/model_eval/translate_datasets.py:108",
+    "note": "done_reason not read; a cut-off translation is accepted as the translation (loop ends at done), with no length check. Dataset tooling for an eval, low impact."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "benchmarks/model_eval/translate_datasets.py:125",
+    "note": "Up to 3 attempts on exception, per the docstring; exceptions only, not truncations."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "benchmarks/model_eval/translate_datasets.py:93",
+    "note": "No num_predict; engine default."
+   }
+  },
+  {
+   "binding": "model_eval.metrics.embed_text: Ollama /api/embeddings",
+   "file": "benchmarks/model_eval/metrics.py",
+   "line": 238,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Embedding call for open-set scoring; no generation, no usage and no output cap to check."
+  },
+  {
+   "binding": "convomem_bench dataset download (urlopen, HuggingFace file listing)",
+   "file": "benchmarks/convomem_bench.py",
+   "line": 97,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Fetches a dataset file listing, not a model request; no messages or provider."
+  },
+  {
+   "binding": "corpus_origin model-name patterns (gpt-4o, o3, gemini-1.5 and others)",
+   "file": "mempalace/corpus_origin.py",
+   "line": 76,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Strings in a detection list matched against user text to spot AI-chat exports; never sent as a model id, so the retirement scan hits are not model defaults."
+  },
+  {
+   "binding": "mempalace hub_client / transport / qdrant / update_awareness HTTP clients",
+   "file": "mempalace/transport.py",
+   "line": 101,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "MemPalace's own hub, vector-store and update-check HTTP, with no prompt or model field."
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "closet-trunc-retry",
+   "terms": "closet_llm,finish_reason,max_tokens truncat,retry",
+   "files": [
+    "mempalace/closet_llm.py",
+    "mempalace/llm_client.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1404",
+    "pr#937",
+    "pr#2924",
+    "pr#2156",
+    "pr#2151",
+    "pr#2628",
+    "pr#3100",
+    "pr#1107",
+    "pr#1286",
+    "pr#1377"
+   ],
+   "pr_file_hits": [
+    "#2996",
+    "#2973"
+   ],
+   "coverage": "issues 13, prs 1500, discussions 69, commits 300, capped=True"
+  },
+  {
+   "finding": "closet-usage-failed",
+   "terms": "closet_llm usage,token count,cost,cached_tokens",
+   "files": [
+    "mempalace/closet_llm.py"
+   ],
+   "before": null,
+   "matches": [
+    "discussion#1258",
+    "pr#609",
+    "discussion#765",
+    "pr#1040",
+    "pr#1480",
+    "discussion#1659",
+    "pr#1110",
+    "pr#1922",
+    "pr#1903",
+    "pr#2165"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 13, prs 1500, discussions 69, commits 300, capped=True"
+  },
+  {
+   "finding": "rerank-trunc-pick",
+   "terms": "llm-rerank,reasoning,locomo rerank,longmemeval rerank",
+   "files": [
+    "benchmarks/locomo_bench.py",
+    "benchmarks/longmemeval_bench.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#2645",
+    "discussion#1258",
+    "pr#2163",
+    "pr#2924",
+    "commit#cd385723",
+    "commit#e6440560",
+    "pr#1347",
+    "discussion#1870",
+    "pr#1033",
+    "pr#1973"
+   ],
+   "pr_file_hits": [
+    "#2502",
+    "#2860",
+    "#777"
+   ],
+   "coverage": "issues 13, prs 1500, discussions 69, commits 300, capped=True"
+  }
+ ]
+}

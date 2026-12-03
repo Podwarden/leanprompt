@@ -1,0 +1,946 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 3500,
+  "output_tokens": 700
+ },
+ "findings": [
+  {
+   "id": "openrouter-claude-cache",
+   "rule": "LP-PC-01",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py",
+   "line": 1318,
+   "saves": "prefill",
+   "severity": "high",
+   "share": 0.65,
+   "tokens_per_1k": {
+    "uncached": 2400000,
+    "cache_write": 120000
+   },
+   "reach": "only deployments with provider openrouter routed to a Claude model",
+   "quote": "\"messages\": [dict(message) for message in messages],",
+   "problem": "The OpenAI-compatible provider sends messages as plain strings and never sends cache_control. OpenRouter documents that Anthropic models need an explicit cache_control on a content block, so a Claude model routed through the openrouter provider re-reads the whole extraction system prompt at full price on every call, while the anthropic and litellm providers mark it.",
+   "change": "For the openrouter provider (or openai pointed at openrouter.ai) with an anthropic/ model, wrap the system message as one text part with cache_control ephemeral, as litellm_llm._with_cached_system already does, and let caches_marked_prefix() return true for it so reflect's turn-history marking applies too.",
+   "why": "Retain extraction sends about 2,400 system-prompt tokens (estimate, 9,497 characters) on each chunk, repeated within seconds, so every call after the first could read them at the cached price.",
+   "estimate": "about 2.4M prompt tokens per 1,000 calls not served from cache (estimate)",
+   "assumptions": "the deployment uses openrouter with a Claude model; system prompt about 2,400 tokens (characters / 4), above the 512-token minimum for current Claude models on the captured page; roughly 1 call in 20 writes the cache; share assumes retain-like calls of about 3,500 prompt tokens",
+   "verify": "On two retain calls a minute apart through OpenRouter, usage.prompt_tokens_details.cached_tokens rises from 0 to about the system prompt size."
+  },
+  {
+   "id": "anthropic-max-tokens",
+   "rule": "LP-GE-05",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py",
+   "line": 517,
+   "saves": "both",
+   "severity": "high",
+   "share_prefill": 0.0003,
+   "share_output": 0.04,
+   "status": "frequency-unknown",
+   "confirm": "how often an Anthropic retain or reflect reply stops with stop_reason max_tokens, from the provider logs or the trace spans",
+   "tokens_per_1k": {
+    "prompt": 960,
+    "output": 25600
+   },
+   "quote": "except json.JSONDecodeError as e:",
+   "problem": "When an Anthropic reply is cut off at max_tokens, the provider reads the stop reason only for the trace span, so a cut-off JSON reply fails to parse and the identical request is sent again up to max_retries+1 times, each time paying for a reply up to the cap. Retain's split-the-chunk recovery waits for OutputTooLongError, which this provider never raises.",
+   "change": "Raise OutputTooLongError when response.stop_reason is max_tokens (the same way openai_compatible_llm.py:497 and openai_responses_llm.py:308 do) before the parse and retry path, so retain splits the chunk and the closing reflect call resamples once.",
+   "why": "Each identical resend of a capped reply costs up to 64,000 output tokens, and the chunk still fails because the cut-off is not recognised as a size problem.",
+   "estimate": "about 25,600 output tokens per 1,000 calls (estimate)",
+   "assumptions": "one capped reply per 10,000 calls; 4 attempts of up to the 64,000 default cap; about 700 output tokens per average call; prompt resend about 3,200 tokens x 3",
+   "verify": "With a small max_completion_tokens, one Anthropic retain call makes one request then splits, instead of four identical requests."
+  }
+ ],
+ "notes": [
+  {
+   "title": "Anthropic max_tokens stop is never raised as OutputTooLongError",
+   "rule": "LP-GE-12",
+   "severity": "high",
+   "finding": "anthropic-max-tokens",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py",
+   "line": 485,
+   "quote": "finish_reason = response.stop_reason if hasattr(response, \"stop_reason\") else None",
+   "problem": "stop_reason is read only to label the trace span. A cut-off reply with no response_format is returned as a complete answer, and the other providers raise OutputTooLongError for the same signal (litellm_llm.py:424, openai_compatible_llm.py:497, openai_responses_llm.py:308).",
+   "change": "Check stop_reason == 'max_tokens' next to _raise_on_refusal and raise OutputTooLongError.",
+   "verify": "A call with a tiny max_completion_tokens raises OutputTooLongError instead of returning cut text."
+  },
+  {
+   "title": "Default model gpt-5-nano of the default openai provider is scheduled for shutdown on 2026-12-11",
+   "rule": "LP-GE-13",
+   "severity": "medium",
+   "file": "hindsight-api-slim/hindsight_api/config.py",
+   "line": 1347,
+   "quote": "\"openai\": \"gpt-5-nano\",",
+   "problem": "PROVIDER_DEFAULT_MODELS names gpt-5-nano for openai and litellm (also DEFAULT_LLM_MODEL and the requesty default openai/gpt-5-nano). OpenAI's deprecations page, checked on 2026-11-28, lists gpt-5-nano with shutdown Dec 11, 2026 and gpt-6-luna as the replacement, so an install that sets no model stops working after that date.",
+   "change": "Move the openai, litellm, requesty and global defaults to a model not on the deprecation list (the repo already uses gpt-6-luna for chatgpt).",
+   "verify": "Start with only HINDSIGHT_API_LLM_PROVIDER=openai and an API key set after 2026-12-11: the default model answers."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "AnthropicLLM.call (Messages API, direct)",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py",
+   "line": 321,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py:150",
+    "note": "cache_control ephemeral on the system block, and on a second block for a prompt-injected schema"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py:109",
+    "note": "input_tokens + cache_read + cache_creation, which is the total input the page defines",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py:111",
+    "note": "cache reads go to cached_tokens; cache writes are folded into input_tokens and not counted apart"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py:485",
+    "note": "stop_reason is read only for the trace span; only refusal/content_filter are acted on, max_tokens is not",
+    "finding": "anthropic-max-tokens",
+    "note_ref": "Anthropic max_tokens stop is never raised as OutputTooLongError"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py:517",
+    "note": "a JSONDecodeError (what a cut-off JSON reply produces) re-sends the same call_params up to max_retries+1 times",
+    "finding": "anthropic-max-tokens"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py:400",
+    "note": "max_tokens is sent on every call; default 64000 when the caller passes none"
+   }
+  },
+  {
+   "binding": "AnthropicLLM batch (_translate_batch_body)",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py",
+   "line": 616,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py:627",
+    "note": "same system block markers as the sync path, per the code comment"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py:674",
+    "note": "batch results go through _usage_from_anthropic_response (same sum)",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py:682",
+    "note": "cached_tokens forwarded on each BatchResult"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py:672",
+    "note": "batch message stop_reason is not read; same gap as the sync path",
+    "finding": "anthropic-max-tokens"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py:686",
+    "note": "submit_batch sends each request once; retry belongs to the caller"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py:646",
+    "note": "max_completion_tokens mapped to max_tokens, default 64000"
+   }
+  },
+  {
+   "binding": "OpenAICompatibleLLM.call (openai, groq, ollama, lmstudio, openrouter, deepseek, minimax and others)",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py",
+   "line": 913,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py:1318",
+    "note": "OpenAI caches automatically (openai fact), and a prompt_cache_key is sent for openai.com hosts; but an OpenRouter route to a Claude model needs cache_control and the messages go out as plain strings",
+    "finding": "openrouter-claude-cache"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py:566",
+    "note": "prompt_tokens (includes cached reads) plus separate cached_tokens; no double count",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py:570",
+    "note": "prompt_tokens_details.cached_tokens forwarded; cache_write_tokens (reported by OpenRouter) is not"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py:497",
+    "note": "finish_reason length raises OutputTooLongError; content_filter and error handled"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py:1431",
+    "note": "bounded by max_retries+1; a length stop is raised before the retry path, so identical resends of a cut-off reply are avoided"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py:1332",
+    "note": "max_completion_tokens mapped to the provider's parameter name; reasoning models floored at 16000"
+   }
+  },
+  {
+   "binding": "OpenAICompatibleLLM Ollama native path (/api/chat)",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py",
+   "line": 1878,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py:1878",
+    "note": "local Ollama server; no provider cache marker exists"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py:1979",
+    "note": "self-hosted engine, no billed cache tokens"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py:1979",
+    "note": "self-hosted engine reports no cache counters here"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py:1878",
+    "note": "done_reason length raises OutputTooLongError"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py:1836",
+    "note": "bounded by max_retries+1"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py:1813",
+    "note": "the cap is sent as options num_predict and a length stop is detected"
+   }
+  },
+  {
+   "binding": "OpenAIResponsesLLM (Responses API)",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/openai_responses_llm.py",
+   "line": 175,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_responses_llm.py:290",
+    "note": "OpenAI caches automatically (openai fact)"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_responses_llm.py:290",
+    "note": "input_tokens already includes cached reads; cached_tokens read from input_tokens_details",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_responses_llm.py:290",
+    "note": "cached_tokens forwarded"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_responses_llm.py:308",
+    "note": "incomplete with max_output_tokens raises OutputTooLongError"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_responses_llm.py:383",
+    "note": "bounded by max_retries+1"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_responses_llm.py:491",
+    "note": "max_output_tokens sent; reasoning models floored at 16000"
+   }
+  },
+  {
+   "binding": "ChatGPTLLM (ChatGPT plan, subclass of Responses)",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/chatgpt_llm.py",
+   "line": 156,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/chatgpt_llm.py:58",
+    "note": "prompt_cache_retention is in the route's unsupported list; caching is automatic on the OpenAI side"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/chatgpt_llm.py:156",
+    "note": "subscription plan route, no per-token billing; usage accounting inherited from OpenAIResponsesLLM"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/chatgpt_llm.py:156",
+    "note": "inherited from OpenAIResponsesLLM, which forwards the cached count"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/chatgpt_llm.py:266",
+    "note": "max_output_tokens and content_filter mapped to errors"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/chatgpt_llm.py:156",
+    "note": "inherits the bounded loop of OpenAIResponsesLLM"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/chatgpt_llm.py:52",
+    "note": "max_output_tokens is on the route's unsupported list, so a cap cannot be sent; stated in code"
+   }
+  },
+  {
+   "binding": "GeminiLLM (Gemini API and Vertex AI, with GeminiCacheManager)",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/gemini_llm.py",
+   "line": 198,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/gemini_cache.py:243",
+    "note": "explicit CachedContent handle with fall back to an uncached call"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/gemini_llm.py:546",
+    "note": "prompt_token_count and cached_content_token_count are read; the gemini facts in the store are NOT PROOF (page script-rendered), so no yes/no is claimed"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/gemini_llm.py:549",
+    "note": "cached_content_token_count forwarded as cached tokens, thoughts separately"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/gemini_llm.py:583",
+    "note": "MAX_TOKENS is only logged and the cut text returned; a deliberate choice documented in openai_compatible_llm.py next to its length check (#3365), so not raised as a finding"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/gemini_llm.py:485",
+    "note": "bounded by max_retries+1; invalid JSON re-asked with schema guidance"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/gemini_llm.py:365",
+    "note": "max_completion_tokens mapped to max_output_tokens"
+   }
+  },
+  {
+   "binding": "LiteLLMLLM (Bedrock, Vertex, others) and LiteLLMRouterLLM (litellm_router_llm.py:52)",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/litellm_llm.py",
+   "line": 136,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/litellm_llm.py:132",
+    "note": "cache_control on the system part when the model name contains claude (override setting)"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/litellm_llm.py:86",
+    "note": "visible_token_usage: OpenAI-shaped prompt_tokens (cached included) with cached and reasoning split out",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/litellm_llm.py:86",
+    "note": "cached_tokens forwarded"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/litellm_llm.py:424",
+    "note": "finish_reason length raises OutputTooLongError"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/litellm_llm.py:395",
+    "note": "bounded by max_retries+1"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/litellm_llm.py:240",
+    "note": "cap sent through _cap_max_completion_tokens"
+   }
+  },
+  {
+   "binding": "FireworksLLM and NousLLM (subclasses of OpenAICompatibleLLM)",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/fireworks_llm.py",
+   "line": 70,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/fireworks_llm.py:70",
+    "note": "Fireworks caches automatically per its docs and no OpenRouter-Claude route applies; inherits the chat path"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/fireworks_llm.py:70",
+    "note": "inherits OpenAICompatibleLLM usage reading; no Anthropic or OpenAI fact applies to these hosts"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/fireworks_llm.py:70",
+    "note": "inherited from OpenAICompatibleLLM, which forwards cached_tokens"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py:497",
+    "note": "inherited length handling"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py:1431",
+    "note": "inherited bounded loop"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py:1332",
+    "note": "inherited cap"
+   }
+  },
+  {
+   "binding": "LlamaCppLLM (built-in llama.cpp, delegates to OpenAICompatibleLLM)",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/llamacpp_llm.py",
+   "line": 305,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/llamacpp_llm.py:305",
+    "note": "local llama.cpp server; no provider cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/llamacpp_llm.py:305",
+    "note": "local engine; no billed cache tokens"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/llamacpp_llm.py:305",
+    "note": "local engine, no cache counters"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/llamacpp_llm.py:444",
+    "note": "delegated call keeps the length check"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/llamacpp_llm.py:444",
+    "note": "delegated bounded loop"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/llamacpp_llm.py:444",
+    "note": "max_completion_tokens passed to the delegate"
+   }
+  },
+  {
+   "binding": "ClaudeCodeLLM (Claude Agent SDK / CLI)",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/claude_code_llm.py",
+   "line": 219,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/claude_code_llm.py:219",
+    "note": "the CLI manages its own prompt caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/claude_code_llm.py:68",
+    "note": "input_tokens + cache_read + cache_creation, same total as the Anthropic fact",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/claude_code_llm.py:74",
+    "note": "cache reads forwarded as cached_tokens"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/claude_code_llm.py:557",
+    "note": "the SDK returns text with no stop reason; finish_reason is passed as None"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/claude_code_llm.py:465",
+    "note": "bounded by max_retries+1"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/claude_code_llm.py:377",
+    "note": "the cap is ignored by the Claude Agent SDK, stated in the docstring"
+   }
+  },
+  {
+   "binding": "CodexLLM (Codex OAuth, Responses stream)",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/codex_llm.py",
+   "line": 325,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/codex_llm.py:665",
+    "note": "prompt_cache_key derived from the messages so one operation shares a cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/codex_llm.py:291",
+    "note": "subscription route; usage block read and input_tokens already includes the cached prefix per code comment"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/codex_llm.py:291",
+    "note": "subscription route, no per-token billing"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/codex_llm.py:256",
+    "note": "response.incomplete read from the stream"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/codex_llm.py:688",
+    "note": "manual bounded attempt loop"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/codex_llm.py:597",
+    "note": "max_completion_tokens accepted but the Codex route takes no output cap"
+   }
+  },
+  {
+   "binding": "CursorLLM and AntigravityLLM (cursor-agent / agy CLIs; antigravity_llm.py:113)",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/cursor_llm.py",
+   "line": 237,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/cursor_llm.py:237",
+    "note": "CLI subscription, caching is the CLI's"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/cursor_llm.py:423",
+    "note": "the CLI usage block read here has only input and output tokens; no provider fact applies to the CLI"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/cursor_llm.py:423",
+    "note": "no cache field is read from the CLI result"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/cursor_llm.py:374",
+    "note": "the CLI result carries no stop reason; finish_reason is a constant 'stop'"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/cursor_llm.py:415",
+    "note": "bounded by max_retries+1; policy refusals not retried"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/cursor_llm.py:393",
+    "note": "max_completion_tokens accepted but never sent to the CLI"
+   }
+  },
+  {
+   "binding": "GitHubCopilotLLM (Copilot SDK)",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/github_copilot_llm.py",
+   "line": 370,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/github_copilot_llm.py:370",
+    "note": "Copilot service manages caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/github_copilot_llm.py:79",
+    "note": "cache_read_tokens summed into cached_tokens; subscription route with no per-token fact in the store"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/github_copilot_llm.py:583",
+    "note": "cached_tokens forwarded"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/github_copilot_llm.py:588",
+    "note": "content_filter handled; finish_reason carried"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/github_copilot_llm.py:558",
+    "note": "bounded by max_retries+1"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/github_copilot_llm.py:546",
+    "note": "max_completion_tokens accepted but not sent to the SDK"
+   }
+  },
+  {
+   "binding": "XaiOAuthLLM (xAI OAuth chat)",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/xai_oauth_llm.py",
+   "line": 348,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/xai_oauth_llm.py:576",
+    "note": "x-grok-conv-id affinity header from cache_affinity_id"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/xai_oauth_llm.py:266",
+    "note": "prompt_tokens (OpenAI-shaped, cached included) with cached split out",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/xai_oauth_llm.py:261",
+    "note": "prompt_tokens_details.cached_tokens forwarded"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/xai_oauth_llm.py:896",
+    "note": "finish_reason read; content_filter handled"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/xai_oauth_llm.py:736",
+    "note": "bounded by max_retries+1"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/xai_oauth_llm.py:641",
+    "note": "max_tokens sent"
+   }
+  },
+  {
+   "binding": "LLMProvider.call_with_tools (schema-held tool loop, tools_via_schema)",
+   "file": "hindsight-api-slim/hindsight_api/engine/llm_wrapper.py",
+   "line": 1670,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/providers/tools_via_schema.py:406",
+    "note": "cache_control on the end of the shared turn request when the provider caches a marked prefix (anthropic and litellm Claude only)",
+    "note_ref": "openrouter Claude is not covered"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/llm_wrapper.py:1729",
+    "note": "usage is summed from the underlying provider call"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/llm_wrapper.py:1729",
+    "note": "inherited from the underlying provider call"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/llm_wrapper.py:1761",
+    "note": "OutputTooLongError on the held reply gets one more sample; Anthropic never raises it",
+    "finding": "anthropic-max-tokens"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/llm_wrapper.py:1761",
+    "note": "one re-sample after a token-cap stop; bounded"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "hindsight-api-slim/hindsight_api/engine/llm_wrapper.py:1754",
+    "note": "max_completion_tokens passed through"
+   }
+  },
+  {
+   "binding": "Embeddings family (OpenAI, Cohere, TEI, NVIDIA, LiteLLM, Gemini, local)",
+   "file": "hindsight-api-slim/hindsight_api/engine/embeddings.py",
+   "line": 990,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "embedding requests carry no chat prompt: no cache marker, stop reason or generation cap applies"
+  },
+  {
+   "binding": "Cross-encoder / reranker family (Cohere, TEI, ZeroEntropy, SiliconFlow, NVIDIA, LiteLLM)",
+   "file": "hindsight-api-slim/hindsight_api/engine/cross_encoder.py",
+   "line": 859,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "rerank requests are scored pairs, not generation: no cache marker, stop reason or output cap applies"
+  },
+  {
+   "binding": "MockLLM and NoneLLM",
+   "file": "hindsight-api-slim/hindsight_api/engine/providers/mock_llm.py",
+   "line": 32,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "test double and a null provider; they send no request to any provider"
+  },
+  {
+   "binding": "MarkItDown image OCR client (OpenAI sync client)",
+   "file": "hindsight-api-slim/hindsight_api/engine/parsers/markitdown.py",
+   "line": 194,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/parsers/markitdown.py:194",
+    "note": "one-shot image caption call; no shared prefix large enough to cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/parsers/markitdown.py:194",
+    "note": "the client is handed to the markitdown library, which reads the answer; no app counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/parsers/markitdown.py:194",
+    "note": "the app keeps no counter for this call"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/parsers/markitdown.py:194",
+    "note": "the library, not the app, reads the reply"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/parsers/markitdown.py:194",
+    "note": "the library owns retries"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "hindsight-api-slim/hindsight_api/engine/parsers/markitdown.py:194",
+    "note": "no cap is set by the app"
+   }
+  },
+  {
+   "binding": "System-eval judge (google-genai generate_content)",
+   "file": "hindsight-system-evals/hindsight_system_evals/judge.py",
+   "line": 104,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "hindsight-system-evals/hindsight_system_evals/judge.py:104",
+    "note": "short one-shot grading prompts, below any cache size; eval-only"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "hindsight-system-evals/hindsight_system_evals/judge.py:104",
+    "note": "the app keeps no counter for this call"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "hindsight-system-evals/hindsight_system_evals/judge.py:104",
+    "note": "the app keeps no counter for this call"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "hindsight-system-evals/hindsight_system_evals/judge.py:115",
+    "note": "a reply that cannot be parsed is returned as a failing verdict, so a cut-off reply fails closed"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "hindsight-system-evals/hindsight_system_evals/judge.py:104",
+    "note": "no retry here"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "hindsight-system-evals/hindsight_system_evals/judge.py:104",
+    "note": "no cap set; eval-only"
+   }
+  },
+  {
+   "binding": "generate_changelog (OpenAI beta.chat.completions.parse)",
+   "file": "hindsight-dev/hindsight_dev/generate_changelog.py",
+   "line": 748,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "hindsight-dev/hindsight_dev/generate_changelog.py:748",
+    "note": "maintainer release tool, run once per release"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "hindsight-dev/hindsight_dev/generate_changelog.py:748",
+    "note": "no counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "hindsight-dev/hindsight_dev/generate_changelog.py:748",
+    "note": "no counter"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "hindsight-dev/hindsight_dev/generate_changelog.py:748",
+    "note": "the SDK parse call raises on a length stop"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "hindsight-dev/hindsight_dev/generate_changelog.py:748",
+    "note": "no retry loop"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "hindsight-dev/hindsight_dev/generate_changelog.py:752",
+    "note": "max_completion_tokens=RESPONSE_TOKEN_BUDGET sent"
+   }
+  },
+  {
+   "binding": "hindsight-litellm integration (memory injected into the caller's request)",
+   "file": "hindsight-integrations/litellm/hindsight_litellm/callbacks.py",
+   "line": 332,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "hindsight-integrations/litellm/hindsight_litellm/callbacks.py:347",
+    "note": "default injection_mode appends recalled memory to the system message, so the per-query text sits before the history; PREPEND_USER mode exists as the alternative. Weighed and left out of the post as a documented design choice"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "hindsight-integrations/litellm/hindsight_litellm/callbacks.py:332",
+    "note": "the integration forwards the caller's own request; no app counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "hindsight-integrations/litellm/hindsight_litellm/callbacks.py:332",
+    "note": "the app keeps no counter for this call"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "hindsight-integrations/litellm/hindsight_litellm/callbacks.py:332",
+    "note": "the caller's request, not an app-owned call"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "hindsight-integrations/litellm/hindsight_litellm/callbacks.py:332",
+    "note": "no retry added"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "hindsight-integrations/litellm/hindsight_litellm/callbacks.py:332",
+    "note": "no cap set by the integration"
+   }
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "openrouter-claude-cache",
+   "terms": "openrouter cache_control,openrouter prompt cache,openrouter anthropic cache,cache_control",
+   "files": [
+    "hindsight-api-slim/hindsight_api/engine/providers/openai_compatible_llm.py"
+   ],
+   "before": null,
+   "matches": [
+    "issue#6357",
+    "issue#6187",
+    "issue#6348",
+    "pr#6671"
+   ],
+   "pr_file_hits": [
+    "#7177",
+    "#7104",
+    "#7095",
+    "#7099",
+    "#6908"
+   ],
+   "coverage": "issues 816, prs 1500, discussions 120, commits 300, capped=True"
+  },
+  {
+   "finding": "anthropic-max-tokens",
+   "terms": "anthropic max_tokens stop_reason,anthropic truncated,anthropic OutputTooLongError,anthropic output too long split",
+   "files": [
+    "hindsight-api-slim/hindsight_api/engine/providers/anthropic_llm.py"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#7177",
+    "#7104"
+   ],
+   "coverage": "issues 816, prs 1500, discussions 120, commits 300, capped=True"
+  },
+  {
+   "finding": "gemini-max-tokens",
+   "terms": "gemini MAX_TOKENS,gemini truncated,json_repair truncated,truncated reply accepted,finish_reason length",
+   "files": [
+    "hindsight-api-slim/hindsight_api/engine/providers/gemini_llm.py"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#7177",
+    "#7104"
+   ],
+   "coverage": "issues 816, prs 1500, discussions 120, commits 300, capped=True"
+  },
+  {
+   "finding": "default-model-gpt-5-nano",
+   "terms": "gpt-5-nano,default model deprecated,gpt-5-nano deprecation,gpt-6-luna default",
+   "files": [
+    "hindsight-api-slim/hindsight_api/config.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#6102",
+    "pr#6589",
+    "issue#6600"
+   ],
+   "pr_file_hits": [
+    "#7180",
+    "#7059",
+    "#7121",
+    "#7112",
+    "#7096",
+    "#6989"
+   ],
+   "coverage": "issues 816, prs 1500, discussions 120, commits 300, capped=True"
+  },
+  {
+   "finding": "litellm-memory-injection",
+   "terms": "litellm injection system message cache,memory injection prompt cache,prepend_user cache",
+   "files": [
+    "hindsight-integrations/litellm/hindsight_litellm/callbacks.py"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#7194"
+   ],
+   "coverage": "issues 816, prs 1500, discussions 120, commits 300, capped=True"
+  }
+ ]
+}

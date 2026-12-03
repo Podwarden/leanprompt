@@ -1,0 +1,18 @@
+repo: https://github.com/CherryHQ/cherry-studio
+visibility: public
+commit: fbe65670ecba753ec0e95fc90a3df12e75e47d81
+leanprompt: 0.1.0-dev.17
+date: 2026-12-03
+status: notified
+maintainer:
+  issue: https://github.com/CherryHQ/cherry-studio/issues/26400
+headline: "A chat reply cut off at the output limit is saved as a finished answer"
+subtitle: "A desktop AI client for many providers; its agent runtimes and compaction already treat a cut-off reply as an error."
+kind: Cut-off answer
+figure:
+  label: no token figure; how often a reply is cut off is not known
+diagram:
+  app: "Chat, translate and mini-apps"
+  cap: "Max tokens, a host default or the model's limit"
+  then: "Saved as success, shown as complete"
+  wrong: "finishReason is held back only to check tool errors"

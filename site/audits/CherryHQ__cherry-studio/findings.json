@@ -1,0 +1,857 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 6000,
+  "output_tokens": 500
+ },
+ "findings": [
+  {
+   "id": "title-input",
+   "rule": "LP-GE-08",
+   "file": "src/main/services/TopicNamingService.ts",
+   "line": 217,
+   "saves": "both",
+   "severity": "low",
+   "share_prefill": 0.0075,
+   "share_output": 0,
+   "status": "size-unknown",
+   "confirm": "the length in tokens of the first user message plus first reply across a sample of real topics",
+   "tokens_per_1k": {
+    "prompt": 45000
+   },
+   "quote": "mainText: cleanMarkdownImages(userText),",
+   "problem": "The automatic title call sends the whole first user message and the whole reply, with no length limit, to the user's default chat model. The sibling note-title call cuts its input to 2,000 characters and the language-detect call to 100 tokens, so this path is the odd one out. The manual rename path in the renderer also sends the last five messages in full.",
+   "change": "Cut each message's text to about 2,000 characters before building the title prompt, in TopicNamingService.ts (lines 217 and 222, and 326 and 327 for agent sessions) and in aiGeneration.ts (line 52), the way fetchNoteSummary already does. Optionally also send a small output cap for these calls.",
+   "why": "A title is about 10 words, but a pasted document or a long first reply is paid for as input on the default model for every new conversation, with no cache to help because the text is new each time.",
+   "estimate": "about 45,000 prompt tokens per 1,000 calls (estimate)",
+   "assumptions": "one title call per 10 app calls; 15 percent of first exchanges exceed the cap, by 3,000 tokens on average; average call 6,000 prompt and 500 output tokens. All three figures are assumed, not read from code.",
+   "verify": "Start a topic with a 20,000-token paste. The title request's input tokens in the usage record drop from about 20,000 to about 1,000 and the title is unchanged."
+  }
+ ],
+ "notes": [
+  {
+   "title": "A reply cut off at the output limit is saved as a finished answer in chat",
+   "rule": "LP-GE-12",
+   "severity": "high",
+   "file": "src/main/ai/streamManager/listeners/PersistenceListener.ts",
+   "line": 69,
+   "quote": "return this.persistAssistant(result.finalMessage, 'success', result.runtimeTiming, result)",
+   "problem": "For ordinary chat, translate and the mini-app stream, nothing reads the finish reason. The stream manager only looks for error chunks (pipeStreamLoop.ts:83) and onDone saves the reply as success. A reply that stopped at the output limit (finishReason length) is shown and stored as complete. The agent runtimes already turn the same condition into the output_token_limit_reached message (nativeSubmission.ts:80-84), and the compaction call throws on it (middleware.ts:361).",
+   "change": "Where the finish chunk is held and committed in Agent.ts (line 436), keep its finishReason, and when it is length fail the turn with the existing output_token_limit_reached error, or store a truncated flag the UI can show with a Continue action.",
+   "why": "The user cannot tell a cut-off answer from a finished one. Reasoning models can spend the whole limit on thinking and leave a short or empty answer. The limit is hit when a user turns on the Max tokens setting (its default value is 4096) or when a host applies its own default.",
+   "verify": "Set Max tokens to 50 on an assistant and ask for a long answer. Today the message is saved as success; after the change it shows the limit error or a truncated marker."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "Chat stream via AI SDK (hosted providers, Anthropic Messages endpoint)",
+   "file": "src/main/ai/runtime/aiSdk/Agent.ts",
+   "line": 383,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "src/main/ai/runtime/aiSdk/params/features/anthropicCache.ts:258",
+    "note": "cacheControl markers on tools, the system message and the last 2 messages, up to 4 breakpoints; skipped when the assistant prompt holds {{time}} or {{datetime}} (a documented trade-off pinned by tests)"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:35",
+    "note": "records inputTokens.total plus noCache, cacheRead and cacheWrite from the SDK's nested usage; the total already includes the cache buckets for Anthropic (flat usage is normalised so cached tokens are not priced twice, src/main/ai/utils/usageNormalize.ts:26)",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:36",
+    "note": "cacheReadTokens and cacheWriteTokens are stored separately in the usage record when the provider reports them"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/main/ai/streamManager/listeners/PersistenceListener.ts:69",
+    "note": "finishReason is never read on the chat path; a stream that ends with length is persisted as success",
+    "note_ref": "A reply cut off at the output limit is saved as a finished answer in chat"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/main/ai/runtime/aiSdk/retry/createRetryableWrap.ts:128",
+    "note": "identical requests are retried only for errors ai-retry marks retryable, up to chat.retry.max_attempts (1 to 10, retryPolicy.ts:6-7) with optional backoff; the SDK's own retries are set to 0 when this wrapper is on (AiService.ts:795), so the layers do not multiply"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/main/ai/contextBuild/resolveOutputReservation.ts:41",
+    "note": "no output cap is sent by default: only when the assistant enables it (default false, assistant.ts:125) or on the Anthropic endpoint, where the model ceiling is sent because the API requires the field"
+   }
+  },
+  {
+   "binding": "Chat stream via AI SDK (OpenAI Chat Completions and Responses, compatible hosts)",
+   "file": "src/main/ai/AiService.ts",
+   "line": 645,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:645",
+    "note": "OpenAI caches long prefixes automatically per the captured page; the chat path sends no prompt_cache_key (only the API gateway does, promptCacheKey.ts:41), which the page says is optional routing help before GPT-5.6 and not needed after"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:35",
+    "note": "records inputTokens.total plus noCache, cacheRead and cacheWrite from the SDK's nested usage; the total already includes the cache buckets for OpenAI (flat usage is normalised so cached tokens are not priced twice, src/main/ai/utils/usageNormalize.ts:26)",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:36",
+    "note": "cacheReadTokens and cacheWriteTokens are stored separately in the usage record when the provider reports them"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/main/ai/streamManager/listeners/PersistenceListener.ts:69",
+    "note": "finishReason is never read on the chat path; a stream that ends with length is persisted as success",
+    "note_ref": "A reply cut off at the output limit is saved as a finished answer in chat"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/main/ai/runtime/aiSdk/retry/createRetryableWrap.ts:128",
+    "note": "identical requests are retried only for errors ai-retry marks retryable, up to chat.retry.max_attempts (1 to 10, retryPolicy.ts:6-7) with optional backoff; the SDK's own retries are set to 0 when this wrapper is on (AiService.ts:795), so the layers do not multiply"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/main/ai/contextBuild/resolveOutputReservation.ts:41",
+    "note": "no output cap is sent by default: only when the assistant enables it (default false, assistant.ts:125) or on the Anthropic endpoint, where the model ceiling is sent because the API requires the field"
+   }
+  },
+  {
+   "binding": "Bedrock Claude cache points (chat)",
+   "file": "src/main/ai/runtime/aiSdk/params/features/bedrockAnthropicCache.ts",
+   "line": 57,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "src/main/ai/runtime/aiSdk/params/features/bedrockAnthropicCache.ts:57",
+    "note": "moves each Anthropic marker onto the whole message as providerOptions.bedrock.cachePoint, keeping the 4-breakpoint budget"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:35",
+    "note": "records inputTokens.total plus noCache, cacheRead and cacheWrite from the SDK's nested usage; the total already includes the cache buckets for Bedrock (flat usage is normalised so cached tokens are not priced twice, src/main/ai/utils/usageNormalize.ts:26)",
+    "fact": "bedrock-converse-usage"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:36",
+    "note": "cacheReadTokens and cacheWriteTokens are stored separately in the usage record when the provider reports them"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/main/ai/streamManager/listeners/PersistenceListener.ts:69",
+    "note": "finishReason is never read on the chat path; a stream that ends with length is persisted as success",
+    "note_ref": "A reply cut off at the output limit is saved as a finished answer in chat"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/main/ai/runtime/aiSdk/retry/createRetryableWrap.ts:128",
+    "note": "identical requests are retried only for errors ai-retry marks retryable, up to chat.retry.max_attempts (1 to 10, retryPolicy.ts:6-7) with optional backoff; the SDK's own retries are set to 0 when this wrapper is on (AiService.ts:795), so the layers do not multiply"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/main/ai/contextBuild/resolveOutputReservation.ts:41",
+    "note": "no output cap is sent by default: only when the assistant enables it (default false, assistant.ts:125) or on the Anthropic endpoint, where the model ceiling is sent because the API requires the field"
+   }
+  },
+  {
+   "binding": "Vercel AI Gateway auto caching (chat)",
+   "file": "src/main/ai/runtime/aiSdk/params/features/gatewayUsageNormalize.ts",
+   "line": 87,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "src/main/ai/runtime/aiSdk/params/features/gatewayUsageNormalize.ts:105",
+    "note": "sets providerOptions.gateway.caching to auto so the gateway places the breakpoints"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/main/ai/runtime/aiSdk/params/features/gatewayUsageNormalize.ts:23",
+    "note": "withRawCacheUsage recovers cache read and write counts from raw usage dialects and keeps noCache consistent with the total",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:36",
+    "note": "cacheReadTokens and cacheWriteTokens are stored separately in the usage record when the provider reports them"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/main/ai/streamManager/listeners/PersistenceListener.ts:69",
+    "note": "finishReason is never read on the chat path; a stream that ends with length is persisted as success",
+    "note_ref": "A reply cut off at the output limit is saved as a finished answer in chat"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/main/ai/runtime/aiSdk/retry/createRetryableWrap.ts:128",
+    "note": "identical requests are retried only for errors ai-retry marks retryable, up to chat.retry.max_attempts (1 to 10, retryPolicy.ts:6-7) with optional backoff; the SDK's own retries are set to 0 when this wrapper is on (AiService.ts:795), so the layers do not multiply"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/main/ai/contextBuild/resolveOutputReservation.ts:41",
+    "note": "no output cap is sent by default: only when the assistant enables it (default false, assistant.ts:125) or on the Anthropic endpoint, where the model ceiling is sent because the API requires the field"
+   }
+  },
+  {
+   "binding": "AiService.generateText (non-streaming one-shot, utility tasks)",
+   "file": "src/main/ai/AiService.ts",
+   "line": 953,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:953",
+    "note": "one-shot utility prompts are short and below the 1,024-token minimum cacheable length in the captured OpenAI page, and have no repeated prefix"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:35",
+    "note": "records inputTokens.total plus noCache, cacheRead and cacheWrite from the SDK's nested usage; the total already includes the cache buckets for OpenAI (flat usage is normalised so cached tokens are not priced twice, src/main/ai/utils/usageNormalize.ts:26)",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:36",
+    "note": "cacheReadTokens and cacheWriteTokens are stored separately in the usage record when the provider reports them"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/main/ai/AiService.ts:345",
+    "note": "generateText returns finishReason and rawFinishReason to the caller; callers differ (see rows below)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/main/ai/runtime/aiSdk/retry/createRetryableWrap.ts:128",
+    "note": "identical requests are retried only for errors ai-retry marks retryable, up to chat.retry.max_attempts (1 to 10, retryPolicy.ts:6-7) with optional backoff; the SDK's own retries are set to 0 when this wrapper is on (AiService.ts:795), so the layers do not multiply"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/main/ai/contextBuild/resolveOutputReservation.ts:41",
+    "note": "utility calls pass no maxOutputTokens, so none reaches non-Anthropic endpoints",
+    "finding": "title-input"
+   }
+  },
+  {
+   "binding": "Topic title naming (auto)",
+   "file": "src/main/services/TopicNamingService.ts",
+   "line": 406,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/main/services/TopicNamingService.ts:406",
+    "note": "one call per topic, short stable system prompt, nothing to reuse"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:35",
+    "note": "records inputTokens.total plus noCache, cacheRead and cacheWrite from the SDK's nested usage; the total already includes the cache buckets for OpenAI (flat usage is normalised so cached tokens are not priced twice, src/main/ai/utils/usageNormalize.ts:26)",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:36",
+    "note": "cacheReadTokens and cacheWriteTokens are stored separately in the usage record when the provider reports them"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/main/services/TopicNamingService.ts:407",
+    "note": "finishReason is ignored; a title cut at the limit would be stored, but a title is about 10 tokens so this does not matter in practice"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "src/main/services/TopicNamingService.ts:402",
+    "note": "maxRetries is not 0 here: the chat retry policy applies; open PR 26251 sets maxRetries 0 for naming"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/main/services/TopicNamingService.ts:402",
+    "note": "reasoning is set to none but no output cap is sent",
+    "finding": "title-input"
+   }
+  },
+  {
+   "binding": "Renderer utility calls via ai.text.generate (manual rename, note summary, language detect, prompt helpers)",
+   "file": "src/renderer/utils/aiGeneration.ts",
+   "line": 61,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/renderer/utils/aiGeneration.ts:61",
+    "note": "short one-shot prompts below the minimum cacheable length"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:35",
+    "note": "records inputTokens.total plus noCache, cacheRead and cacheWrite from the SDK's nested usage; the total already includes the cache buckets for OpenAI (flat usage is normalised so cached tokens are not priced twice, src/main/ai/utils/usageNormalize.ts:26)",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:36",
+    "note": "cacheReadTokens and cacheWriteTokens are stored separately in the usage record when the provider reports them"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/renderer/utils/aiGeneration.ts:59",
+    "note": "only the text of the reply is read; titles and notes are short so a cut-off is unlikely"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/main/ai/runtime/aiSdk/retry/createRetryableWrap.ts:128",
+    "note": "identical requests are retried only for errors ai-retry marks retryable, up to chat.retry.max_attempts (1 to 10, retryPolicy.ts:6-7) with optional backoff; the SDK's own retries are set to 0 when this wrapper is on (AiService.ts:795), so the layers do not multiply"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/renderer/utils/aiGeneration.ts:61",
+    "note": "no output cap on title calls; the note summary and language detect cap their input (aiGeneration.ts:92, useDetectLang.ts:50) but not the manual title path",
+    "finding": "title-input"
+   }
+  },
+  {
+   "binding": "Translate stream",
+   "file": "src/main/services/translate/translateService.ts",
+   "line": 115,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/main/services/translate/translateService.ts:115",
+    "note": "single prompt per text, no reuse"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:35",
+    "note": "records inputTokens.total plus noCache, cacheRead and cacheWrite from the SDK's nested usage; the total already includes the cache buckets for OpenAI (flat usage is normalised so cached tokens are not priced twice, src/main/ai/utils/usageNormalize.ts:26)",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:36",
+    "note": "cacheReadTokens and cacheWriteTokens are stored separately in the usage record when the provider reports them"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/main/ai/streamManager/listeners/PersistenceListener.ts:69",
+    "note": "the translate stream goes through the same stream manager; a translation cut at the output limit ends as a normal finish",
+    "note_ref": "A reply cut off at the output limit is saved as a finished answer in chat"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/main/ai/runtime/aiSdk/retry/createRetryableWrap.ts:128",
+    "note": "identical requests are retried only for errors ai-retry marks retryable, up to chat.retry.max_attempts (1 to 10, retryPolicy.ts:6-7) with optional backoff; the SDK's own retries are set to 0 when this wrapper is on (AiService.ts:795), so the layers do not multiply"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/main/services/translate/translateService.ts:115",
+    "note": "no output cap is sent for translate; a long source can hit a host default",
+    "note_ref": "A reply cut off at the output limit is saved as a finished answer in chat"
+   }
+  },
+  {
+   "binding": "In-loop compaction summariser",
+   "file": "src/main/ai/runtime/aiSdk/params/features/inLoopCompaction.ts",
+   "line": 320,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/main/ai/runtime/aiSdk/params/features/inLoopCompaction.ts:320",
+    "note": "a one-off fold of old history into a summary; the summary call is not repeated on the same prefix"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:35",
+    "note": "records inputTokens.total plus noCache, cacheRead and cacheWrite from the SDK's nested usage; the total already includes the cache buckets for OpenAI (flat usage is normalised so cached tokens are not priced twice, src/main/ai/utils/usageNormalize.ts:26)",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:36",
+    "note": "cacheReadTokens and cacheWriteTokens are stored separately in the usage record when the provider reports them"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/aiCore/src/core/context/middleware.ts:361",
+    "note": "a length finish throws and compaction is disabled for the request instead of using a cut summary"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/main/ai/runtime/aiSdk/params/features/inLoopCompaction.ts:336",
+    "note": "one failure disables the compressor for the request; no retry of the same call"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/aiCore/src/core/context/middleware.ts:357",
+    "note": "maxOutputTokens is sized from the compression model's window (resolveCompressionOutputTokens)"
+   }
+  },
+  {
+   "binding": "Durable compaction adapter (generateText)",
+   "file": "packages/aiCore/src/core/context/middleware.ts",
+   "line": 354,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/aiCore/src/core/context/middleware.ts:354",
+    "note": "summary call over a flattened history; one-off"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:35",
+    "note": "records inputTokens.total plus noCache, cacheRead and cacheWrite from the SDK's nested usage; the total already includes the cache buckets for OpenAI (flat usage is normalised so cached tokens are not priced twice, src/main/ai/utils/usageNormalize.ts:26)",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:36",
+    "note": "cacheReadTokens and cacheWriteTokens are stored separately in the usage record when the provider reports them"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/aiCore/src/core/context/middleware.ts:361",
+    "note": "finishReason length, error, content-filter and tool-calls all throw"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/aiCore/src/core/context/middleware.ts:354",
+    "note": "no retry loop in the adapter"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/aiCore/src/core/context/middleware.ts:357",
+    "note": "maxOutputTokens passed, default 4096 minimum (middleware.ts:49)"
+   }
+  },
+  {
+   "binding": "Tool-call repair call",
+   "file": "src/main/ai/tools/adapters/aiSdk/repair.ts",
+   "line": 133,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/main/ai/tools/adapters/aiSdk/repair.ts:133",
+    "note": "tiny prompt (tool name, bad arguments, error); no reuse"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:35",
+    "note": "records inputTokens.total plus noCache, cacheRead and cacheWrite from the SDK's nested usage; the total already includes the cache buckets for OpenAI (flat usage is normalised so cached tokens are not priced twice, src/main/ai/utils/usageNormalize.ts:26)",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:36",
+    "note": "cacheReadTokens and cacheWriteTokens are stored separately in the usage record when the provider reports them"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/main/ai/tools/adapters/aiSdk/repair.ts:118",
+    "note": "retries only when finishReason is stop and the output still fails the schema"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/main/ai/tools/adapters/aiSdk/repair.ts:125",
+    "note": "maxAttempts 2 and only when the output differs in kind (invalid JSON), not an identical resend"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/main/ai/tools/adapters/aiSdk/repair.ts:133",
+    "note": "structured output of a small JSON object; the cap would not change anything"
+   }
+  },
+  {
+   "binding": "MCP sampling (server asks the app to call a model)",
+   "file": "src/main/ai/AiService.ts",
+   "line": 1139,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:1139",
+    "note": "caller-supplied history, no repeated prefix owned by the app"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:35",
+    "note": "records inputTokens.total plus noCache, cacheRead and cacheWrite from the SDK's nested usage; the total already includes the cache buckets for OpenAI (flat usage is normalised so cached tokens are not priced twice, src/main/ai/utils/usageNormalize.ts:26)",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:36",
+    "note": "cacheReadTokens and cacheWriteTokens are stored separately in the usage record when the provider reports them"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/main/ai/AiService.ts:350",
+    "note": "length maps to the MCP stop reason maxTokens"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/main/ai/runtime/aiSdk/retry/createRetryableWrap.ts:128",
+    "note": "identical requests are retried only for errors ai-retry marks retryable, up to chat.retry.max_attempts (1 to 10, retryPolicy.ts:6-7) with optional backoff; the SDK's own retries are set to 0 when this wrapper is on (AiService.ts:795), so the layers do not multiply"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/main/ai/AiService.ts:1146",
+    "note": "the MCP request's maxTokens is passed as maxOutputTokens"
+   }
+  },
+  {
+   "binding": "Model health probe",
+   "file": "src/main/ai/AiService.ts",
+   "line": 1777,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:1777",
+    "note": "a 'hi' probe with system 'test'"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:35",
+    "note": "records inputTokens.total plus noCache, cacheRead and cacheWrite from the SDK's nested usage; the total already includes the cache buckets for OpenAI (flat usage is normalised so cached tokens are not priced twice, src/main/ai/utils/usageNormalize.ts:26)",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:36",
+    "note": "cacheReadTokens and cacheWriteTokens are stored separately in the usage record when the provider reports them"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:1777",
+    "note": "only success or failure is read"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/main/ai/AiService.ts:1655",
+    "note": "probe sets maxRetries 0"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:1777",
+    "note": "one short probe; reasoning set to none"
+   }
+  },
+  {
+   "binding": "Embeddings (AiService.embedMany, knowledge indexing and query)",
+   "file": "src/main/ai/AiService.ts",
+   "line": 1492,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:1492",
+    "note": "embedding endpoints have no prompt cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:1492",
+    "note": "embedding usage has no cached-token field to count"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/main/ai/hooks/billingHook.ts:20",
+    "note": "embedMany usage is recorded as an embedding modality; nothing cached to split"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:1492",
+    "note": "an embedding has no finish reason"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/main/ai/AiService.ts:1514",
+    "note": "maxRetries from the retry preference (up to 10) or 2; the indexing job embeds only chunks whose hash is not already stored (indexDocumentsJobHandler.ts:348-349)"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:1492",
+    "note": "no output tokens"
+   }
+  },
+  {
+   "binding": "Knowledge index embedding job",
+   "file": "src/main/features/knowledge/tasks/indexDocumentsJobHandler.ts",
+   "line": 363,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/main/features/knowledge/tasks/indexDocumentsJobHandler.ts:363",
+    "note": "embeddings; no cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/main/features/knowledge/tasks/indexDocumentsJobHandler.ts:363",
+    "note": "embedding usage has no cache fields"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/main/features/knowledge/tasks/indexDocumentsJobHandler.ts:363",
+    "note": "embedding usage has no cache fields"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "src/main/features/knowledge/tasks/indexDocumentsJobHandler.ts:363",
+    "note": "no finish reason on embeddings"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/main/features/knowledge/tasks/indexDocumentsJobHandler.ts:349",
+    "note": "chunks are deduplicated by text hash and already stored vectors are reused, so a reindex does not resend unchanged chunks"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/main/features/knowledge/tasks/indexDocumentsJobHandler.ts:363",
+    "note": "no output tokens"
+   }
+  },
+  {
+   "binding": "Rerank",
+   "file": "src/main/ai/AiService.ts",
+   "line": 1525,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:1525",
+    "note": "rerank endpoints have no prompt cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:1525",
+    "note": "rerank usage has no cache fields"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/main/ai/hooks/billingHook.ts:22",
+    "note": "recorded as the rerank modality"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:1525",
+    "note": "no finish reason on rerank"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/main/ai/AiService.ts:1556",
+    "note": "maxRetries from the retry preference, 0 when it is off"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:1525",
+    "note": "no output tokens"
+   }
+  },
+  {
+   "binding": "Image generation (job-based submit and poll)",
+   "file": "src/main/ai/AiService.ts",
+   "line": 1198,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:1198",
+    "note": "image endpoints have no prompt cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:1198",
+    "note": "image usage has no cached-token field"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/main/ai/hooks/billingHook.ts:21",
+    "note": "recorded as the image modality"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:1198",
+    "note": "no finish reason on image jobs"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/main/ai/provider/custom/tasks/imageGenerationJobHandler.ts:42",
+    "note": "non-terminal jobs are not resumed after a restart, so a vendor submit is not repeated and billed twice"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/main/ai/AiService.ts:1198",
+    "note": "image generation has no output token cap"
+   }
+  },
+  {
+   "binding": "API gateway (OpenAI, Anthropic, Gemini, Responses proxies of the app's models)",
+   "file": "src/main/features/apiGateway/prepareGatewayMessage.ts",
+   "line": 245,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "src/main/features/apiGateway/utils/promptCacheKey.ts:41",
+    "note": "caller-owned prompts pass through with their own markers (anthropicCache.ts:264); agent sessions on Responses get a prompt_cache_key"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/main/features/apiGateway/adapters/stream/AiSdkToOpenAiSse.ts:247",
+    "note": "forwards cache read and write counts to the client in each dialect, cached_tokens kept inside the prompt total",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/main/features/apiGateway/adapters/stream/AiSdkToOpenAiSse.ts:250",
+    "note": "cached_tokens and cache_write_tokens reported separately"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/main/features/apiGateway/adapters/stream/AiSdkToOpenAiSse.ts:347",
+    "note": "length maps to finish_reason length (and max_tokens, max_output_tokens in the other dialects)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/main/features/apiGateway/prepareGatewayMessage.ts:245",
+    "note": "maxRetries 0 so the gateway never retries on its own; the calling client decides"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/main/features/apiGateway/prepareGatewayMessage.ts:238",
+    "note": "the client's max tokens travel in callOverrides"
+   }
+  },
+  {
+   "binding": "Mini-app AI capability",
+   "file": "src/main/features/miniApp/capabilities/ai.ts",
+   "line": 245,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/main/features/miniApp/capabilities/ai.ts:245",
+    "note": "caller-owned history, app adds no markers"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:35",
+    "note": "records inputTokens.total plus noCache, cacheRead and cacheWrite from the SDK's nested usage; the total already includes the cache buckets for OpenAI (flat usage is normalised so cached tokens are not priced twice, src/main/ai/utils/usageNormalize.ts:26)",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/main/ai/hooks/billingHook.ts:36",
+    "note": "cacheReadTokens and cacheWriteTokens are stored separately in the usage record when the provider reports them"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/main/features/miniApp/capabilities/ai.ts:255",
+    "note": "only text deltas are forwarded; finish reason unused",
+    "note_ref": "A reply cut off at the output limit is saved as a finished answer in chat"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/main/features/miniApp/capabilities/ai.ts:245",
+    "note": "maxRetries 0, no fallback"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/main/features/miniApp/capabilities/ai.ts:245",
+    "note": "the guest app sets its own limits"
+   }
+  },
+  {
+   "binding": "External agent runtimes (Claude Code SDK, Codex, ACP agents, Pi)",
+   "file": "src/main/ai/runtime/claudeCode/ClaudeSdkConnection.ts",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "each runtime is a third-party agent harness that builds and sends its own requests; the app only starts it and reads its events (output-truncated is already mapped to an error in nativeSubmission.ts:80)"
+  },
+  {
+   "binding": "PDF translation via the babeldoc subprocess",
+   "file": "src/main/services/PdfTranslationService.ts",
+   "line": 484,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "a third-party tool is launched with --openai-model and calls the app's own API gateway, whose request building is covered by the gateway row"
+  },
+  {
+   "binding": "Local embedding runtime",
+   "file": "src/main/ai/provider/custom/localEmbedding/localEmbeddingRuntime.ts",
+   "line": 8,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "runs a downloaded model on the user's machine and never calls a provider"
+  },
+  {
+   "binding": "Ollama image transport",
+   "file": "src/main/ai/provider/custom/ollama/ollamaTransport.ts",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "posts an image-model id to a local Ollama /api/generate and reads an image back; no prompt tokens to cache or cut"
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "title-input",
+   "terms": "topic naming title,title generation tokens,naming prompt long,summary title truncate",
+   "files": [
+    "src/main/services/TopicNamingService.ts",
+    "src/renderer/utils/aiGeneration.ts"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#26251"
+   ],
+   "coverage": "issues 550, prs 1500, discussions 500, commits 300, capped=True"
+  },
+  {
+   "finding": "truncated-reply",
+   "terms": "output token limit,finish reason length,truncated reply,max_tokens cut off,incomplete response",
+   "files": [
+    "src/main/ai/streamManager/listeners/PersistenceListener.ts",
+    "src/main/ai/runtime/aiSdk/Agent.ts"
+   ],
+   "before": null,
+   "matches": [
+    "pr#20353",
+    "pr#25717",
+    "commit#80a6f8dc",
+    "issue#22525"
+   ],
+   "pr_file_hits": [
+    "#23601"
+   ],
+   "coverage": "issues 550, prs 1500, discussions 500, commits 300, capped=True"
+  },
+  {
+   "finding": "volatile-time-cache",
+   "terms": "{{time}} cache,datetime prompt variable cache,anthropic cache volatile,cache_control system prompt time",
+   "files": [
+    "src/main/ai/runtime/aiSdk/params/features/anthropicCache.ts",
+    "src/shared/ai/promptVariables.ts"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#25243"
+   ],
+   "coverage": "issues 550, prs 1500, discussions 500, commits 300, capped=True"
+  }
+ ]
+}

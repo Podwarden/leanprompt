@@ -1,0 +1,20 @@
+repo: https://github.com/hindsightai/hindsight
+visibility: public
+commit: d8d03e044ce172437dfa99079791947adc7781b4
+leanprompt: 0.1.0-dev.17
+date: 2026-12-03
+status: notified
+maintainer:
+  issue: https://github.com/hindsightai/hindsight/issues/7238
+headline: "On Anthropic, a reply cut off at max_tokens is retried unchanged, not split"
+subtitle: "An agent memory system that learns from experience; its other providers already turn a cut-off reply into OutputTooLongError."
+kind: Retry loop
+figure:
+  finding: anthropic-max-tokens
+  label: tokens of identical retries after an Anthropic reply hits the cap
+diagram:
+  app: "Retain on the Anthropic provider"
+  request: "Fact extraction asking for JSON"
+  reply: "Cut off at max_tokens, the JSON does not parse"
+  then: "Same request again, up to 4 attempts"
+  wrong: "stop_reason max_tokens never raises OutputTooLongError"

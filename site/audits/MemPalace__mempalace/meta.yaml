@@ -1,0 +1,20 @@
+repo: https://github.com/MemPalace/mempalace
+visibility: public
+commit: 977ff12da821773160e4427abe24296ea9b7abeb
+leanprompt: 0.1.0-dev.17
+date: 2026-12-03
+status: notified
+maintainer:
+  issue: https://github.com/MemPalace/mempalace/issues/3103
+headline: "A reply cut off at the output cap is resent unchanged, up to three times"
+subtitle: "A local AI memory system for conversations and code; its Anthropic provider already raises on a max_tokens stop."
+kind: Retry loop
+figure:
+  finding: closet-trunc-retry
+  label: prompt and output tokens resent when a closet reply is cut off at the cap
+diagram:
+  app: "closet_llm, per source file"
+  request: "The file's prompt, max_tokens 1,500"
+  reply: "Cut off at the cap, so the JSON does not parse"
+  then: "Same body, same cap, up to 3 attempts"
+  wrong: "finish_reason is never read"

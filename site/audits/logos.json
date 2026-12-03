@@ -1,5 +1,5 @@
 {
-  "checked": "2026-12-01",
+  "checked": "2026-12-03",
   "owners": {
     "666ghj": {
       "type": "User"
@@ -49,6 +49,10 @@
       "type": "Organization",
       "file": "chatgptnextweb.png"
     },
+    "CherryHQ": {
+      "type": "Organization",
+      "file": "cherryhq.png"
+    },
     "crewAIInc": {
       "type": "Organization",
       "file": "crewaiinc.png"
@@ -63,6 +67,10 @@
     "firecrawl": {
       "type": "Organization",
       "file": "firecrawl.png"
+    },
+    "hindsightai": {
+      "type": "Organization",
+      "file": "hindsightai.png"
     },
     "HKUDS": {
       "type": "Organization",
@@ -102,6 +110,10 @@
     "mem0ai": {
       "type": "Organization",
       "file": "mem0ai.png"
+    },
+    "MemPalace": {
+      "type": "Organization",
+      "file": "mempalace.png"
     },
     "Mintplex-Labs": {
       "type": "Organization",
