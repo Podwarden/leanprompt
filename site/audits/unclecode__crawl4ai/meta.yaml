@@ -1,0 +1,20 @@
+repo: https://github.com/unclecode/crawl4ai
+visibility: public
+commit: 4e4bab5d44a7557eb403f137ec589833368a3e38
+leanprompt: 0.1.0-dev.17
+date: 2026-12-03
+status: notified
+maintainer:
+  issue: https://github.com/unclecode/crawl4ai/issues/2681
+headline: "A cut-off extraction reply becomes a shorter list that the crawl cache keeps"
+subtitle: "An open-source crawler that turns web pages into LLM-ready data; its empty-reply path already returns an error block."
+kind: Cut-off answer
+figure:
+  finding: table-retry
+  label: prompt and output tokens resent per table call cut off at the output limit
+  unit: runs
+diagram:
+  app: "LLM extraction, content filter"
+  cap: "The model's output limit"
+  then: "Fewer blocks, no error, written to the cache"
+  wrong: "finish_reason is read only when the reply is empty"

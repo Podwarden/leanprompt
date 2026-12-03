@@ -1,0 +1,775 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 30000,
+  "output_tokens": 800
+ },
+ "findings": [
+  {
+   "id": "xai-conv-id",
+   "rule": "LP-PC-12",
+   "file": "nanobot/providers/xai_grok_provider.py",
+   "line": 300,
+   "quote": "conversation_id = str(uuid.uuid4())",
+   "saves": "prefill",
+   "severity": "medium",
+   "share": 0.1,
+   "status": "needs-facts",
+   "confirm": "Send two identical requests through the xAI Grok sign-in path a minute apart, once as it is and once with a fixed x-grok-conv-id, and compare usage.input_tokens_details.cached_tokens on the second reply. xAI documents the header for its API; whether cli-chat-proxy.grok.com routes on it the same way is the open point.",
+   "reach": "only installs that use the xai_grok (Grok OAuth) provider",
+   "tokens_per_1k": {
+    "uncached": 3000000
+   },
+   "problem": "_build_headers() makes a new random conversation id on every request and sends it as both x-grok-conv-id and x-grok-session-id. xAI documents x-grok-conv-id as the key that routes requests with the same value to the same server, because cache entries are stored per server. A new value each call means no two calls of one chat share the key.",
+   "change": "Make the id once per chat and reuse it for every call of that chat, the way the Codex path derives a stable key from the session id (PR 5632). The smallest change is one id per provider instance; a better one is a hash of provider_context.session_id. Keep x-grok-req-id unique per request.",
+   "why": "Each agent loop step resends the whole growing history. If the server that holds the cached prefix is not the one the next call lands on, the prefix is read at full input price and counts toward the rate limit.",
+   "estimate": "about 3M prompt tokens per 1,000 calls on this path read at the uncached rate instead of the cached one (estimate)",
+   "assumptions": "average call about 30,000 prompt tokens, about 10 percent of it served from cache with a sticky key and not without; the Grok proxy honours the header as the xAI API does (not confirmed)",
+   "verify": "On the second of two requests of one chat, usage.input_tokens_details.cached_tokens covers most of the first request's input; today it may stay near zero."
+  }
+ ],
+ "notes": [
+  {
+   "title": "The default model claude-opus-4-5 has a published shutdown date",
+   "rule": "LP-GE-13",
+   "severity": "medium",
+   "file": "nanobot/config/schema.py",
+   "line": 200,
+   "quote": "model: str = \"anthropic/claude-opus-4-5\"",
+   "problem": "AgentDefaults.model is anthropic/claude-opus-4-5. Anthropic's deprecations page, read on 2026-11-28, lists claude-opus-4-5-20251101 as Deprecated on November 23, 2026 with retirement on January 22, 2027, and says the retirement includes claude-opus-4-5, the same model's ID without a date. The configuration and provider docs use the same id in their example configs.",
+   "change": "Point the default (and the doc examples) at a model the provider still serves before that date; the page names claude-opus-5-5 as the replacement.",
+   "verify": "After the change, a fresh config with no model set sends an id that is not on the deprecations page."
+  },
+  {
+   "title": "On the Anthropic thinking path the request's max_tokens can exceed maxTokens",
+   "rule": "LP-GE-17",
+   "severity": "low",
+   "file": "nanobot/providers/anthropic_provider.py",
+   "line": 582,
+   "quote": "kwargs[\"max_tokens\"] = max(max_tokens, budget + 4096)",
+   "problem": "When reasoningEffort is low, medium or high on a model that takes manual thinking budgets (claude-opus-4-5 is one), the request sends max(maxTokens, budget + 4096). The documented example config (maxTokens 8192, reasoningEffort high, claude-opus-4-5) therefore sends max_tokens 12288, and maxTokens 4096 with medium sends 8192. The docs call maxTokens the maximum completion/output tokens.",
+   "change": "Either keep the owner's cap and shrink the budget to fit under it, or say in the maxTokens row of the configuration docs that thinking adds its budget on top.",
+   "verify": "A request built with maxTokens 8192 and reasoningEffort high carries max_tokens 8192, or the docs state the larger figure."
+  },
+  {
+   "title": "The Codex request carries no output limit, so maxTokens only sizes compaction there",
+   "rule": "LP-GE-17",
+   "severity": "medium",
+   "file": "nanobot/providers/openai_codex_provider.py",
+   "line": 247,
+   "quote": "body.update({",
+   "problem": "The body built for the Codex endpoint sets stream, instructions, text, tool_choice, parallel_tool_calls, prompt_cache_key, include and reasoning, but no max_output_tokens. The configured max_tokens is only used for the context budget (line 322) and the compaction threshold (line 407). The other Responses paths (Azure, xAI, the OpenAI-compatible provider) send it. The docs do not say Codex ignores maxTokens.",
+   "change": "Send the cap if the Codex endpoint accepts it; if it does not, say so next to maxTokens in the docs and the model settings.",
+   "verify": "With maxTokens 200 on a Codex preset, either the reply stops at about 200 tokens with finish_reason length, or the docs say the setting does not apply."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "Anthropic Messages (messages.create / messages.stream)",
+   "file": "nanobot/providers/anthropic_provider.py",
+   "line": 700,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "nanobot/providers/anthropic_provider.py:475",
+    "note": "cache_control ephemeral on the last system block, on messages[-2] and on up to two tool indices (4 breakpoints in all)."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "nanobot/providers/anthropic_provider.py:659",
+    "fact": "anthropic-prompt-caching",
+    "note": "input_tokens + cache_creation + cache_read are added into the logical input, as the page's total_input_tokens formula says."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "nanobot/providers/anthropic_provider.py:665",
+    "note": "cache_read_tokens and cache_write_tokens are kept separately on LLMUsage."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "nanobot/providers/anthropic_provider.py:646",
+    "note": "max_tokens maps to finish_reason length. finish_reason length is read and acted on by the runner: up to _MAX_LENGTH_RECOVERIES continuations."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "nanobot/providers/anthropic_provider.py:106",
+    "note": "Retries go through LLMProvider._run_with_retry: transient errors only, 3 delays (1, 2, 4 s) after the first try, so at most 4 identical requests; SDK retries are off (max_retries=0)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "nanobot/providers/anthropic_provider.py:557",
+    "note": "max_tokens is sent; on the manual thinking branch it is raised to budget + 4096 (line 582).",
+    "note_ref": "On the Anthropic thinking path the request's max_tokens can exceed maxTokens"
+   }
+  },
+  {
+   "binding": "OpenAI-compatible Chat Completions (OpenAI, OpenRouter, gateways, local servers)",
+   "file": "nanobot/providers/openai_compat_provider.py",
+   "line": 1528,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_compat_provider.py:847",
+    "note": "cache_control is added only for providers whose spec sets supports_prompt_caching and for anthropic/ or claude model ids (OpenRouter-style gateways); OpenAI, DeepSeek, xAI and others cache automatically, so nothing is sent there. Gateways without the spec flag send no marker for Claude ids: not checked against their docs."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_compat_provider.py:1331",
+    "fact": "openai-prompt-caching",
+    "note": "prompt_tokens is kept as the total input and cached_tokens read from usage; prompt_tokens includes the cached share on this API."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_compat_provider.py:1315",
+    "note": "cached_tokens (and DeepSeek/Moonshot variants) go to cache_read_tokens, cache_write_tokens from prompt_tokens_details."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_compat_provider.py:1395",
+    "note": "finish_reason is passed through; length is handled by the runner. finish_reason length is read and acted on by the runner: up to _MAX_LENGTH_RECOVERIES continuations."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_compat_provider.py:516",
+    "note": "Retries go through LLMProvider._run_with_retry: transient errors only, 3 delays (1, 2, 4 s) after the first try, so at most 4 identical requests; SDK retries are off (max_retries=0)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_compat_provider.py:863",
+    "note": "max_tokens, or max_completion_tokens for reasoning-model ids, is always sent."
+   }
+  },
+  {
+   "binding": "OpenAI-compatible provider via the Responses API (sdk_request)",
+   "file": "nanobot/providers/openai_responses/backend.py",
+   "line": 298,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "nanobot/providers/openai_compat_provider.py:1503",
+    "note": "OpenAI Responses caches automatically; no marker field needed (fact). No prompt_cache_key is sent on this path; the fact says the key only helps routing at high request rates, so not raised."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_responses/parsing.py:215",
+    "fact": "openai-prompt-caching",
+    "note": "input_tokens already includes cached_tokens, which is stored as cache_read_tokens."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_responses/parsing.py:216",
+    "note": "cached_tokens and cache_write_tokens are both forwarded."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_responses/parsing.py:159",
+    "note": "map_finish_reason maps the Responses status to a chat-style finish reason; length is handled by the runner."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_compat_provider.py:516",
+    "note": "Retries go through LLMProvider._run_with_retry: transient errors only, 3 delays (1, 2, 4 s) after the first try, so at most 4 identical requests; SDK retries are off (max_retries=0)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_compat_provider.py:1170",
+    "note": "max_output_tokens is sent."
+   }
+  },
+  {
+   "binding": "Azure OpenAI (Responses)",
+   "file": "nanobot/providers/azure_openai_provider.py",
+   "line": 200,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "nanobot/providers/azure_openai_provider.py:200",
+    "note": "Automatic caching on the Responses API; no marker."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_responses/parsing.py:215",
+    "fact": "openai-prompt-caching",
+    "note": "Same parser as the direct Responses path."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_responses/parsing.py:216",
+    "note": "cached_tokens and cache_write_tokens forwarded."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_responses/parsing.py:159",
+    "note": "Status mapped, length handled by the runner."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "nanobot/providers/azure_openai_provider.py:128",
+    "note": "Retries go through LLMProvider._run_with_retry: transient errors only, 3 delays (1, 2, 4 s) after the first try, so at most 4 identical requests; SDK retries are off (max_retries=0)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "nanobot/providers/azure_openai_provider.py:200",
+    "note": "max_output_tokens is sent."
+   }
+  },
+  {
+   "binding": "Amazon Bedrock Converse / ConverseStream",
+   "file": "nanobot/providers/bedrock_provider.py",
+   "line": 789,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "nanobot/providers/bedrock_provider.py:471",
+    "note": "cachePoint blocks after the system prompt, after up to two tools and on messages[-2], for the Claude models in _CACHE_POINT_MODELS."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "nanobot/providers/bedrock_provider.py:512",
+    "fact": "bedrock-usage-total-input",
+    "note": "inputTokens + cacheRead + cacheWrite are added, matching the page's total formula."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "nanobot/providers/bedrock_provider.py:518",
+    "note": "cacheReadInputTokens and cacheWriteInputTokens are kept separately."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "nanobot/providers/bedrock_provider.py:494",
+    "note": "max_tokens maps to length; handled by the runner."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "nanobot/providers/bedrock_provider.py:789",
+    "note": "Retries go through LLMProvider._run_with_retry: transient errors only, 3 delays (1, 2, 4 s) after the first try, so at most 4 identical requests; the boto3 client retry setting was not read."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "nanobot/providers/bedrock_provider.py:428",
+    "note": "inferenceConfig.maxTokens is sent."
+   }
+  },
+  {
+   "binding": "OpenAI Codex (ChatGPT backend, SSE Responses)",
+   "file": "nanobot/providers/openai_codex_provider.py",
+   "line": 605,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_codex_provider.py:255",
+    "note": "prompt_cache_key derived from the session id (a stable key, PR 5632)."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_responses/parsing.py:215",
+    "fact": "openai-prompt-caching",
+    "note": "Same Responses parser."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_responses/parsing.py:216",
+    "note": "cached_tokens and cache_write_tokens forwarded."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_responses/parsing.py:159",
+    "note": "Status mapped, length handled by the runner."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_codex_provider.py:605",
+    "note": "Retries go through LLMProvider._run_with_retry: transient errors only, 3 delays (1, 2, 4 s) after the first try, so at most 4 identical requests; SDK retries are off (max_retries=0)."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "nanobot/providers/openai_codex_provider.py:247",
+    "note": "No max_output_tokens in the body; max_tokens only feeds context math.",
+    "note_ref": "The Codex request carries no output limit, so maxTokens only sizes compaction there"
+   }
+  },
+  {
+   "binding": "GitHub Copilot (inherits the OpenAI-compatible provider; chat/completions or responses by model)",
+   "file": "nanobot/providers/github_copilot_provider.py",
+   "line": 304,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "nanobot/providers/github_copilot_provider.py:206",
+    "note": "Inherits OpenAICompatProvider, whose marker rule needs supports_prompt_caching; Copilot's own caching behaviour is not documented in the store, so no claim."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_compat_provider.py:1331",
+    "fact": "openai-prompt-caching",
+    "note": "Same usage extraction as the parent."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_compat_provider.py:1315",
+    "note": "Same as the parent."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_compat_provider.py:1395",
+    "note": "Same as the parent."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_compat_provider.py:516",
+    "note": "Retries go through LLMProvider._run_with_retry: transient errors only, 3 delays (1, 2, 4 s) after the first try, so at most 4 identical requests; SDK retries are off (max_retries=0)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_compat_provider.py:863",
+    "note": "Same as the parent."
+   }
+  },
+  {
+   "binding": "xAI Grok subscription (cli-chat-proxy, SSE Responses)",
+   "file": "nanobot/providers/xai_grok_provider.py",
+   "line": 171,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "nanobot/providers/xai_grok_provider.py:300",
+    "fact": "fetch:ea044036",
+    "note": "xAI caches automatically; the routing key is the open item."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_responses/parsing.py:215",
+    "fact": "fetch:6addfa8b",
+    "note": "input_tokens already includes cached_tokens (the page's example: 125 input, 98 cached)."
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_responses/parsing.py:216",
+    "note": "cached_tokens forwarded."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_responses/parsing.py:159",
+    "note": "Status mapped, length handled by the runner."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "nanobot/providers/xai_grok_provider.py:198",
+    "note": "One extra try after a 401 token refresh and one after an unfinished hosted tool; usage of the discarded first try is added to the total."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "nanobot/providers/xai_grok_provider.py:155",
+    "note": "max_output_tokens is sent."
+   },
+   "finding": "xai-conv-id"
+  },
+  {
+   "binding": "Fallback chain (FallbackProvider)",
+   "file": "nanobot/providers/fallback_provider.py",
+   "line": 285,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "nanobot/providers/fallback_provider.py:285",
+    "note": "Wraps the providers above; adds no request body of its own."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "nanobot/providers/fallback_provider.py:285",
+    "note": "Usage comes from the wrapped provider; this binding adds none."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "nanobot/providers/fallback_provider.py:285",
+    "note": "Not applicable here for the same reason as the usage row above: no separate cache counters on this call."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "nanobot/providers/fallback_provider.py:33",
+    "note": "Falls back on timeout, connection, server_error, rate_limit and overloaded kinds; context_length, invalid_request, refusal and content_filter are excluded. Quota and balance tokens do fall back, which is reasonable when the fallback is a different provider."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "nanobot/providers/fallback_provider.py:285",
+    "note": "Each candidate runs the bounded retry chain; the primary is skipped after 3 failures for 60 s (_PRIMARY_FAILURE_THRESHOLD, _PRIMARY_COOLDOWN_S), so a conversation does not flip per request."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "nanobot/providers/fallback_provider.py:285",
+    "note": "Cap is passed through to the candidate."
+   }
+  },
+  {
+   "binding": "Agent runner main loop (_invoke_model)",
+   "file": "nanobot/agent/runner.py",
+   "line": 1004,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "nanobot/agent/runner.py:1004",
+    "note": "Calls chat_stream_with_retry; markers are added by the provider adapters. The system prompt is stable per session (runtime context goes on the user message), so the cache prefix holds."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "nanobot/agent/runner.py:1004",
+    "note": "Usage is recorded per physical call in providers/base.py _record_llm_call."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "nanobot/agent/runner.py:1004",
+    "note": "LLMUsage keeps cache_read and cache_write apart and the store records them."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "nanobot/agent/runner.py:713",
+    "note": "finish_reason length triggers a bounded continuation; error, refusal and content_filter are not treated as complete."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "nanobot/agent/runner.py:1004",
+    "note": "Retries go through LLMProvider._run_with_retry: transient errors only, 3 delays (1, 2, 4 s) after the first try, so at most 4 identical requests; SDK retries are off (max_retries=0)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "nanobot/agent/runner.py:429",
+    "note": "generation.max_tokens from the config is passed on every call."
+   }
+  },
+  {
+   "binding": "Memory archive / consolidation request",
+   "file": "nanobot/agent/memory.py",
+   "line": 734,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "nanobot/agent/memory.py:734",
+    "note": "Same provider adapters; one-off summarising call."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "nanobot/agent/memory.py:734",
+    "note": "Recorded through the same observer under source dream."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "nanobot/agent/memory.py:734",
+    "note": "Not applicable here for the same reason as the usage row above: no separate cache counters on this call."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "nanobot/agent/memory.py:746",
+    "note": "finish_reason error or length raises ArchiveError instead of storing a cut-off summary."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "nanobot/agent/memory.py:734",
+    "note": "Bounded by a RetryBudget on top of the provider retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "nanobot/agent/memory.py:734",
+    "note": "generation.max_tokens is sent."
+   }
+  },
+  {
+   "binding": "Heartbeat notification evaluator",
+   "file": "nanobot/utils/evaluator.py",
+   "line": 98,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "nanobot/utils/evaluator.py:98",
+    "note": "Short one-off call, below any cacheable size; no marker needed."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "nanobot/utils/evaluator.py:98",
+    "note": "Recorded by the same observer."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "nanobot/utils/evaluator.py:98",
+    "note": "Not applicable here for the same reason as the usage row above: no separate cache counters on this call."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "nanobot/utils/evaluator.py:114",
+    "note": "should_execute_tools is checked; a cut-off or tool-less reply falls back to default_notify."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "nanobot/utils/evaluator.py:98",
+    "note": "Retries go through LLMProvider._run_with_retry: transient errors only, 3 delays (1, 2, 4 s) after the first try, so at most 4 identical requests; SDK retries are off (max_retries=0)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "nanobot/utils/evaluator.py:110",
+    "note": "max_tokens 4096 is sent."
+   }
+  },
+  {
+   "binding": "WebUI session title generation",
+   "file": "nanobot/session/webui_turns.py",
+   "line": 206,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "nanobot/session/webui_turns.py:206",
+    "note": "Tiny prompt, below any minimum cacheable size."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "nanobot/session/webui_turns.py:206",
+    "note": "Recorded under source system."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "nanobot/session/webui_turns.py:206",
+    "note": "Not applicable here for the same reason as the usage row above: no separate cache counters on this call."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "nanobot/session/webui_turns.py:233",
+    "note": "A blank title from a 96-token budget is logged at debug level only; this is already open as issue 6718, so dropped."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "nanobot/session/webui_turns.py:206",
+    "note": "Retries go through LLMProvider._run_with_retry: transient errors only, 3 delays (1, 2, 4 s) after the first try, so at most 4 identical requests; SDK retries are off (max_retries=0)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "nanobot/session/webui_turns.py:68",
+    "note": "TITLE_GENERATION_MAX_TOKENS = 96 is sent."
+   }
+  },
+  {
+   "binding": "Image generation clients (OpenRouter chat/completions, Gemini generateContent, OpenAI, AIHubMix, MiniMax, Zhipu, ModelScope)",
+   "file": "nanobot/providers/image_generation.py",
+   "line": 408,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "nanobot/providers/image_generation.py:408",
+    "note": "One-off image request with no shared prefix; priced per image."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "nanobot/providers/image_generation.py:408",
+    "note": "No token counters are read or recorded for image calls; the app's usage view is described as estimates, not billing."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "nanobot/providers/image_generation.py:408",
+    "note": "Not applicable here for the same reason as the usage row above: no separate cache counters on this call."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "nanobot/providers/image_generation.py:408",
+    "note": "No text generation to cut off; a reply without images raises through _require_images."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "nanobot/providers/image_generation.py:408",
+    "note": "A single request with a per-provider timeout and no retry loop."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "nanobot/providers/image_generation.py:408",
+    "note": "No output-token cap applies to image requests."
+   }
+  },
+  {
+   "binding": "Voice transcription (Whisper-style multipart, OpenRouter JSON, Xiaomi MiMo chat/completions ASR, StepFun SSE, AssemblyAI)",
+   "file": "nanobot/providers/transcription.py",
+   "line": 169,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "nanobot/providers/transcription.py:169",
+    "note": "Audio input, billed per second or token by the provider; no shared prefix."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "nanobot/providers/transcription.py:169",
+    "note": "Usage is not read."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "nanobot/providers/transcription.py:169",
+    "note": "Not applicable here for the same reason as the usage row above: no separate cache counters on this call."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "nanobot/providers/transcription.py:169",
+    "note": "Returns the transcript text; no length-limited generation."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "nanobot/providers/transcription.py:97",
+    "note": "Bounded by _MAX_RETRIES, transient statuses and connection errors only."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "nanobot/providers/transcription.py:169",
+    "note": "No output cap parameter."
+   }
+  },
+  {
+   "binding": "Native compaction request (Responses compact)",
+   "file": "nanobot/providers/openai_responses/backend.py",
+   "line": 149,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "nanobot/providers/openai_responses/backend.py:149",
+    "note": "Server-side compaction request; no marker."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "nanobot/providers/openai_responses/backend.py:149",
+    "note": "Counted through the same Responses parser when the reply carries usage."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "nanobot/providers/openai_responses/backend.py:149",
+    "note": "Not applicable here for the same reason as the usage row above: no separate cache counters on this call."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_responses/backend.py:149",
+    "note": "A compaction error is surfaced as an error response; one retry without an unsupported field is allowed by design (docs/configuration.md:427)."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "nanobot/providers/openai_responses/backend.py:149",
+    "note": "At most one retry without the rejected field, not an identical resend."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "nanobot/providers/openai_responses/backend.py:149",
+    "note": "The cap is used for the threshold, not as a request limit."
+   }
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "xai-conv-id",
+   "terms": "x-grok-conv-id,prompt_cache_key,xai cache,grok cache,conv-id,cache hit",
+   "files": [
+    "nanobot/providers/xai_grok_provider.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#5540",
+    "discussion#4161",
+    "pr#1205",
+    "pr#6680",
+    "pr#5649",
+    "pr#5662",
+    "pr#6638",
+    "pr#6842",
+    "pr#5632",
+    "pr#5440"
+   ],
+   "pr_file_hits": [
+    "#6933",
+    "#6166"
+   ],
+   "coverage": "issues 217, prs 1500, discussions 248, commits 300, capped=True"
+  },
+  {
+   "finding": "xai-conv-id",
+   "terms": "xai,grok,sticky routing,session id",
+   "files": [
+    "nanobot/providers/xai_grok_provider.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#5035",
+    "pr#5596",
+    "pr#5834",
+    "pr#5863",
+    "issue#5833",
+    "discussion#122",
+    "discussion#4140",
+    "pr#5271",
+    "pr#5467",
+    "pr#5498"
+   ],
+   "pr_file_hits": [
+    "#6933",
+    "#6166"
+   ],
+   "coverage": "issues 217, prs 1500, discussions 248, commits 300, capped=True"
+  },
+  {
+   "finding": "note-default-model",
+   "terms": "claude-opus-4-5,opus 4.5,default model,deprecated model,retired",
+   "files": [
+    "nanobot/config/schema.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#6169",
+    "pr#6663",
+    "issue#6660",
+    "pr#6910",
+    "commit#13279f4f",
+    "discussion#1245",
+    "discussion#4140",
+    "pr#1015",
+    "pr#5398",
+    "issue#4431"
+   ],
+   "pr_file_hits": [
+    "#6933",
+    "#6889",
+    "#6878",
+    "#6166",
+    "#6518"
+   ],
+   "coverage": "issues 217, prs 1500, discussions 248, commits 300, capped=True"
+  },
+  {
+   "finding": "note-thinking-cap",
+   "terms": "budget_tokens,maxTokens thinking,max_tokens thinking budget,codex max_output_tokens",
+   "files": [
+    "nanobot/providers/anthropic_provider.py",
+    "nanobot/providers/openai_codex_provider.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1387",
+    "issue#6785"
+   ],
+   "pr_file_hits": [
+    "#6933",
+    "#6935",
+    "#6913",
+    "#6166",
+    "#5952",
+    "#6792"
+   ],
+   "coverage": "issues 217, prs 1500, discussions 248, commits 300, capped=True"
+  }
+ ]
+}

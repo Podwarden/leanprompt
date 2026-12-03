@@ -1,0 +1,18 @@
+repo: https://github.com/sansan0/TrendRadar
+visibility: public
+commit: 02a448c20f7bb029b68781bbc66396110a6ec9b9
+leanprompt: 0.1.0-dev.17
+date: 2026-12-03
+status: published
+no_channel: >-
+  Nothing new to report. The strongest problem found, a cut-off classification batch stored as analysed with no matches, is already in issue #1254 with the same fix in open pull request #1255.
+headline: "A classification batch cut off at the output limit is stored as no matches"
+subtitle: "A news trend monitor that filters, translates and summarises headlines; all nine of its call paths share one client."
+kind: Cut-off answer
+figure:
+  label: no token figure; how often a batch is cut off is not known
+diagram:
+  app: "AI filter, per headline batch"
+  cap: "MAX_TOKENS from the AI config"
+  then: "Empty result, stored as analysed"
+  wrong: "finish_reason is dropped in the shared client"

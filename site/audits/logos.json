@@ -137,6 +137,9 @@
       "type": "Organization",
       "file": "samuraigpt.png"
     },
+    "sansan0": {
+      "type": "User"
+    },
     "seratch": {
       "type": "User"
     },
@@ -147,6 +150,9 @@
     "sqlchat": {
       "type": "Organization",
       "file": "sqlchat.png"
+    },
+    "unclecode": {
+      "type": "User"
     },
     "Usagi-org": {
       "type": "Organization",

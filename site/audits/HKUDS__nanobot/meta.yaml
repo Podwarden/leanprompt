@@ -1,0 +1,18 @@
+repo: https://github.com/HKUDS/nanobot
+visibility: public
+commit: 45ea16e0265600a358611e1689496949383120ec
+leanprompt: 0.1.0-dev.17
+date: 2026-12-03
+status: notified
+maintainer:
+  issue: https://github.com/HKUDS/nanobot/issues/6965
+headline: "The default model is one Anthropic retires on January 22, 2027"
+subtitle: "A lightweight personal AI agent; its providers already set cache marks, keep cache reads and writes apart and bound retries in one place."
+kind: Retired model
+figure:
+  label: no token figure; the xAI cache-routing estimate in the issue is not confirmed
+diagram:
+  app: "A fresh config with no model set"
+  model: "anthropic/claude-opus-4-5"
+  provider: "Anthropic retires it on 2027-01-22"
+  wrong: "The default will stop answering on that date"

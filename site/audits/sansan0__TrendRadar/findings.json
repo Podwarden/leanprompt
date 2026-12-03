@@ -1,0 +1,486 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 3000,
+  "output_tokens": 1500
+ },
+ "findings": [],
+ "notes": [
+  {
+   "title": "Cut-off classification batch is stored as analyzed with no matches",
+   "rule": "LP-GE-12",
+   "severity": "high",
+   "file": "trendradar/ai/filter.py",
+   "line": 412,
+   "quote": "return []",
+   "problem": "A classification reply that stops at the output limit is not valid JSON; json.loads fails and the function returns an empty list, which the pipeline treats as 'no matches'. The whole batch (up to 200 titles) is saved as analyzed (filter_pipeline.py:380) and is not classified again.",
+   "change": "Treat an unparsable or length-stopped reply as a failed batch (return None) so the batch is retried.",
+   "why": "Titles lost this way are never shown for the user's interests.",
+   "verify": "Feed a cut-off array to _parse_classify_response and check the batch is not marked analyzed.",
+   "known": {
+    "kind": "in-progress",
+    "url": "https://github.com/sansan0/TrendRadar/pull/1255",
+    "note": "Open issue 1254 reports exactly this and open PR 1255 returns None on unparsable replies and adds a failure log line."
+   }
+  },
+  {
+   "title": "AIClient.chat drops finish_reason, so cut-off answers reach three consumers as complete",
+   "rule": "LP-GE-12",
+   "severity": "medium",
+   "file": "trendradar/ai/client.py",
+   "line": 108,
+   "quote": "content = response.choices[0].message.content",
+   "problem": "chat() returns only the text. A reply that stopped at max_tokens (finish_reason length, also when a reasoning model spends the budget on thinking) is indistinguishable from a complete one. PR 1255 patches only the classification parser; the analysis report (json_repair at analyzer.py:709 accepts a cut-off object, later sections come back empty) and the batch translation (missing tail titles keep their original text and count as success) have the same blind spot.",
+   "change": "Read choices[0].finish_reason in chat() and log a warning, or return it, so every consumer can treat length as a failed or partial answer.",
+   "why": "A partial analysis or translation is shown or pushed as if whole.",
+   "verify": "Mock completion() with finish_reason length and check the warning or the failure path fires for the analyzer and translator.",
+   "scope": "own"
+  },
+  {
+   "title": "Retired model id in the config model list",
+   "rule": "LP-GE-13",
+   "severity": "low",
+   "file": "config/config.yaml",
+   "line": 408,
+   "quote": "#   - anthropic/claude-sonnet-4-20250514 (Anthropic)",
+   "problem": "The example model list in the AI config comment names claude-sonnet-4-20250514, which Anthropic lists as retired on 2026-06-15 (checked 2026-11-28). It is a comment, not a default (default is deepseek/deepseek-v4-flash); config/config.en.yaml:405 repeats it.",
+   "change": "Replace the example with a current model id.",
+   "verify": "lp-facts lookup claude-sonnet-4-20250514 shows the retired row."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "AIClient.chat -> litellm completion (shared client)",
+   "file": "trendradar/ai/client.py",
+   "line": 104,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:104",
+    "note": "litellm completion() with plain messages; no cache marker sent. Provider is chosen by config (default deepseek/deepseek-v4-flash); OpenAI-style hosts cache implicit prefixes with no marker. Prompts are short (under about 3k tokens) so no marker is needed to matter."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:108",
+    "note": "chat() returns only message.content; the response usage object is never read, so the app keeps no token or cost counter at all (nothing to undercount). Provider reports cached_tokens in usage per the capture.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:108",
+    "note": "The app has no token counters, so there is no place for a cached share to be recorded."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:108",
+    "note": "Only choices[0].message.content is read; finish_reason is dropped here, so no caller can see a cut-off. Note raised."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:76",
+    "note": "num_retries is passed to litellm (default 2, config.yaml sets 1); litellm retries transport errors and failed statuses, not a 200 with a cut-off body. No app-level identical-retry loop."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "trendradar/ai/client.py:90",
+    "note": "max_tokens default 5000 (client.py:39, config.yaml:443), sent when > 0, so it reaches the request; 0 disables it."
+   },
+   "note_ref": "AIClient.chat drops finish_reason, so cut-off answers reach three consumers as complete"
+  },
+  {
+   "binding": "AIFilter tag extraction (extract_tags)",
+   "file": "trendradar/ai/filter.py",
+   "line": 147,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:104",
+    "note": "litellm completion() with plain messages; no cache marker sent. Provider is chosen by config (default deepseek/deepseek-v4-flash); OpenAI-style hosts cache implicit prefixes with no marker. Prompts are short (under about 3k tokens) so no marker is needed to matter."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:108",
+    "note": "chat() returns only message.content; the response usage object is never read, so the app keeps no token or cost counter at all (nothing to undercount). Provider reports cached_tokens in usage per the capture.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:108",
+    "note": "The app has no token counters, so there is no place for a cached share to be recorded."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "trendradar/ai/filter.py:147",
+    "note": "Answer parsed with json.loads; a cut-off tag list raises JSONDecodeError and is reported as extraction failure (returns [] after printing). finish_reason not read; low impact, one call per interests change."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:76",
+    "note": "num_retries is passed to litellm (default 2, config.yaml sets 1); litellm retries transport errors and failed statuses, not a 200 with a cut-off body. No app-level identical-retry loop."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "trendradar/ai/client.py:90",
+    "note": "shared 5000 cap, ample for a tag list."
+   }
+  },
+  {
+   "binding": "AIFilter tag update (update_tags)",
+   "file": "trendradar/ai/filter.py",
+   "line": 224,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:104",
+    "note": "litellm completion() with plain messages; no cache marker sent. Provider is chosen by config (default deepseek/deepseek-v4-flash); OpenAI-style hosts cache implicit prefixes with no marker. Prompts are short (under about 3k tokens) so no marker is needed to matter."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:108",
+    "note": "chat() returns only message.content; the response usage object is never read, so the app keeps no token or cost counter at all (nothing to undercount). Provider reports cached_tokens in usage per the capture.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:108",
+    "note": "The app has no token counters, so there is no place for a cached share to be recorded."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "trendradar/ai/filter.py:224",
+    "note": "Parse failure returns None via except Exception; no finish_reason; fails closed."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:76",
+    "note": "num_retries is passed to litellm (default 2, config.yaml sets 1); litellm retries transport errors and failed statuses, not a 200 with a cut-off body. No app-level identical-retry loop."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "trendradar/ai/client.py:90",
+    "note": "shared 5000 cap."
+   }
+  },
+  {
+   "binding": "AIFilter classify_batch (200 titles per call)",
+   "file": "trendradar/ai/filter.py",
+   "line": 379,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:104",
+    "note": "litellm completion() with plain messages; no cache marker sent. Provider is chosen by config (default deepseek/deepseek-v4-flash); OpenAI-style hosts cache implicit prefixes with no marker. Prompts are short (under about 3k tokens) so no marker is needed to matter."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:108",
+    "note": "chat() returns only message.content; the response usage object is never read, so the app keeps no token or cost counter at all (nothing to undercount). Provider reports cached_tokens in usage per the capture.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:108",
+    "note": "The app has no token counters, so there is no place for a cached share to be recorded."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "trendradar/ai/filter.py:412",
+    "note": "finish_reason not read; a cut-off JSON array fails json.loads and returns [] which the pipeline stores as analyzed with no matches. Already reported by the project (issue 1254, PR 1255)."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:76",
+    "note": "num_retries is passed to litellm (default 2, config.yaml sets 1); litellm retries transport errors and failed statuses, not a 200 with a cut-off body. No app-level identical-retry loop."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "trendradar/ai/client.py:90",
+    "note": "shared 5000 cap for up to 200 id/tag/score objects; see note."
+   },
+   "note_ref": "Cut-off classification batch is stored as analyzed with no matches"
+  },
+  {
+   "binding": "AITranslator.translate_batch (100 titles per call)",
+   "file": "trendradar/ai/translator.py",
+   "line": 181,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:104",
+    "note": "litellm completion() with plain messages; no cache marker sent. Provider is chosen by config (default deepseek/deepseek-v4-flash); OpenAI-style hosts cache implicit prefixes with no marker. Prompts are short (under about 3k tokens) so no marker is needed to matter."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:108",
+    "note": "chat() returns only message.content; the response usage object is never read, so the app keeps no token or cost counter at all (nothing to undercount). Provider reports cached_tokens in usage per the capture.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:108",
+    "note": "The app has no token counters, so there is no place for a cached share to be recorded."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "trendradar/ai/translator.py:292",
+    "note": "finish_reason not read; titles missing from a cut-off reply fall back to the original text and are counted as success."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:76",
+    "note": "num_retries is passed to litellm (default 2, config.yaml sets 1); litellm retries transport errors and failed statuses, not a 200 with a cut-off body. No app-level identical-retry loop."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "trendradar/ai/client.py:90",
+    "note": "shared 5000 cap; 100 short titles normally fit."
+   },
+   "note_ref": "AIClient.chat drops finish_reason, so cut-off answers reach three consumers as complete"
+  },
+  {
+   "binding": "AITranslator.translate (single text)",
+   "file": "trendradar/ai/translator.py",
+   "line": 97,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:104",
+    "note": "litellm completion() with plain messages; no cache marker sent. Provider is chosen by config (default deepseek/deepseek-v4-flash); OpenAI-style hosts cache implicit prefixes with no marker. Prompts are short (under about 3k tokens) so no marker is needed to matter."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:108",
+    "note": "chat() returns only message.content; the response usage object is never read, so the app keeps no token or cost counter at all (nothing to undercount). Provider reports cached_tokens in usage per the capture.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:108",
+    "note": "The app has no token counters, so there is no place for a cached share to be recorded."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "trendradar/ai/translator.py:97",
+    "note": "finish_reason not read; no caller of translate() exists in trendradar/ (grep), so unreachable today."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:76",
+    "note": "num_retries is passed to litellm (default 2, config.yaml sets 1); litellm retries transport errors and failed statuses, not a 200 with a cut-off body. No app-level identical-retry loop."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "trendradar/ai/client.py:90",
+    "note": "shared cap."
+   }
+  },
+  {
+   "binding": "AIAnalyzer.analyze (main report)",
+   "file": "trendradar/ai/analyzer.py",
+   "line": 246,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:104",
+    "note": "litellm completion() with plain messages; no cache marker sent. Provider is chosen by config (default deepseek/deepseek-v4-flash); OpenAI-style hosts cache implicit prefixes with no marker. Prompts are short (under about 3k tokens) so no marker is needed to matter."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:108",
+    "note": "chat() returns only message.content; the response usage object is never read, so the app keeps no token or cost counter at all (nothing to undercount). Provider reports cached_tokens in usage per the capture.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:108",
+    "note": "The app has no token counters, so there is no place for a cached share to be recorded."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "trendradar/ai/analyzer.py:709",
+    "note": "finish_reason not read; json_repair at analyzer.py:709 accepts a cut-off object as a successful parse with later sections empty."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:76",
+    "note": "num_retries is passed to litellm (default 2, config.yaml sets 1); litellm retries transport errors and failed statuses, not a 200 with a cut-off body. No app-level identical-retry loop."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "trendradar/ai/client.py:90",
+    "note": "shared 5000 cap; prompt asks for about 580 words in total, so only reasoning models or small caps hit it."
+   },
+   "note_ref": "AIClient.chat drops finish_reason, so cut-off answers reach three consumers as complete"
+  },
+  {
+   "binding": "AIAnalyzer._retry_fix_json (JSON repair call)",
+   "file": "trendradar/ai/analyzer.py",
+   "line": 526,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:104",
+    "note": "litellm completion() with plain messages; no cache marker sent. Provider is chosen by config (default deepseek/deepseek-v4-flash); OpenAI-style hosts cache implicit prefixes with no marker. Prompts are short (under about 3k tokens) so no marker is needed to matter."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:108",
+    "note": "chat() returns only message.content; the response usage object is never read, so the app keeps no token or cost counter at all (nothing to undercount). Provider reports cached_tokens in usage per the capture.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:108",
+    "note": "The app has no token counters, so there is no place for a cached share to be recorded."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "trendradar/ai/analyzer.py:526",
+    "note": "finish_reason not read; the repair call is sent the possibly cut-off reply and cannot recover missing text."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "trendradar/ai/analyzer.py:252",
+    "note": "One extra call per parse failure, bounded to one; it resends the whole broken reply (cut-off or not)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "trendradar/ai/client.py:90",
+    "note": "shared cap."
+   }
+  },
+  {
+   "binding": "QueryRewriter (web search query rewrite)",
+   "file": "trendradar/crawler/search/query_rewriter.py",
+   "line": 245,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:104",
+    "note": "litellm completion() with plain messages; no cache marker sent. Provider is chosen by config (default deepseek/deepseek-v4-flash); OpenAI-style hosts cache implicit prefixes with no marker. Prompts are short (under about 3k tokens) so no marker is needed to matter."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:108",
+    "note": "chat() returns only message.content; the response usage object is never read, so the app keeps no token or cost counter at all (nothing to undercount). Provider reports cached_tokens in usage per the capture.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "trendradar/ai/client.py:108",
+    "note": "The app has no token counters, so there is no place for a cached share to be recorded."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "trendradar/crawler/search/query_rewriter.py:245",
+    "note": "finish_reason not read; a cut-off or unparsable reply falls back to the original query, so fails closed."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "trendradar/ai/client.py:76",
+    "note": "num_retries is passed to litellm (default 2, config.yaml sets 1); litellm retries transport errors and failed statuses, not a 200 with a cut-off body. No app-level identical-retry loop."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "trendradar/crawler/search/query_rewriter.py:243",
+    "note": "min(configured, 800) reaches the request through chat() kwargs (client.py:88 reads kwargs max_tokens); the cap works."
+   }
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "f-classify-truncation",
+   "terms": "finish_reason,truncat,max_tokens,截断,length,classify 分类",
+   "files": [
+    "trendradar/ai/client.py",
+    "trendradar/ai/filter.py",
+    "trendradar/ai/filter_pipeline.py"
+   ],
+   "before": null,
+   "matches": [
+    "issue#1010",
+    "issue#1254",
+    "issue#927",
+    "issue#960",
+    "pr#1014",
+    "pr#1255",
+    "commit#3194a7a7",
+    "pr#6",
+    "issue#772",
+    "issue#830"
+   ],
+   "pr_file_hits": [
+    "#1270",
+    "#1259",
+    "#1255",
+    "#1237"
+   ],
+   "coverage": "issues 506, prs 713, discussions 0, commits 300, capped=False"
+  },
+  {
+   "finding": "f-analysis-truncation",
+   "terms": "finish_reason,json_repair,max_tokens,截断,length,JSON 解析",
+   "files": [
+    "trendradar/ai/analyzer.py",
+    "trendradar/ai/client.py"
+   ],
+   "before": null,
+   "matches": [
+    "issue#1010",
+    "issue#1254",
+    "pr#1255",
+    "issue#927",
+    "issue#960",
+    "commit#3194a7a7",
+    "pr#6",
+    "issue#772",
+    "issue#830",
+    "issue#878"
+   ],
+   "pr_file_hits": [
+    "#1270",
+    "#1259",
+    "#1245",
+    "#1237"
+   ],
+   "coverage": "issues 506, prs 713, discussions 0, commits 300, capped=False"
+  },
+  {
+   "finding": "f-translate-truncation",
+   "terms": "翻译 截断,translation,finish_reason,max_tokens,漏译,untranslated",
+   "files": [
+    "trendradar/ai/translator.py",
+    "trendradar/ai/client.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#325",
+    "issue#1254",
+    "issue#830",
+    "pr#1255",
+    "pr#1270",
+    "pr#365",
+    "issue#772",
+    "pr#846",
+    "issue#872",
+    "issue#878"
+   ],
+   "pr_file_hits": [
+    "#1270",
+    "#1259",
+    "#1237"
+   ],
+   "coverage": "issues 506, prs 713, discussions 0, commits 300, capped=False"
+  }
+ ]
+}
