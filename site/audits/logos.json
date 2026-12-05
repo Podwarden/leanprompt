@@ -1,5 +1,5 @@
 {
-  "checked": "2026-12-03",
+  "checked": "2026-12-05",
   "owners": {
     "666ghj": {
       "type": "User"
@@ -147,6 +147,10 @@
       "type": "Organization",
       "file": "shareai-lab.jpg"
     },
+    "siyuan-note": {
+      "type": "Organization",
+      "file": "siyuan-note.png"
+    },
     "sqlchat": {
       "type": "Organization",
       "file": "sqlchat.png"
@@ -173,6 +177,9 @@
       "type": "User"
     },
     "wyattlindsey": {
+      "type": "User"
+    },
+    "yetone": {
       "type": "User"
     },
     "yihong0618": {

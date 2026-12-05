@@ -1,0 +1,639 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 8000,
+  "output_tokens": 700
+ },
+ "findings": [
+  {
+   "id": "pc01-anthropic",
+   "rule": "LP-PC-01",
+   "file": "kernel/util/anthropic.go",
+   "line": 167,
+   "saves": "prefill",
+   "severity": "high",
+   "share": 0.5,
+   "tokens_per_1k": {
+    "uncached": 4000000
+   },
+   "reach": "users whose AI provider uses the Anthropic Messages protocol",
+   "problem": "Requests on the Anthropic Messages protocol carry no cache_control mark, so Anthropic caches none of the system prompt, tool list or history, and every round of the agent loop pays full price for all of it.",
+   "change": "In buildAnthropicRequest, put an ephemeral cache_control on the last tool, the last system block and the last block of the final message, on copies made at send time so stored history is unchanged.",
+   "why": "Anthropic caches a prefix only at a cache_control breakpoint or with top-level automatic caching. The agent system prompt alone is about 13,450 characters (about 3,400 tokens) and is re-sent unchanged on every round, followed by tool definitions and a growing history.",
+   "estimate": "about 4.0M prompt tokens per 1,000 Anthropic calls not served from cache (estimate; head only, history is extra)",
+   "assumptions": "system prompt about 3,400 tokens (13,454 characters / 4) plus tool definitions of at least 600 tokens; average call 8,000 prompt tokens; each loop round returns within the 5-minute lifetime; model minimum cacheable size is 1,024 to 4,096 tokens depending on model; counts only Anthropic-protocol users",
+   "verify": "Send two agent rounds a minute apart; cache_read_input_tokens on the second should be about the size of the head, and the contextCachedTokens shown by the app should become non-zero.",
+   "quote": "func buildAnthropicRequest(ctx context.Context, request openai.ChatCompletionRequest) (ret anthropicRequest, err error) {"
+  }
+ ],
+ "notes": [
+  {
+   "title": "Auto output cap on the Anthropic path is a silent 4096",
+   "rule": "LP-GE-17",
+   "severity": "medium",
+   "file": "kernel/util/anthropic.go",
+   "line": 175,
+   "problem": "The settings page says 0 means no limit for the maximum tokens setting, and 0 is the default for the agent. On the Anthropic Messages path a request with no cap is sent with max_tokens 4096, so long answers and large tool calls are cut at that size on the default configuration.",
+   "change": "Either send a larger default for models that allow it (or the model's own maximum from the model table), or say on the settings page that 0 means 4096 on the Anthropic protocol.",
+   "why": "The code's own comment at anthropic.go:282 says the thinking budget is part of the output limit, so with a reasoning effort set the 4096 is shared with thinking. The agent then stops the round with the output-limit message.",
+   "verify": "With the default agent setting and an Anthropic provider, ask for an answer longer than 4096 tokens and check the request body's max_tokens.",
+   "quote": "ret.MaxTokens = 4096"
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "Anthropic Messages (agent loop, stream)",
+   "file": "kernel/util/anthropic.go",
+   "line": 167,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "kernel/util/anthropic.go:167",
+    "note": "buildAnthropicRequest sends system, tools and messages with no cache_control anywhere in kernel/ (grep: no match); anthropicRequest has no field for it",
+    "finding": "pc01-anthropic"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "kernel/util/anthropic.go:61",
+    "note": "PromptTokens = input_tokens + cache_creation + cache_read, which is the provider's total-input formula",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "kernel/util/anthropic.go:63",
+    "note": "cache reads go to PromptTokensDetails.CachedTokens and reach the usage event (agent.go:1083); cache writes are folded into the prompt total (the counter has no field for them)",
+    "fact": "anthropic-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "kernel/util/anthropic.go:491",
+    "note": "max_tokens and model_context_window_exceeded map to FinishReasonLength; agent.go:1055 sets outputLimitReached and ends the round"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "kernel/agent/agent.go:2689",
+    "note": "retries up to maxRetries (default 3) on timeout, rate limit, 5xx/529 and network errors only; 4xx is fatal (agent.go:2819); a cut-off is not retried"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "kernel/util/anthropic.go:175",
+    "note": "configured cap is sent; when the setting is 0 (the default) a fixed 4096 is sent instead",
+    "note_ref": "Auto output cap on the Anthropic path is a silent 4096"
+   }
+  },
+  {
+   "binding": "Anthropic Messages (non-stream: title, compaction, OCR, memory, test)",
+   "file": "kernel/util/anthropic.go",
+   "line": 500,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "kernel/util/anthropic.go:500",
+    "note": "same builder, no cache_control; these prompts are one-shot or short, so the break-even rule says not to mark them (title/OCR/memory); compaction input repeats the session prefix once"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "kernel/util/anthropic.go:61",
+    "note": "same usage conversion as the stream",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "kernel/util/anthropic.go:63",
+    "note": "same as the stream row",
+    "fact": "anthropic-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "kernel/util/anthropic.go:491",
+    "note": "FinishReasonLength is returned to callers; title retries once with a larger cap (agent.go:1661), compaction fails on length (compaction.go:203), OCR and memory reject non-stop"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "kernel/agent/agent.go:1661",
+    "note": "title retries once only when the answer is empty and length-cut, with a larger cap; compaction and memory are not retried on length"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "kernel/util/anthropic.go:175",
+    "note": "caps passed by each caller (memory 8192, OCR 8192, compaction 2048, title fallback); only an unset cap becomes 4096"
+   }
+  },
+  {
+   "binding": "OpenAI-compatible Chat Completions (go-openai, agent loop and editor stream)",
+   "file": "kernel/util/openai_completion.go",
+   "line": 104,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "kernel/util/openai_completion.go:114",
+    "note": "OpenAI caches automatically (fact); the client is provider-agnostic and sends no marks. An Anthropic or Gemini model reached through a router would need marks, but that is the user's choice of endpoint, not assessable from code",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "kernel/agent/agent.go:1075",
+    "note": "PromptTokens is read as the provider's total input, cached_tokens is a subset (fact: cached tokens are part of the input count)",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "kernel/agent/agent.go:1083",
+    "note": "PromptTokensDetails.CachedTokens is stored per round and sent as CachedTokens in the usage event",
+    "fact": "openai-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "kernel/agent/agent.go:1055",
+    "note": "FinishReasonLength sets outputLimitReached; the round ends and the user is told (en.json 297)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "kernel/agent/agent.go:2689",
+    "note": "bounded retries on transient classes; 400/401/403 are fatal"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "kernel/agent/agent.go:891",
+    "note": "MaxCompletionTokens is passed through; 0 is omitted so the provider default applies"
+   }
+  },
+  {
+   "binding": "OpenAI Responses protocol (also ChatGPT subscription)",
+   "file": "kernel/util/openai_completion.go",
+   "line": 336,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "kernel/util/openai_completion.go:346",
+    "note": "OpenAI caches automatically (fact); no prompt_cache_key or breakpoints are sent, which is optional",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "kernel/util/openai_completion.go:537",
+    "note": "input_tokens is total input and the cached share comes from input_tokens_details.cached_tokens",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "kernel/util/openai_completion.go:547",
+    "note": "cached_tokens forwarded to PromptTokensDetails.CachedTokens",
+    "fact": "openai-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "kernel/util/openai_completion.go:525",
+    "note": "incomplete maps to FinishReasonLength, handled as in the chat row"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "kernel/agent/agent.go:2689",
+    "note": "same retry wrapper as other protocols"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "kernel/util/openai_completion.go:346",
+    "note": "MaxOutputTokens = max(MaxCompletionTokens, MaxTokens); 0 is omitted"
+   }
+  },
+  {
+   "binding": "Gemini Interactions API",
+   "file": "kernel/util/gemini_interactions.go",
+   "line": 149,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "kernel/util/gemini_interactions.go:149",
+    "note": "Gemini caches implicitly and the Interactions API supports implicit caching only (fact), so no marks exist to send",
+    "fact": "fetch:c8909a97"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "kernel/util/gemini_interactions.go:438",
+    "note": "total_input_tokens is PromptTokens and total_cached_tokens is the cached share; the fact computes hit rate as cached over total_input",
+    "fact": "fetch:c8909a97"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "kernel/util/gemini_interactions.go:438",
+    "note": "total_cached_tokens forwarded as CachedTokens",
+    "fact": "fetch:c8909a97"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "kernel/util/gemini_interactions.go:416",
+    "note": "status incomplete returns a dedicated error (not retried as transient: HTTPStatusCode 0 classifies as fatal); chat path handles it at openai.go:332"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "kernel/agent/agent.go:2689",
+    "note": "incomplete is classified fatal, so it is not resent unchanged"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "kernel/util/gemini_interactions.go:154",
+    "note": "max_output_tokens sent when the cap is above 0"
+   }
+  },
+  {
+   "binding": "Gemini OpenAI-compatible endpoint (thought-signature transport)",
+   "file": "kernel/util/openai_gemini.go",
+   "line": 132,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "kernel/util/openai_gemini.go:132",
+    "note": "transport only rewrites the body for thought signatures; implicit caching needs no marks (fact)",
+    "fact": "fetch:c8909a97"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "kernel/agent/agent.go:1075",
+    "note": "read through the shared chat-completions usage path",
+    "fact": "fetch:c8909a97"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "kernel/agent/agent.go:1083",
+    "note": "cached_tokens forwarded if the endpoint reports it",
+    "fact": "fetch:c8909a97"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "kernel/agent/agent.go:1055",
+    "note": "shared chat path"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "kernel/agent/agent.go:2689",
+    "note": "shared retry wrapper"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "kernel/agent/agent.go:891",
+    "note": "shared chat path"
+   }
+  },
+  {
+   "binding": "Agent compaction summariser",
+   "file": "kernel/agent/compaction.go",
+   "line": 203,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "kernel/agent/compaction.go:203",
+    "note": "one summary per compaction; the provider-specific marking question is the same as the loop binding it reuses"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "kernel/agent/compaction.go:209",
+    "note": "promptTokens and completionTokens are returned to the caller and counted",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "kernel/agent/compaction.go:209",
+    "note": "only prompt and completion totals are kept; the cached share of the compaction call is not recorded (low value, one call per compaction)",
+    "fact": "openai-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "kernel/agent/compaction.go:203",
+    "note": "FinishReasonLength returns 'compaction summary output was truncated'"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "kernel/agent/agent.go:2689",
+    "note": "goes through the retry wrapper with the session maxRetries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "kernel/agent/compaction.go:27",
+    "note": "compactionSummaryMaxTokens = 2048, applied to the request (agent.go:728, summaryMaxTokens)"
+   }
+  },
+  {
+   "binding": "Title generator",
+   "file": "kernel/agent/agent.go",
+   "line": 1656,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "kernel/agent/agent.go:1648",
+    "note": "short one-shot prompt, below every provider's minimum cacheable size",
+    "fact": "anthropic-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "kernel/agent/agent.go:1656",
+    "note": "usage is not read; title cost is not metered"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "kernel/agent/agent.go:1656",
+    "note": "no counter for title calls"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "kernel/agent/agent.go:1673",
+    "note": "titleCompletionExhausted detects an empty length-cut answer and retries once with a bigger cap"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "kernel/agent/agent.go:1661",
+    "note": "the single retry changes the cap, it is not identical"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "kernel/agent/agent.go:1661",
+    "note": "fallbackMaxCompletionTokens applied on exhaustion"
+   }
+  },
+  {
+   "binding": "Inline AI editor stream",
+   "file": "kernel/model/ai.go",
+   "line": 217,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "kernel/model/ai.go:217",
+    "note": "system prompt is about 130 tokens and history is capped at 7 messages by default, so the stable prefix is below minimum cacheable sizes; memory (off by default) is inserted after the system message at ai.go:200, which would break prefix reuse if it were on",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "kernel/model/ai.go:217",
+    "note": "the stream is relayed to the UI; no token counter is kept for the editor"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "kernel/model/ai.go:217",
+    "note": "no counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "kernel/model/ai.go:312",
+    "note": "chat path notes length cut-off and tells the user (issue 17797 cited in the code)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "kernel/model/ai.go:217",
+    "note": "no retry on this path"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "kernel/model/ai.go:205",
+    "note": "editing.MaxCompletionTokens is sent"
+   }
+  },
+  {
+   "binding": "Legacy ChatGPT / ChatGPTWithAction (non-stream)",
+   "file": "kernel/util/openai.go",
+   "line": 72,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "kernel/util/openai.go:109",
+    "note": "no system prompt, short history of at most 7 entries; below minimum cacheable size"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "kernel/util/openai.go:109",
+    "note": "usage not read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "kernel/util/openai.go:109",
+    "note": "no counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "kernel/util/openai.go:125",
+    "note": "length sets stop=false and the caller notifies the user (model/ai.go:309)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "kernel/util/openai.go:109",
+    "note": "single request, no retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "kernel/util/openai.go:101",
+    "note": "MaxCompletionTokens sent from the editing config"
+   }
+  },
+  {
+   "binding": "Memory maintenance model call",
+   "file": "kernel/model/ai_memory.go",
+   "line": 427,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "kernel/model/ai_memory.go:427",
+    "note": "one-shot extraction with a short system prompt; not repeated within a cache lifetime"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "kernel/model/ai_memory.go:427",
+    "note": "usage is not read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "kernel/model/ai_memory.go:427",
+    "note": "no counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "kernel/model/ai_memory.go:434",
+    "note": "anything but FinishReasonStop is rejected with memoryModelError(456)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "kernel/model/ai_memory.go:427",
+    "note": "no retry loop"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "kernel/model/ai_memory.go:413",
+    "note": "maxOutput 8192 bounded by a quarter of the context length"
+   }
+  },
+  {
+   "binding": "OCR by AI model",
+   "file": "kernel/model/ocr_ai.go",
+   "line": 116,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "kernel/model/ocr_ai.go:116",
+    "note": "one image per request, no repeated prefix"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "kernel/model/ocr_ai.go:116",
+    "note": "usage not read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "kernel/model/ocr_ai.go:116",
+    "note": "no counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "kernel/model/ocr_ai.go:123",
+    "note": "non-stop finish is an error and nothing is saved"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "kernel/model/ocr_ai.go:116",
+    "note": "no retry loop"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "kernel/model/ocr_ai.go:87",
+    "note": "maxTokens 8192 or the agent setting"
+   }
+  },
+  {
+   "binding": "Embeddings (BatchGetEmbeddings)",
+   "file": "kernel/util/openai.go",
+   "line": 498,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "kernel/util/openai.go:498",
+    "note": "embedding endpoints have no prompt cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "kernel/util/openai.go:519",
+    "note": "usage not read; no token counter for embeddings"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "kernel/util/openai.go:519",
+    "note": "no counter"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "kernel/util/openai.go:519",
+    "note": "embeddings have no stop reason"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "kernel/util/openai.go:528",
+    "note": "one retry only after a transport reset (EOF, ECONNRESET), not on API errors, bounded by the same deadline"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "kernel/util/openai.go:498",
+    "note": "no output cap on embeddings"
+   }
+  },
+  {
+   "binding": "Rerank",
+   "file": "kernel/util/openai.go",
+   "line": 649,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "kernel/util/openai.go:649",
+    "note": "rerank API has no prompt cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "kernel/util/openai.go:649",
+    "note": "not a token-billed chat call"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "kernel/util/openai.go:649",
+    "note": "no counter"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "kernel/util/openai.go:649",
+    "note": "no stop reason"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "kernel/util/openai.go:671",
+    "note": "single POST"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "kernel/util/openai.go:649",
+    "note": "documents cut at rerankDocTextMaxRunes 4000"
+   }
+  },
+  {
+   "binding": "Image generation (OpenAI image adapter, MiniMax image)",
+   "file": "kernel/util/openai.go",
+   "line": 920,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "image generation endpoints are not token-billed chat calls; no prompt, cache, stop-reason or token counter applies"
+  },
+  {
+   "binding": "Model list and connectivity probes (GET /models, Say OK probe)",
+   "file": "kernel/util/openai.go",
+   "line": 413,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "read-only model listing and one-token connectivity checks run on user action, not in a loop"
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "pc01-anthropic",
+   "terms": "cache_control,prompt caching,anthropic cache,cache hit,cached tokens",
+   "files": [
+    "kernel/util/anthropic.go",
+    "kernel/agent/agent.go"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#21028",
+    "#20616",
+    "#20620"
+   ],
+   "coverage": "issues 1337, prs 1395, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "ge17-anthropic",
+   "terms": "max_tokens,4096,output limit,anthropic max tokens,maximum number of tokens",
+   "files": [
+    "kernel/util/anthropic.go"
+   ],
+   "before": null,
+   "matches": [
+    "pr#17265",
+    "pr#17195",
+    "issue#20472",
+    "issue#20628",
+    "issue#21068",
+    "pr#21066",
+    "pr#21905"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 1337, prs 1395, discussions 0, commits 300, capped=True"
+  }
+ ]
+}

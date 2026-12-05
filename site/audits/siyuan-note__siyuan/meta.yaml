@@ -1,0 +1,21 @@
+repo: https://github.com/siyuan-note/siyuan
+visibility: public
+commit: c901a60323f3ad22867145f16ace0cface627b5a
+leanprompt: 0.1.0-dev.17
+date: 2026-12-04
+status: notified
+maintainer:
+  issue: https://github.com/siyuan-note/siyuan/issues/21928
+headline: "Anthropic requests carry no cache mark, so each agent round resends the prompt"
+subtitle: "A privacy-first personal knowledge base with a built-in AI agent; it already reads Anthropic's cached-token count."
+kind: Cache never hits
+figure:
+  finding: pc01-anthropic
+  label: prompt tokens not served from cache, Anthropic protocol only
+  unit: calls
+diagram:
+  app: "Agent loop, Anthropic protocol"
+  prompt: "About 3,400-token system prompt, tools and history"
+  cache: "No cache_control mark, so nothing is cached"
+  bill: "about 4.0M uncached prompt tokens per 1,000 calls"
+  wrong: "The request type has no cache_control field"

@@ -1,0 +1,598 @@
+{
+ "v": 1,
+ "unattended": true,
+ "gateway": true,
+ "average_call": {
+  "prompt_tokens": 4000,
+  "output_tokens": 600
+ },
+ "findings": [],
+ "notes": [
+  {
+   "title": "A description cut at the output limit is kept and saved as if complete",
+   "rule": "LP-GE-12",
+   "severity": "high",
+   "file": "internal/gateway/vision.go",
+   "line": 776,
+   "problem": "askVisionWith sends max_tokens 4096 and returns any non-empty choices[0].message.content without reading finish_reason. A description that stopped at the limit (long code or log screenshots, or a reasoning model that spends part of the 4096 thinking) is returned as the image's text, kept in the in-memory cache and, for an inline image, appended to the on-disk cache (saveSight, vision.go:559). The text sent on is wrapped in '[End of the image's description]', so the model reading it cannot tell it was cut.",
+   "change": "Read finish_reason in the same function. On 'length' with text, either ask once more with a larger max_tokens, or return the text with a line saying it was cut, and do not save it to the cache.",
+   "why": "The cut is permanent: the saved text is reused for the same image on every later turn and after a restart, so the model keeps answering from a partial transcription.",
+   "verify": "Serve a chat reply with finish_reason 'length' and 4096 tokens of text from a fake provider: the description is currently returned and saved; after the change it is not saved and the cut is marked.",
+   "quote": "\t\tif said := strings.TrimSpace(out.Choices[0].Message.Content); said != \"\" {"
+  },
+  {
+   "title": "A web search answer cut at the output limit is returned as complete",
+   "rule": "LP-GE-12",
+   "severity": "medium",
+   "file": "internal/gateway/search.go",
+   "line": 1322,
+   "problem": "searchWith asks with max_tokens replyRoom(4096, effort) and parses content blocks but not stop_reason (the reply struct at search.go:1252-1266 has no such field). A reply that reached max_tokens is joined with its Sources list and returned as the search result.",
+   "change": "Add stop_reason to the parsed reply. On 'max_tokens', note in the result that the answer was cut, or ask once more with a larger limit, as the advisor path (advisor_serve.go:336) already does.",
+   "why": "The searching model works from the cut text and cannot tell pages were left out.",
+   "verify": "Return stop_reason 'max_tokens' with partial text from a fake searcher: the result currently carries no mark of the cut.",
+   "quote": "\tsaid := strings.TrimSpace(text.String())"
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "Chat Completions usage reader (client requests and own sub-calls)",
+   "file": "internal/gateway/chat.go",
+   "line": 1342,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "internal/gateway/chat.go:1342",
+    "note": "a relay: marks are the client's own; magpie adds none on this wire"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "internal/gateway/chat.go:1373",
+    "note": "reads prompt_tokens_details.cached_tokens and cache_write_tokens plus DeepSeek, Mistral and Moonshot variants; prompt_tokens is treated as including the cached share, as the provider reports it",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "internal/gateway/chat.go:1373",
+    "note": "CacheRead and CacheWrite are separate fields of the ledger's Usage"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "internal/gateway/chat.go:2074",
+    "note": "finish_reason is written from the normalised stop (stopToChat)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "internal/gateway/fallback.go:2811",
+    "note": "passing() refuses to ask again a reply cut at its length (cutVoidWords), waits bounded by longestPause 8s"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "internal/gateway/chat.go:740",
+    "note": "max_tokens is the client's, passed through as max_tokens or max_completion_tokens"
+   }
+  },
+  {
+   "binding": "Anthropic Messages builder and usage reader",
+   "file": "internal/gateway/anthropic.go",
+   "line": 1577,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "internal/gateway/anthropic.go:1142",
+    "note": "magpie marks the conversation tail and the system block itself (addedMark), or keeps the client's marks"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "internal/gateway/anthropic.go:1577",
+    "note": "aUsage reads input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, with the ttl split",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "internal/gateway/anthropic.go:1577",
+    "note": "cache reads and writes (and the 1h share) kept apart in the ledger"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "internal/gateway/anthropic.go:1712",
+    "note": "stopFromAnthropic translates the stop reason between protocols"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "internal/gateway/fallback.go:2791",
+    "note": "same bounded retry policy as the Chat path"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "internal/gateway/anthropic.go:1171",
+    "note": "defaultMaxTokens when the client sent none, then sent"
+   }
+  },
+  {
+   "binding": "Responses API usage reader",
+   "file": "internal/gateway/responses.go",
+   "line": 1710,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "internal/gateway/responses.go:1710",
+    "note": "OpenAI caches automatically; marks are the client's; magpie adds none"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "internal/gateway/responses.go:1714",
+    "note": "Input is input_tokens minus cached_tokens minus cache_write_tokens, so the cached share is counted once",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "internal/gateway/responses.go:1715",
+    "note": "CacheRead and CacheWrite kept apart"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "internal/gateway/responses.go:2089",
+    "note": "status incomplete is read from the reply"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "internal/gateway/fallback.go:2791",
+    "note": "same bounded retry policy"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "internal/gateway/responses.go:1699",
+    "note": "max_output_tokens is the client's, passed through"
+   }
+  },
+  {
+   "binding": "Gemini generateContent translation",
+   "file": "internal/gateway/gemini.go",
+   "line": 85,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "internal/gateway/gemini.go:723",
+    "note": "Gemini's explicit cache is the client's cachedContent; magpie sends none"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "internal/gateway/gemini.go:723",
+    "note": "cachedContentTokenCount is written from the ledger's CacheRead on the way out",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "internal/gateway/gemini.go:723",
+    "note": "kept apart as CacheRead"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "internal/gateway/gemini.go:889",
+    "note": "finishReason is written from the normalised stop"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "internal/gateway/fallback.go:2791",
+    "note": "same bounded retry policy"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "internal/gateway/gemini.go:85",
+    "note": "maxOutputTokens is the client's, passed through"
+   }
+  },
+  {
+   "binding": "Image description (askVisionWith)",
+   "file": "internal/gateway/vision.go",
+   "line": 742,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "internal/gateway/vision.go:742",
+    "note": "the per-call prompt is a ~200-token system text plus one image, below Anthropic's cacheable minimum (anthropic-prompt-caching, 'minimum cacheable')"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "internal/gateway/vision.go:763",
+    "note": "the call goes through the gateway's own serve path, so the usage ledger reads the vendor's cache fields (chat.go:1342, anthropic.go:1577, responses.go:1710) like any client call",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "internal/gateway/chat.go:1373",
+    "note": "recorded by the gateway's ledger for the sub-call"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/gateway/vision.go:776",
+    "note": "finish_reason is never read: any non-empty text is returned, cached and saved to disk (vision.go:559)",
+    "note_ref": "A description cut at the output limit is kept and saved as if complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "internal/gateway/vision.go:624",
+    "note": "at most visionTries=3 different models, each tried once; failures only"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "internal/gateway/vision.go:742",
+    "note": "max_tokens 4096, or replyRoom(4096, picked) when an effort is picked in Settings; it is sent"
+   }
+  },
+  {
+   "binding": "Web search by a model (searchWith)",
+   "file": "internal/gateway/search.go",
+   "line": 1345,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "internal/gateway/search.go:1345",
+    "note": "short one-shot prompt, below the cacheable minimum"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "internal/gateway/search.go:1251",
+    "note": "the call goes through the gateway's own serve path, so the usage ledger reads the vendor's cache fields (chat.go:1342, anthropic.go:1577, responses.go:1710) like any client call",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "internal/gateway/chat.go:1373",
+    "note": "recorded by the ledger"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "internal/gateway/search.go:1322",
+    "note": "stop_reason is not in the parsed reply (search.go:1252-1266); a text cut at max_tokens is returned as the search result",
+    "note_ref": "A web search answer cut at the output limit is returned as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "internal/gateway/search.go:36",
+    "note": "bounded rounds (searchRounds), failures only"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "internal/gateway/search.go:1345",
+    "note": "max_tokens replyRoom(4096, effort), sent"
+   }
+  },
+  {
+   "binding": "Advisor sub-call (advise)",
+   "file": "internal/gateway/advisor_serve.go",
+   "line": 314,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "internal/gateway/anthropic.go:1142",
+    "note": "built with buildAnthropic, which marks the conversation tail"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "internal/gateway/advisor_serve.go:327",
+    "note": "the call goes through the gateway's own serve path, so the usage ledger reads the vendor's cache fields (chat.go:1342, anthropic.go:1577, responses.go:1710) like any client call",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "internal/gateway/chat.go:1373",
+    "note": "recorded by the ledger"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "internal/gateway/advisor_serve.go:336",
+    "note": "stop_reason max_tokens read and told to the client as truncated (#7354 era fix)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/gateway/advisor_serve.go:314",
+    "note": "no retry of the same request"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "internal/gateway/advisor_serve.go:314",
+    "note": "advisorMaxTokens(model), sent"
+   }
+  },
+  {
+   "binding": "Group reviewer and stall check (review)",
+   "file": "internal/gateway/review.go",
+   "line": 493,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "internal/gateway/anthropic.go:1142",
+    "note": "buildAnthropic marks the cut conversation"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "internal/gateway/review.go:497",
+    "note": "the call goes through the gateway's own serve path, so the usage ledger reads the vendor's cache fields (chat.go:1342, anthropic.go:1577, responses.go:1710) like any client call",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "internal/gateway/chat.go:1373",
+    "note": "recorded by the ledger"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "internal/gateway/review.go:522",
+    "note": "only a leading REDO changes anything; any other or cut reply lets the answer go by design (fails open, review.go:491)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/gateway/review.go:493",
+    "note": "one ask per review"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "internal/gateway/review.go:60",
+    "note": "reviewMaxTokens 1024, sent through consultFor"
+   }
+  },
+  {
+   "binding": "Intent classifier request (classify)",
+   "file": "internal/gateway/classify.go",
+   "line": 583,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "internal/gateway/classify.go:583",
+    "note": "short classifier prompt, one-shot"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "internal/gateway/classify.go:951",
+    "note": "the call goes through the gateway's own serve path, so the usage ledger reads the vendor's cache fields (chat.go:1342, anthropic.go:1577, responses.go:1710) like any client call",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "internal/gateway/chat.go:1373",
+    "note": "recorded by the ledger"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "internal/gateway/classify.go:979",
+    "note": "the reply is a number; an unparsable or empty reply is an answer error and the next classifier is asked"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "internal/gateway/classify.go:932",
+    "note": "a vendor 502 is retried in place by the shared passing() policy, then the next classifier"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "internal/gateway/classify.go:583",
+    "note": "max_tokens 2048, sent"
+   }
+  },
+  {
+   "binding": "Effort classifier request (classify)",
+   "file": "internal/gateway/classify.go",
+   "line": 896,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "internal/gateway/classify.go:896",
+    "note": "short one-shot prompt"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "internal/gateway/classify.go:951",
+    "note": "the call goes through the gateway's own serve path, so the usage ledger reads the vendor's cache fields (chat.go:1342, anthropic.go:1577, responses.go:1710) like any client call",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "internal/gateway/chat.go:1373",
+    "note": "recorded by the ledger"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "internal/gateway/classify.go:979",
+    "note": "the reply is a level number"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "internal/gateway/classify.go:932",
+    "note": "same shared passing() policy"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "internal/gateway/classify.go:896",
+    "note": "max_tokens 2048, sent"
+   }
+  },
+  {
+   "binding": "Decision model request (decide)",
+   "file": "internal/gateway/decide.go",
+   "line": 685,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "internal/gateway/decide.go:685",
+    "note": "OpenAI Decisions wire, caches by prompt_cache_key supplied by the client"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "internal/gateway/decisions.go:83",
+    "note": "reads cached_tokens from the Decisions usage",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "internal/gateway/decisions.go:83",
+    "note": "cached share kept in its own field"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "internal/gateway/decide.go:685",
+    "note": "answers are structured per-question results, not free text"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "internal/gateway/decide.go:685",
+    "note": "single ask per decision"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "internal/gateway/decide.go:685",
+    "note": "no output cap on this wire"
+   }
+  },
+  {
+   "binding": "Relay check call (relayCall)",
+   "file": "internal/gateway/relay_check.go",
+   "line": 216,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "internal/gateway/relay_check.go:216",
+    "note": "diagnostic call of one short prompt"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "internal/gateway/relay_check.go:263",
+    "note": "Input shown as Input+CacheRead+CacheWrite from the ledger record",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "internal/gateway/relay_check.go:263",
+    "note": "taken from the usage record, which keeps them apart"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "internal/gateway/relay_check.go:216",
+    "note": "a diagnostic that shows the text and a 400-character cut; a cut is not harmful"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "internal/gateway/relay_check.go:216",
+    "note": "one call per check"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "internal/gateway/relay_check.go:216",
+    "note": "max_tokens 400, sent, on purpose"
+   }
+  },
+  {
+   "binding": "Image generation through chat (drawChat)",
+   "file": "internal/gateway/draw.go",
+   "line": 2229,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "internal/gateway/draw.go:2229",
+    "note": "image models; prompt is one short text"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "internal/gateway/draw.go:2260",
+    "note": "prompt_tokens and completion_tokens recorded; prompt_tokens includes any cached share, as OpenAI reports it",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "internal/gateway/draw.go:2260",
+    "note": "the cached share is not read on this path; image models rarely report one"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "internal/gateway/draw.go:2229",
+    "note": "the result is images; an empty result is an error"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "internal/gateway/draw.go:2236",
+    "note": "eachDrawing asks once per image; failures only"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "internal/gateway/draw.go:2229",
+    "note": "no cap is sent; image output is not token-limited"
+   }
+  },
+  {
+   "binding": "Provider connectivity probes (provider/test.go)",
+   "file": "internal/provider/test.go",
+   "line": 459,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "a Test button that sends 'hi' with max_tokens 16 and discards the answer; no output is used or stored"
+  },
+  {
+   "binding": "Agent config writers (internal/agent/*.go)",
+   "file": "internal/agent/droid.go",
+   "line": 177,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "these write other tools' config files (model lists, maxOutputTokens values) and send no request of their own; model ids there are catalogues, not defaults"
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "vision-cut",
+   "terms": "image description,truncated description,max_tokens,finish_reason length,image recognition",
+   "files": [
+    "internal/gateway/vision.go",
+    "internal/gateway/vision_cache.go",
+    "internal/gateway/search.go"
+   ],
+   "before": null,
+   "matches": [
+    "issue#1801",
+    "issue#6731",
+    "issue#7098",
+    "issue#8558",
+    "issue#8937",
+    "issue#7511",
+    "issue#8983",
+    "issue#5194",
+    "issue#7897",
+    "issue#8874"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 1495, prs 567, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "search-cut",
+   "terms": "web search by a model,searcher,stop_reason,truncated answer,cut off reply",
+   "files": [
+    "internal/gateway/search.go"
+   ],
+   "before": null,
+   "matches": [
+    "issue#1745",
+    "issue#8772",
+    "pr#715",
+    "issue#8934",
+    "issue#2729",
+    "issue#8333",
+    "issue#6832",
+    "issue#8733",
+    "issue#6353",
+    "issue#8964"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 1495, prs 567, discussions 0, commits 300, capped=True"
+  }
+ ]
+}

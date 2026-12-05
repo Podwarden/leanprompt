@@ -1,0 +1,18 @@
+repo: https://github.com/yetone/magpie
+visibility: public
+commit: e4efebf70e1b8d32ac6df41b1bef9564a4e62a46
+leanprompt: 0.1.0-dev.17
+date: 2026-12-04
+status: notified
+maintainer:
+  issue: https://github.com/yetone/magpie/issues/9071
+headline: "A cut-off image description is cached and reused as if complete"
+subtitle: "An LLM gateway; it marks the Anthropic conversation for caching and its advisor already reports a cut-off reply."
+kind: Cut-off answer
+figure:
+  label: no token figure; how often a description is cut off is not known
+diagram:
+  app: "Image description (vision)"
+  cap: "max_tokens 4096, plus room for the effort"
+  then: "Cut text kept in memory and saved to disk"
+  wrong: "finish_reason is never read"
