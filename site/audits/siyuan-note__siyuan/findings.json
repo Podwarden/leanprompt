@@ -24,7 +24,8 @@
    "estimate": "about 4.0M prompt tokens per 1,000 Anthropic calls not served from cache (estimate; head only, history is extra)",
    "assumptions": "system prompt about 3,400 tokens (13,454 characters / 4) plus tool definitions of at least 600 tokens; average call 8,000 prompt tokens; each loop round returns within the 5-minute lifetime; model minimum cacheable size is 1,024 to 4,096 tokens depending on model; counts only Anthropic-protocol users",
    "verify": "Send two agent rounds a minute apart; cache_read_input_tokens on the second should be about the size of the head, and the contextCachedTokens shown by the app should become non-zero.",
-   "quote": "func buildAnthropicRequest(ctx context.Context, request openai.ChatCompletionRequest) (ret anthropicRequest, err error) {"
+   "quote": "func buildAnthropicRequest(ctx context.Context, request openai.ChatCompletionRequest) (ret anthropicRequest, err error) {",
+   "fixed": true
   }
  ],
  "notes": [

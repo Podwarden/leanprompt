@@ -3,9 +3,14 @@ visibility: public
 commit: c901a60323f3ad22867145f16ace0cface627b5a
 leanprompt: 0.1.0-dev.17
 date: 2026-12-04
-status: notified
+status: fixed
+summary: >-
+  The maintainers fixed both points on their dev branch the day after the report: Anthropic requests with tools now carry cache marks, and the output-limit setting says what 0 means on this protocol.
 maintainer:
   issue: https://github.com/siyuan-note/siyuan/issues/21928
+  response: >-
+    The maintainers shipped the fix on their dev branch in commit 293cb87: requests with tools to the official Anthropic Messages API now set cache breakpoints on the tools and the system prompt, with automatic caching for the conversation, and the setting text now says that 0 means 4,096 tokens on this protocol, thinking included. They note their tests used simulated responses, so live cache hit rates were not measured.
+  response_date: 2026-12-05
 headline: "Anthropic requests carry no cache mark, so each agent round resends the prompt"
 subtitle: "A privacy-first personal knowledge base with a built-in AI agent; it already reads Anthropic's cached-token count."
 kind: Cache never hits
