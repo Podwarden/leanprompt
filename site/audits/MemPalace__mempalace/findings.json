@@ -28,7 +28,8 @@
    "why": "A cut-off call is billed in full and the identical resend stops at the same place. Each wasted attempt carries the file's whole prompt, up to 30,000 characters, plus up to 1,500 output tokens, and the failed attempts are not in the printed token total.",
    "estimate": "about 160k prompt tokens and 60k output tokens per 1,000 source files (estimate)",
    "assumptions": "1,000 files regenerated; 2% of them are cut off every time; 4,000-token prompts and the full 1,500-token cap on each of the 2 resends; average call 2,400 prompt and 700 output tokens. The 2% is an assumption.",
-   "verify": "Point it at an endpoint that returns finish_reason 'length' for every reply and count requests per file: 3 now, 1 after the change."
+   "verify": "Point it at an endpoint that returns finish_reason 'length' for every reply and count requests per file: 3 now, 1 after the change.",
+   "fixed": true
   }
  ],
  "notes": [

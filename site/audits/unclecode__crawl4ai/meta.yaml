@@ -3,9 +3,12 @@ visibility: public
 commit: 4e4bab5d44a7557eb403f137ec589833368a3e38
 leanprompt: 0.1.0-dev.17
 date: 2026-12-03
-status: notified
+status: acknowledged
 maintainer:
   issue: https://github.com/unclecode/crawl4ai/issues/2681
+  response: >-
+    A maintainer labelled the issue as a medium-priority bug on 2026-12-07. Contributor pull requests #2682, #2685 and #2686 for the three paths are open.
+  response_date: 2026-12-07
 headline: "A cut-off extraction reply becomes a shorter list that the crawl cache keeps"
 subtitle: "An open-source crawler that turns web pages into LLM-ready data; its empty-reply path already returns an error block."
 kind: Cut-off answer

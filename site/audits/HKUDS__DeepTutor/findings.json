@@ -30,7 +30,8 @@
       "why": "Anthropic caches a prefix only at a cache_control breakpoint. A loop of N rounds re-sends a growing prefix N times; with marks, rounds 2..N read it at the cached rate instead of the full input rate.",
       "estimate": "about 1.8M prompt tokens per 1,000 calls not served from cache on affected profiles (estimate)",
       "assumptions": "average_call 12,000 prompt tokens; 30% of calls run through these loops; about 8,000 reusable tokens per such call (system, tools, earlier rounds); one write per loop priced at 1.25x. Only OpenRouter-Claude profiles are affected.",
-      "verify": "Run one research or question turn on an OpenRouter anthropic/ model: on the second and later rounds cache_read_input_tokens rises from 0 to about the size of the system prompt plus earlier rounds."
+      "verify": "Run one research or question turn on an OpenRouter anthropic/ model: on the second and later rounds cache_read_input_tokens rises from 0 to about the size of the system prompt plus earlier rounds.",
+      "fixed": true
     },
     {
       "id": "pc-explorer",
@@ -53,7 +54,8 @@
       "why": "The layout work only pays when the provider is told where the prefix ends.",
       "estimate": "about 240k prompt tokens per 1,000 calls (estimate)",
       "assumptions": "4% of calls are exploration rounds; about 6,000 reusable tokens each.",
-      "verify": "cache_read_input_tokens on the second round of an exploration is above 0."
+      "verify": "cache_read_input_tokens on the second round of an exploration is above 0.",
+      "fixed": true
     }
   ],
   "notes": [

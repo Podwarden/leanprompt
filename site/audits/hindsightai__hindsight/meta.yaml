@@ -3,9 +3,12 @@ visibility: public
 commit: d8d03e044ce172437dfa99079791947adc7781b4
 leanprompt: 0.1.0-dev.17
 date: 2026-12-03
-status: notified
+status: acknowledged
 maintainer:
   issue: https://github.com/hindsightai/hindsight/issues/7238
+  response: >-
+    A maintainer merged pull request #7316 on 2026-12-08, which moves the default OpenAI model off gpt-5-nano before its shutdown. The retry and cache-mark findings are still open.
+  response_date: 2026-12-08
 headline: "On Anthropic, a reply cut off at max_tokens is retried unchanged, not split"
 subtitle: "An agent memory system that learns from experience; its other providers already turn a cut-off reply into OutputTooLongError."
 kind: Retry loop

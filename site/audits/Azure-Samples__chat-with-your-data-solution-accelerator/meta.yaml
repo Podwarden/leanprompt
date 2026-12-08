@@ -13,11 +13,14 @@ visibility: public
 commit: f71c9c8c4a97e068f5953b8f52af4107931a8d5e
 leanprompt: 0.1.0-dev.15
 date: 2026-11-27
-status: notified
+status: acknowledged
 summary: >-
   A RAG sample on Azure OpenAI with two orchestrators, clean provider registries and a reasoning panel. On the default reasoning deployment every answer runs at a fixed medium effort with no output limit, and the admin page's max tokens setting is not sent. The token figures are estimates from the code; the reasoning tokens saved are assumed.
 maintainer:
   issue: https://github.com/Azure-Samples/chat-with-your-data-solution-accelerator/issues/2413
+  response: >-
+    A maintainer replied on 2026-11-30 that the team will check the report, and labelled it an enhancement.
+  response_date: 2026-11-30
 headline: "The admin page's max tokens setting does nothing on the default model"
 subtitle: >-
   A RAG sample on Azure OpenAI with two orchestrators, clean provider registries and a reasoning panel.

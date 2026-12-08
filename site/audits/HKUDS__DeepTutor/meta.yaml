@@ -3,9 +3,15 @@ visibility: public
 commit: 122cd9846e692fe8e5637815a626e906d4f7dc9c
 leanprompt: 0.1.0-dev.15
 date: 2026-11-29
-status: notified
+status: fixed
+summary: >-
+  Fixed upstream in December 2026: the research and question tool loops now place cache marks for Claude, and the reason and brainstorm tools report a cut-off answer.
 maintainer:
   issue: https://github.com/HKUDS/DeepTutor/issues/3087
+  pr: https://github.com/HKUDS/DeepTutor/pull/3115
+  response: >-
+    The maintainers merged fixes from contributors and closed the issue as completed, saying it is fixed in the newest release. Pull request #3115 adds cache marks to the labeled-step and context-exploration loops, #3096 makes the reason and brainstorm tools report an answer cut off at max_tokens, and #3108 records cache writes in the usage frame. The other notes were not part of these changes.
+  response_date: 2026-12-03
 headline: "Research and question loops send Claude no cache marks; every round pays in full"
 subtitle: "An open-source AI tutor with research, question and chat agents; its chat loop already sets cache marks for Claude, and its TypeScript engine flags cut-off answers."
 kind: Cache never hits

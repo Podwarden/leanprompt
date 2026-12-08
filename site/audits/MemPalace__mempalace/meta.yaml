@@ -3,9 +3,15 @@ visibility: public
 commit: 977ff12da821773160e4427abe24296ea9b7abeb
 leanprompt: 0.1.0-dev.17
 date: 2026-12-03
-status: notified
+status: fixed
+summary: >-
+  Fixed upstream on 2026-12-06: a reply cut off at the output cap is no longer resent unchanged, and the token total counts every attempt.
 maintainer:
   issue: https://github.com/MemPalace/mempalace/issues/3103
+  pr: https://github.com/MemPalace/mempalace/pull/3104
+  response: >-
+    The maintainers merged two contributor fixes on 2026-12-06: pull request #3104 stops the closet retry on a reply cut off at the output cap, and #3105 counts token usage across all request attempts. A fix for the benchmark rerank note is open as #3107.
+  response_date: 2026-12-06
 headline: "A reply cut off at the output cap is resent unchanged, up to three times"
 subtitle: "A local AI memory system for conversations and code; its Anthropic provider already raises on a max_tokens stop."
 kind: Retry loop

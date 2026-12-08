@@ -7,8 +7,8 @@ status: acknowledged
 maintainer:
   issue: https://github.com/bytedance/deer-flow/issues/8837
   response: >-
-    A contributor took the retired-model item from the issue, and the maintainers merged pull request #8884 on 2026-12-02, which removes the retired Claude Sonnet 4.5 preset. The cache-mark finding is still open.
-  response_date: 2026-12-02
+    Contributors took two items from the issue and the maintainers merged both: pull request #8884 (2026-12-02) removes the retired Claude Sonnet 4.5 preset, and #8839 (2026-12-07) makes input polish reject a rewrite cut off at the output limit. The cache-mark finding and the usage-journal note are still open.
+  response_date: 2026-12-07
 headline: "The Anthropic setup preset sends no cache marks, so each agent step pays in full"
 subtitle: "A long-horizon research and coding agent harness; its own Claude client already places cache marks and keeps the system prompt static."
 kind: Cache never hits

@@ -3,9 +3,12 @@ visibility: public
 commit: fbe65670ecba753ec0e95fc90a3df12e75e47d81
 leanprompt: 0.1.0-dev.17
 date: 2026-12-03
-status: notified
+status: acknowledged
 maintainer:
   issue: https://github.com/CherryHQ/cherry-studio/issues/26400
+  response: >-
+    The project's triage confirmed both points on 2026-12-03 and labelled the issue a p2 bug. It tracks the cut-off reply under the existing pull request #23455, which covers plain chat only. A contributor fix that bounds manual title generation was merged as #26453; the automatic title path is in the open pull request #26441.
+  response_date: 2026-12-03
 headline: "A chat reply cut off at the output limit is saved as a finished answer"
 subtitle: "A desktop AI client for many providers; its agent runtimes and compaction already treat a cut-off reply as an error."
 kind: Cut-off answer
