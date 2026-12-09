@@ -1,0 +1,1147 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 3000,
+  "output_tokens": 500
+ },
+ "findings": [
+  {
+   "id": "cutoff-retry",
+   "rule": "LP-GE-05",
+   "saves": "both",
+   "severity": "high",
+   "share_prefill": 0.004,
+   "share_output": 0.13,
+   "status": "frequency-unknown",
+   "confirm": "how often a call ends with finish_reason length (or stop_reason max_tokens) in the provider logs of a real ingestion run",
+   "tokens_per_1k": {
+    "prompt": 12000,
+    "output": 65536
+   },
+   "problem": "Four of the five LLM bindings never read why the model stopped. The default OpenAIClient and the Azure client turn the SDK length error into a plain Exception (openai_base_client.py:230) and resend the call twice with the same max_tokens. AnthropicClient (anthropic_client.py:313) and GeminiClient (gemini_client.py:397) read no stop reason and resend after any failure, again with the same limit. A cut-off answer is paid for up to three times.",
+   "change": "Read stop_reason, finish_reason or the Responses status in each client. On a cut-off, either raise max_tokens once for the retry or fail with a clear truncation error. Do not resend the call unchanged. PR #2005 does this for OpenAIGenericClient only.",
+   "why": "A cut-off call succeeded and was billed. Sent again with the same limit it usually stops at the same place, and every attempt bills a full prompt and up to 16,384 output tokens. Anthropic says to retry a max_tokens stop with a higher max_tokens.",
+   "estimate": "about 66k output and 12k prompt tokens per 1,000 calls if 0.2 percent of calls are cut off (estimate)",
+   "assumptions": "average call 3,000 prompt and 500 output tokens; 0.2 percent of calls hit the 16,384 cap (assumed, not measured); two resends per cut-off call; prompts after the first are not read from a cache",
+   "verify": "Force a cut-off with a tiny max_tokens on one extraction call and count the requests the provider receives: one request that fails fast with a truncation error, not three that each stop at the same limit.",
+   "file": "graphiti_core/llm_client/openai_base_client.py",
+   "line": 230,
+   "quote": "        except openai.LengthFinishReasonError as e:"
+  },
+  {
+   "id": "anthropic-nocache",
+   "rule": "LP-PC-01",
+   "saves": "prefill",
+   "severity": "low",
+   "share": 0.16,
+   "status": "frequency-unknown",
+   "confirm": "whether extraction calls of one prompt type repeat within five minutes during real ingestion",
+   "tokens_per_1k": {
+    "uncached": 490000
+   },
+   "known": {
+    "kind": "in-progress",
+    "url": "https://github.com/getzep/graphiti/pull/1286",
+    "note": "open PR since 2026-03-01: add Anthropic prompt auto-caching and per-call cost logging"
+   },
+   "problem": "The Anthropic request carries no cache_control. The stable start of each prompt (tool schema, system text and the static first part of the user text, about 700 tokens for extract_message) is processed at full price on every call.",
+   "change": "Split the first user message so the static head is its own block and mark that block with cache_control, after checking the break-even for the 5 minute lifetime.",
+   "why": "Cache reads are cheaper than ordinary input; the prefix is above the 512 token minimum for claude-haiku-5-5 only when the breakpoint sits after the static head.",
+   "estimate": "about 490k prompt tokens per 1,000 calls (estimate)",
+   "assumptions": "700 token stable prefix from the character count of extract_message (2,077 characters of static head, about 4 characters per token) plus about 150 tokens of tool schema; 70 percent of calls follow a same-type call within five minutes (assumed)",
+   "verify": "On the second of two requests a minute apart, cache_read_input_tokens rises from 0 to about 700.",
+   "file": "graphiti_core/llm_client/anthropic_client.py",
+   "line": 207,
+   "quote": "            result = await self.client.messages.create("
+  }
+ ],
+ "notes": [
+  {
+   "title": "Token meter counts the first Anthropic attempt twice and drops billed retries elsewhere",
+   "rule": "LP-GE-11",
+   "severity": "medium",
+   "problem": "AnthropicClient records the running total after each successful call, but validates the reply after recording (line 331). When validation fails and the retry succeeds, the second record adds attempt 1 plus attempt 2 on top of the attempt 1 already recorded, so attempt 1 is counted twice. In OpenAIClient (openai_base_client.py:303) and GeminiClient (gemini_client.py:410) a failed attempt raises before any usage is returned, so the tokens of billed retries never reach token_tracker. Graphiti.token_tracker (graphiti.py:402) is the documented place to read usage.",
+   "change": "Record usage per attempt, right after each response arrives and before parsing, and add only that attempt. Drop the running totals. Keep cache_read and cache_creation tokens as separate fields when Anthropic reports them.",
+   "why": "The meter over-counts on one provider and under-counts on the others exactly when calls fail and are retried, which is when the spend is highest.",
+   "verify": "Make the first reply fail validation and the second succeed; the tracker should show the sum of the two attempts once, equal to the provider usage for both requests.",
+   "file": "graphiti_core/llm_client/anthropic_client.py",
+   "line": 326,
+   "quote": "                    self.token_tracker.record(prompt_name, total_input_tokens, total_output_tokens)"
+  },
+  {
+   "title": "README and CLAUDE.md model examples name OpenAI models that shut down on 2026-12-11",
+   "rule": "LP-GE-13",
+   "severity": "medium",
+   "problem": "The LLMRuntime example (README.md:784-797) uses gpt-5.1 and gpt-5-nano, and the Azure example (README.md:472-474) and CLAUDE.md:141 name gpt-5-mini. OpenAI lists gpt-5-nano and gpt-5-mini with a shutdown date of Dec 11, 2026 (replacements gpt-6-luna and gpt-6.1-terra); gpt-5.1 follows on Apr 1, 2027. Docs only: the code defaults are already gpt-6-luna.",
+   "change": "Use gpt-6-luna (the library default) in the README examples and in the CLAUDE.md list; keep gpt-5.1 only if the date is acceptable.",
+   "verify": "grep the README and CLAUDE.md for gpt-5-nano and gpt-5-mini after the change.",
+   "file": "README.md",
+   "line": 784,
+   "quote": "OpenAIModels = Literal['gpt-5.1', 'gpt-5-nano']"
+  },
+  {
+   "title": "Gemini default small model and reranker default are gated, and two mapped ids are now rerouted",
+   "rule": "LP-GE-13",
+   "severity": "low",
+   "problem": "DEFAULT_SMALL_MODEL here and DEFAULT_MODEL in gemini_reranker_client.py:40 are gemini-2.5-flash-lite. Google writes that access to it requires prior Gemini 2.5 model usage, so a new key may not reach the default. gemini-2.5-pro and gemini-2.5-flash, still keys of GEMINI_MODEL_MAX_TOKENS (line 56-57), are deprecated and routed to newer models from Dec 1, 2026. Read from the markdown rendering of the deprecations page, because the stored Gemini capture is NOT PROOF.",
+   "change": "Pick a default the page lists as available to new users, and drop or refresh the 2.5 keys of the output cap table.",
+   "verify": "Call the default small model with a key that never used Gemini 2.5.",
+   "file": "graphiti_core/llm_client/gemini_client.py",
+   "line": 48,
+   "quote": "DEFAULT_SMALL_MODEL = 'gemini-2.5-flash-lite'"
+  },
+  {
+   "title": "Cut-off answers in OpenAIGenericClient are retried unchanged (already in progress)",
+   "rule": "LP-GE-12",
+   "severity": "high",
+   "problem": "finish_reason is never read; a body cut at max_tokens fails json.loads and is retried four times with the identical request through the tenacity wrapper in client.py.",
+   "change": "Read finish_reason before parsing and raise a truncation error (PR #2005).",
+   "known": {
+    "kind": "in-progress",
+    "url": "https://github.com/getzep/graphiti/pull/2005",
+    "note": "open PR: report output truncated at max_tokens as OutputTruncatedError; issue #1922 describes the identical-request retry"
+   },
+   "file": "graphiti_core/llm_client/openai_generic_client.py",
+   "line": 163,
+   "quote": "            return json.loads(self._strip_code_fences(result))"
+  },
+  {
+   "title": "LLMConfig.max_tokens is overwritten by the OpenAI and Gemini clients (already reported)",
+   "rule": "LP-GE-17",
+   "severity": "high",
+   "problem": "BaseOpenAIClient sets self.max_tokens from its own parameter (default 16384) after the config value was stored, and GeminiClient does the same with None (gemini_client.py:111). The MCP server builds OpenAIClient(config=llm_config) without max_tokens (factories.py:189-191), so its max_tokens setting (default 4096, schema.py:146) never reaches OpenAI requests.",
+   "change": "Fall back to config.max_tokens when the constructor argument is not given.",
+   "known": {
+    "kind": "reported",
+    "url": "https://github.com/getzep/graphiti/issues/763",
+    "note": "open issue: LLMConfig.max_tokens not respected by OpenAI-based clients; PR #1604 targets the generic client"
+   },
+   "file": "graphiti_core/llm_client/openai_base_client.py",
+   "line": 62,
+   "quote": "        self.max_tokens = max_tokens"
+  },
+  {
+   "title": "OpenAIGenericClient never records token usage (already in progress)",
+   "rule": "LP-GE-11",
+   "severity": "medium",
+   "problem": "The reply is parsed at line 156-163 and the response usage is dropped, so token_tracker stays empty for every OpenAI compatible endpoint.",
+   "change": "Record response.usage.prompt_tokens and completion_tokens per attempt.",
+   "known": {
+    "kind": "in-progress",
+    "url": "https://github.com/getzep/graphiti/pull/2061",
+    "note": "open PR: account for generic client token usage per prompt (issue #2058)"
+   },
+   "file": "graphiti_core/llm_client/openai_generic_client.py",
+   "line": 156,
+   "quote": "            result = response.choices[0].message.content or ''"
+  },
+  {
+   "title": "Azure structured replies return a dict where the base class expects a triple (already reported)",
+   "problem": "The override returns a bare dict, but BaseOpenAIClient._generate_response returns it unchanged (openai_base_client.py:220) and generate_response unpacks three values (line 292). A dict with a different number of keys raises ValueError, which the app loop treats as a bad reply and retries twice, so each structured Azure call can be billed three times before it fails.",
+   "change": "Return (parsed, input_tokens, output_tokens) from the override, as the base class does.",
+   "known": {
+    "kind": "reported",
+    "url": "https://github.com/getzep/graphiti/issues/1496",
+    "note": "open issue; open PRs #1620 and #1245 target the return signature"
+   },
+   "file": "graphiti_core/llm_client/azure_openai_client.py",
+   "line": 127,
+   "quote": "    def _handle_structured_response(self, response: Any) -> dict[str, Any]:"
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "AnthropicClient messages.create (tool-use structured output)",
+   "file": "graphiti_core/llm_client/anthropic_client.py",
+   "line": 207,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/anthropic_client.py:207",
+    "note": "No cache_control on tools, system or messages; static prefix about 700 tokens vs 512 minimum for claude-haiku-5-5 only with a block split.",
+    "finding": "anthropic-nocache"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/anthropic_client.py:220",
+    "note": "Reads input_tokens and output_tokens only; Anthropic input_tokens excludes cache reads and writes. Harmless today because no cache_control is sent.",
+    "fact": "anthropic-prompt-caching",
+    "note_ref": "Token meter counts the first Anthropic attempt twice and drops billed retries elsewhere"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/anthropic_client.py:219",
+    "note": "cache_read_input_tokens and cache_creation_input_tokens are not forwarded; TokenUsage (token_tracker.py:22) has no field for them.",
+    "note_ref": "Token meter counts the first Anthropic attempt twice and drops billed retries elsewhere"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/anthropic_client.py:207",
+    "note": "result.stop_reason is never read; a tool_use block cut at max_tokens is validated as if complete.",
+    "finding": "cutoff-retry"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/anthropic_client.py:313",
+    "note": "Up to 3 attempts in the app loop (max_retries 2) on top of SDK max_retries=1 (line 102); same max_tokens each time.",
+    "finding": "cutoff-retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/anthropic_client.py:209",
+    "note": "max_tokens=max_creation_tokens (default 16384; extract_edges passes 16384) is sent and applies."
+   }
+  },
+  {
+   "binding": "OpenAIClient responses.parse (structured output, default OpenAI path)",
+   "file": "graphiti_core/llm_client/openai_client.py",
+   "line": 100,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/openai_base_client.py:133",
+    "note": "For gpt-6 models prompt_cache_options mode explicit is sent with no breakpoint, which turns caching off; the project says so in CLAUDE.md:139 (deliberate). Other models are cached implicitly."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/openai_base_client.py:165",
+    "note": "input_tokens and output_tokens are read; OpenAI input_tokens already includes cached and written tokens, so the total is right.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/openai_base_client.py:165",
+    "note": "input_tokens_details.cached_tokens is reported by OpenAI but not recorded separately."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/openai_base_client.py:159",
+    "note": "response.output_text is parsed without reading status or incomplete_details.",
+    "finding": "cutoff-retry"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/openai_base_client.py:290",
+    "note": "Up to 3 attempts (MAX_RETRIES 2) with an error note appended and the same max_tokens; SDK retries add to it.",
+    "finding": "cutoff-retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/openai_client.py:77",
+    "note": "max_output_tokens is sent; its value comes from the 16384 constructor default, not LLMConfig.max_tokens.",
+    "note_ref": "LLMConfig.max_tokens is overwritten by the OpenAI and Gemini clients (already reported)"
+   }
+  },
+  {
+   "binding": "OpenAIClient chat.completions.create (json_object, no response_model)",
+   "file": "graphiti_core/llm_client/openai_client.py",
+   "line": 132,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/openai_client.py:128",
+    "note": "Same explicit-mode-without-breakpoint switch for gpt-6; deliberate, see CLAUDE.md:139."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/openai_base_client.py:187",
+    "note": "prompt_tokens and completion_tokens read; prompt_tokens includes cached tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/openai_base_client.py:187",
+    "note": "cached share not recorded separately."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/openai_base_client.py:181",
+    "note": "message.content is parsed without reading finish_reason.",
+    "finding": "cutoff-retry"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/openai_base_client.py:290",
+    "note": "Same app retry loop as the structured path.",
+    "finding": "cutoff-retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/openai_client.py:118",
+    "note": "max_tokens (max_completion_tokens for gpt-6) is sent."
+   }
+  },
+  {
+   "binding": "OpenAIGenericClient chat.completions.create (OpenAI compatible endpoints)",
+   "file": "graphiti_core/llm_client/openai_generic_client.py",
+   "line": 155,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/openai_generic_client.py:151",
+    "note": "Same gpt-6 explicit switch; other hosts unknown."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/openai_generic_client.py:156",
+    "note": "response.usage is never read, so nothing is counted at all.",
+    "fact": "openai-prompt-caching",
+    "note_ref": "OpenAIGenericClient never records token usage (already in progress)"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/openai_generic_client.py:156",
+    "note": "no usage recorded, so no cached share either.",
+    "note_ref": "OpenAIGenericClient never records token usage (already in progress)"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/openai_generic_client.py:156",
+    "note": "finish_reason unread; only an empty body is caught (line 159).",
+    "note_ref": "Cut-off answers in OpenAIGenericClient are retried unchanged (already in progress)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/client.py:96",
+    "note": "tenacity, 4 attempts, retries JSONDecodeError and EmptyResponseError with the identical request.",
+    "note_ref": "Cut-off answers in OpenAIGenericClient are retried unchanged (already in progress)"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/openai_generic_client.py:144",
+    "note": "max_tokens (max_completion_tokens for reasoning models) is sent; constructor default overrides LLMConfig.max_tokens.",
+    "note_ref": "LLMConfig.max_tokens is overwritten by the OpenAI and Gemini clients (already reported)"
+   }
+  },
+  {
+   "binding": "AzureOpenAILLMClient responses.parse (reasoning models)",
+   "file": "graphiti_core/llm_client/azure_openai_client.py",
+   "line": 87,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/azure_openai_client.py:73",
+    "note": "No prompt_cache_options sent; Azure caches implicitly on its supported models, nothing to mark."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/openai_base_client.py:165",
+    "note": "inherits the base handler: input_tokens includes cached tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/openai_base_client.py:165",
+    "note": "cached share not recorded."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/azure_openai_client.py:146",
+    "note": "output_text parsed without status check.",
+    "finding": "cutoff-retry"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/openai_base_client.py:290",
+    "note": "base retry loop, same max_tokens.",
+    "finding": "cutoff-retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/azure_openai_client.py:76",
+    "note": "max_output_tokens sent."
+   }
+  },
+  {
+   "binding": "AzureOpenAILLMClient beta.chat.completions.parse (non-reasoning models)",
+   "file": "graphiti_core/llm_client/azure_openai_client.py",
+   "line": 102,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/azure_openai_client.py:92",
+    "note": "No cache option sent; implicit caching only."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/azure_openai_client.py:127",
+    "note": "_handle_structured_response is overridden and returns only the dict (lines 127-154); usage is never extracted, though the base class expects a usage tuple (openai_base_client.py:220).",
+    "fact": "openai-prompt-caching",
+    "note_ref": "Azure structured replies return a dict where the base class expects a triple (already reported)"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/azure_openai_client.py:127",
+    "note": "no usage extracted, no cached share."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/openai_base_client.py:230",
+    "note": "The SDK parse helper raises LengthFinishReasonError on finish_reason length; the base client catches it but converts it to a generic, retried Exception.",
+    "finding": "cutoff-retry"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/openai_base_client.py:290",
+    "note": "retried with the same max_tokens.",
+    "finding": "cutoff-retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/azure_openai_client.py:95",
+    "note": "max_tokens sent."
+   }
+  },
+  {
+   "binding": "AzureOpenAILLMClient chat.completions.create (json_object)",
+   "file": "graphiti_core/llm_client/azure_openai_client.py",
+   "line": 125,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/azure_openai_client.py:114",
+    "note": "implicit caching only; nothing marked."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/openai_base_client.py:187",
+    "note": "base _handle_json_response reads prompt_tokens, which includes cached tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/openai_base_client.py:187",
+    "note": "cached share not recorded."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/openai_base_client.py:181",
+    "note": "finish_reason unread.",
+    "finding": "cutoff-retry"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/openai_base_client.py:290",
+    "note": "base retry loop.",
+    "finding": "cutoff-retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/azure_openai_client.py:117",
+    "note": "max_tokens sent (ignored for reasoning models that need max_completion_tokens: not checked here)."
+   }
+  },
+  {
+   "binding": "GeminiClient generate_content",
+   "file": "graphiti_core/llm_client/gemini_client.py",
+   "line": 288,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/gemini_client.py:278",
+    "note": "No cached_content or cache option sent. Gemini caching semantics not asserted: the gemini-context-caching capture is NOT PROOF."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "graphiti_core/llm_client/gemini_client.py:298",
+    "note": "prompt_token_count and candidates_token_count are read; whether they include cached or thinking tokens could not be established from a usable fact (Gemini captures are NOT PROOF), so no claim is made. Project tracks thinking tokens in issue #2102."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "graphiti_core/llm_client/gemini_client.py:298",
+    "note": "not assessed for the same reason (no usable Gemini fact)."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "graphiti_core/llm_client/gemini_client.py:121",
+    "note": "finish_reason is read only to detect SAFETY; MAX_TOKENS is not checked.",
+    "finding": "cutoff-retry"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/gemini_client.py:397",
+    "note": "2 attempts, error note appended, same max output tokens.",
+    "finding": "cutoff-retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/gemini_client.py:280",
+    "note": "max_output_tokens sent; LLMConfig.max_tokens is ignored (self.max_tokens = None at line 111).",
+    "note_ref": "LLMConfig.max_tokens is overwritten by the OpenAI and Gemini clients (already reported)"
+   }
+  },
+  {
+   "binding": "OpenAIRerankerClient chat.completions.create (one call per passage, logprobs)",
+   "file": "graphiti_core/cross_encoder/openai_reranker_client.py",
+   "line": 112,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "graphiti_core/cross_encoder/openai_reranker_client.py:99",
+    "note": "gpt-6 explicit switch (caching off, deliberate). The shared part of each prompt (system line and one instruction) is far below the 1,024 token minimum, so a mark would do nothing.",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "graphiti_core/cross_encoder/openai_reranker_client.py:121",
+    "note": "reranker keeps no token counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "graphiti_core/cross_encoder/openai_reranker_client.py:121",
+    "note": "no counter to split."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "graphiti_core/cross_encoder/openai_reranker_client.py:95",
+    "note": "the answer is one token (True or False) scored from logprobs; a cut-off is the design."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "graphiti_core/cross_encoder/openai_reranker_client.py:110",
+    "note": "single gather of N calls; only the SDK retries."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "graphiti_core/cross_encoder/openai_reranker_client.py:95",
+    "note": "max_completion_tokens 16 (reasoning) or max_tokens 1 (others) is sent and bounds the call."
+   }
+  },
+  {
+   "binding": "GeminiRerankerClient generate_content (one call per passage)",
+   "file": "graphiti_core/cross_encoder/gemini_reranker_client.py",
+   "line": 108,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "graphiti_core/cross_encoder/gemini_reranker_client.py:111",
+    "note": "nothing sent; Gemini caching not asserted (NOT PROOF capture); shared prompt is short."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "graphiti_core/cross_encoder/gemini_reranker_client.py:122",
+    "note": "no token counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "graphiti_core/cross_encoder/gemini_reranker_client.py:122",
+    "note": "no counter."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "graphiti_core/cross_encoder/gemini_reranker_client.py:114",
+    "note": "answer is a short number by design."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "graphiti_core/cross_encoder/gemini_reranker_client.py:106",
+    "note": "one gather, no app retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "graphiti_core/cross_encoder/gemini_reranker_client.py:114",
+    "note": "max_output_tokens=3 is sent."
+   }
+  },
+  {
+   "binding": "OpenAIEmbedder embeddings.create and create_batch",
+   "file": "graphiti_core/embedder/openai.py",
+   "line": 57,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/openai.py:57",
+    "note": "embeddings endpoint has no prompt cache."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/openai.py:57",
+    "note": "no prompt cache and no usage counter for embeddings."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/openai.py:57",
+    "note": "not applicable."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/openai.py:57",
+    "note": "no generation."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "graphiti_core/embedder/openai.py:57",
+    "note": "SDK retries only."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/openai.py:60",
+    "note": "no output cap; dimension is truncated client side."
+   }
+  },
+  {
+   "binding": "AzureOpenAIEmbedderClient embeddings.create and create_batch",
+   "file": "graphiti_core/embedder/azure_openai.py",
+   "line": 53,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/azure_openai.py:53",
+    "note": "embeddings have no prompt cache."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/azure_openai.py:53",
+    "note": "no counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/azure_openai.py:53",
+    "note": "not applicable."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/azure_openai.py:53",
+    "note": "no generation."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "graphiti_core/embedder/azure_openai.py:53",
+    "note": "SDK retries only."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/azure_openai.py:56",
+    "note": "embeddings return a fixed vector, there is no generated output to cap."
+   }
+  },
+  {
+   "binding": "GeminiEmbedder embed_content (create and batched create_batch with per-item fallback)",
+   "file": "graphiti_core/embedder/gemini.py",
+   "line": 104,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/gemini.py:104",
+    "note": "embedding call."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/gemini.py:104",
+    "note": "no counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/gemini.py:104",
+    "note": "not applicable."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/gemini.py:104",
+    "note": "no generation."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "graphiti_core/embedder/gemini.py:157",
+    "note": "a failed batch is resent item by item (bounded by batch size); each item is a distinct request, not an identical one repeated unbounded."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/gemini.py:107",
+    "note": "output_dimensionality only."
+   }
+  },
+  {
+   "binding": "VoyageAIEmbedder embed and create_batch",
+   "file": "graphiti_core/embedder/voyage.py",
+   "line": 68,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/voyage.py:68",
+    "note": "embedding call."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/voyage.py:68",
+    "note": "no counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/voyage.py:68",
+    "note": "not applicable."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/voyage.py:68",
+    "note": "no generation."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "graphiti_core/embedder/voyage.py:68",
+    "note": "no app retry."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "graphiti_core/embedder/voyage.py:69",
+    "note": "embeddings return a fixed vector, there is no generated output to cap."
+   }
+  },
+  {
+   "binding": "OpenAIDecisionsClient raw HTTP POST /decisions",
+   "file": "graphiti_core/llm_client/openai_decisions_client.py",
+   "line": 182,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "graphiti_core/llm_client/openai_decisions_client.py:138",
+    "note": "a task-specific endpoint, not chat; request body has model, input and questions only. Caching of it is not covered by a stored fact, so no claim."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "graphiti_core/llm_client/openai_decisions_client.py:165",
+    "note": "input_tokens and output_tokens from the response are summed and recorded in a finally block (decisions_client_base.py:133); no stored fact describes this endpoint."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "graphiti_core/llm_client/openai_decisions_client.py:165",
+    "note": "no stored fact for this endpoint."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "graphiti_core/llm_client/openai_decisions_client.py:160",
+    "note": "answers are choices or predicates per question, no free text."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/openai_decisions_client.py:140",
+    "note": "5 attempts with 2**attempt second sleeps on timeouts, 429 and 5xx only; 4xx are not retried."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "graphiti_core/llm_client/openai_decisions_client.py:139",
+    "note": "no output limit in the body; the endpoint returns fixed-shape answers."
+   }
+  },
+  {
+   "binding": "JevClient raw HTTP POST (decision endpoint)",
+   "file": "graphiti_core/llm_client/jev_client.py",
+   "line": 136,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "graphiti_core/llm_client/jev_client.py:134",
+    "note": "third-party decision endpoint, not a prompt provider with stored facts."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "graphiti_core/llm_client/decisions_client_base.py:133",
+    "note": "usage is summed in the shared base; no stored fact for this service."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "graphiti_core/llm_client/decisions_client_base.py:133",
+    "note": "no stored fact."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "graphiti_core/llm_client/jev_client.py:151",
+    "note": "fixed-shape answers."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "graphiti_core/llm_client/jev_client.py:131",
+    "note": "retries 429 and 5xx with 2**attempt sleeps, bounded by max_retries."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "graphiti_core/llm_client/jev_client.py:131",
+    "note": "no output limit in the body."
+   }
+  },
+  {
+   "binding": "GLiNER2Client local entity extraction",
+   "file": "graphiti_core/llm_client/gliner2_client.py",
+   "line": 259,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "local GLiNER2 model, no provider request; non-extraction calls are delegated to the wrapped LLM client, already covered by the rows above."
+  },
+  {
+   "binding": "BGERerankerClient local cross encoder",
+   "file": "graphiti_core/cross_encoder/bge_reranker_client.py",
+   "line": 46,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "runs a local sentence-transformers model in an executor, no provider request."
+  },
+  {
+   "binding": "LLMRuntime and LLMTransport routing",
+   "file": "graphiti_core/llm_client/llm_runtime.py",
+   "line": 82,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "routes a model id to one of the clients above and builds no request of its own."
+  },
+  {
+   "binding": "MCP server client factories",
+   "file": "mcp_server/src/services/factories.py",
+   "line": 103,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "constructs the library clients and AsyncOpenAI for the embedder; request building lives in the rows above (config passthrough is covered in the max_tokens note)."
+  },
+  {
+   "binding": "examples/azure-openai example",
+   "file": "examples/azure-openai/azure_openai_neo4j.py",
+   "line": 80,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "example script that wires the library clients; no request-building code of its own."
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "trunc-retry",
+   "terms": "truncat,max_tokens,finish_reason,LengthFinishReasonError,retry,JSONDecodeError,length",
+   "files": [
+    "graphiti_core/llm_client/openai_generic_client.py",
+    "graphiti_core/llm_client/openai_base_client.py",
+    "graphiti_core/llm_client/client.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#2005",
+    "issue#1922",
+    "issue#1869",
+    "pr#133",
+    "issue#763",
+    "pr#382",
+    "pr#764",
+    "issue#1275",
+    "pr#1276",
+    "pr#1722"
+   ],
+   "pr_file_hits": [
+    "#2311",
+    "#2307",
+    "#2286",
+    "#2292",
+    "#2290",
+    "#2291",
+    "#2280",
+    "#2282",
+    "#2270",
+    "#2269",
+    "#2267",
+    "#2263",
+    "#2275",
+    "#1604",
+    "#2060",
+    "#2061",
+    "#2188",
+    "#2228"
+   ],
+   "coverage": "issues 560, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "tracker",
+   "terms": "token_tracker,token usage,double count,input_tokens,cache_read,usage",
+   "files": [
+    "graphiti_core/llm_client/anthropic_client.py",
+    "graphiti_core/llm_client/token_tracker.py",
+    "graphiti_core/llm_client/openai_base_client.py"
+   ],
+   "before": null,
+   "matches": [
+    "issue#2058",
+    "issue#2102",
+    "pr#1701",
+    "pr#1617",
+    "issue#1266",
+    "pr#2112",
+    "pr#2061",
+    "pr#985",
+    "issue#819",
+    "pr#1286"
+   ],
+   "pr_file_hits": [
+    "#2307",
+    "#2292",
+    "#2290",
+    "#2291",
+    "#2280",
+    "#2270",
+    "#2267",
+    "#2264",
+    "#2263",
+    "#2060",
+    "#2188",
+    "#2228"
+   ],
+   "coverage": "issues 560, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "maxtok",
+   "terms": "max_tokens,LLMConfig.max_tokens,4096,respect",
+   "files": [
+    "graphiti_core/llm_client/openai_client.py",
+    "graphiti_core/llm_client/gemini_client.py",
+    "mcp_server/src/services/factories.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#764",
+    "issue#763",
+    "pr#1604",
+    "pr#138",
+    "pr#1042",
+    "issue#1275",
+    "pr#1276",
+    "pr#1460",
+    "issue#1496",
+    "issue#723"
+   ],
+   "pr_file_hits": [
+    "#2307",
+    "#1949",
+    "#2294",
+    "#2292",
+    "#2290",
+    "#2289",
+    "#2291",
+    "#2280",
+    "#2270",
+    "#2268",
+    "#2267",
+    "#2264",
+    "#2263",
+    "#2060",
+    "#2188",
+    "#1685",
+    "#1293",
+    "#1084",
+    "#1201",
+    "#1692",
+    "#2200"
+   ],
+   "coverage": "issues 560, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "tracker-retry",
+   "terms": "token_tracker,double,twice,retry,Anthropic,accumulat,cumulative,failed attempt",
+   "files": [
+    "graphiti_core/llm_client/anthropic_client.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#2228",
+    "issue#2226",
+    "pr#1992",
+    "pr#1286",
+    "issue#2058",
+    "pr#102",
+    "pr#176",
+    "pr#361",
+    "pr#821",
+    "pr#1248"
+   ],
+   "pr_file_hits": [
+    "#2290",
+    "#2291",
+    "#2280",
+    "#2267",
+    "#2264",
+    "#2263",
+    "#2060",
+    "#2228"
+   ],
+   "coverage": "issues 560, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "readme-models",
+   "terms": "gpt-5-nano,gpt-5-mini,README,retired,deprecated,shutdown,gpt-5.1,documentation",
+   "files": [
+    "README.md",
+    "CLAUDE.md"
+   ],
+   "before": null,
+   "matches": [
+    "pr#601",
+    "pr#1076",
+    "pr#1999",
+    "pr#1986",
+    "issue#2016",
+    "pr#82",
+    "pr#326",
+    "pr#359",
+    "pr#492",
+    "pr#691"
+   ],
+   "pr_file_hits": [
+    "#2305",
+    "#2283",
+    "#2295",
+    "#2290",
+    "#2291",
+    "#2280",
+    "#2279",
+    "#2270",
+    "#2269",
+    "#2263",
+    "#2245",
+    "#2257",
+    "#2256",
+    "#2252",
+    "#2246",
+    "#2176",
+    "#1201",
+    "#1692"
+   ],
+   "coverage": "issues 560, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "anthropic-stop",
+   "terms": "stop_reason,max_tokens,Anthropic,tool_use,truncated,incomplete",
+   "files": [
+    "graphiti_core/llm_client/anthropic_client.py"
+   ],
+   "before": null,
+   "matches": [
+    "issue#1869",
+    "pr#2005",
+    "pr#1043",
+    "pr#1042",
+    "pr#1276",
+    "issue#763",
+    "pr#1870",
+    "issue#1922",
+    "pr#143",
+    "pr#382"
+   ],
+   "pr_file_hits": [
+    "#2290",
+    "#2291",
+    "#2280",
+    "#2267",
+    "#2264",
+    "#2263",
+    "#2060",
+    "#2228"
+   ],
+   "coverage": "issues 560, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "reranker-zip",
+   "terms": "reranker,logprobs,zip,strict,scores,passages,empty",
+   "files": [
+    "graphiti_core/cross_encoder/openai_reranker_client.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1289",
+    "pr#1693",
+    "pr#1598",
+    "pr#1790",
+    "pr#1994",
+    "pr#1609",
+    "issue#2135",
+    "pr#2136",
+    "issue#1645",
+    "pr#2275"
+   ],
+   "pr_file_hits": [
+    "#2305",
+    "#2282",
+    "#2263",
+    "#2275",
+    "#2215"
+   ],
+   "coverage": "issues 560, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "cutoff-retry",
+   "terms": "truncat,stop_reason,finish_reason,LengthFinishReasonError,max_tokens,retry,cut off,incomplete",
+   "files": [
+    "graphiti_core/llm_client/openai_base_client.py",
+    "graphiti_core/llm_client/anthropic_client.py",
+    "graphiti_core/llm_client/gemini_client.py",
+    "graphiti_core/llm_client/azure_openai_client.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#2005",
+    "issue#1869",
+    "issue#1922",
+    "pr#1276",
+    "issue#763",
+    "pr#1870",
+    "pr#382",
+    "issue#1868",
+    "pr#764",
+    "issue#1275"
+   ],
+   "pr_file_hits": [
+    "#2307",
+    "#2292",
+    "#2290",
+    "#2291",
+    "#2280",
+    "#2270",
+    "#2267",
+    "#2264",
+    "#2263",
+    "#2060",
+    "#2188",
+    "#1201",
+    "#2228",
+    "#2200"
+   ],
+   "coverage": "issues 560, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "azure-unpack",
+   "terms": "azure,unpack,tuple,_handle_structured_response,token usage tuple,AzureOpenAILLMClient,not enough values",
+   "files": [
+    "graphiti_core/llm_client/azure_openai_client.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1701",
+    "pr#1620",
+    "pr#1479",
+    "pr#1245",
+    "issue#1298",
+    "issue#1496",
+    "pr#1617",
+    "issue#1396",
+    "issue#2214",
+    "pr#1072"
+   ],
+   "pr_file_hits": [
+    "#2292",
+    "#2270",
+    "#2267",
+    "#2263"
+   ],
+   "coverage": "issues 560, prs 1500, discussions 0, commits 300, capped=True"
+  }
+ ]
+}

@@ -1,0 +1,864 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 900,
+  "output_tokens": 150
+ },
+ "findings": [
+  {
+   "id": "F1",
+   "rule": "LP-PC-01",
+   "file": "Easydict/Swift/Service/Claude/ClaudeService.swift",
+   "line": 196,
+   "saves": "prefill",
+   "severity": "medium",
+   "share": 0.04,
+   "tokens_per_1k": {
+    "uncached": 37500,
+    "cache_write": 37500
+   },
+   "quote": "var body: [String: Any] = [",
+   "problem": "Every Claude translation sends the same system prompt and 13 few-shot pairs (about 750 tokens, estimate) before the user's text, but the request has no cache_control, so the API reprocesses them on every call. Sonnet 5.5, Haiku 5.5 and Opus 5.5 can cache prefixes of 512 tokens or more.",
+   "change": "Send the system prompt and the few-shot pairs as content blocks and put one cache_control {\"type\":\"ephemeral\"} breakpoint on the last few-shot block, so the user's text stays after the breakpoint. A top-level cache_control would land on the user's text, which changes on every call, and would not be read back.",
+   "why": "The cached prefix is read at 0.05x (Sonnet 5.5, Opus 5.5) or 0.1x the base input price and written once at 1.25x, so it pays back after about one read per four writes. Reads inside the 5-minute lifetime also cut time to first token.",
+   "estimate": "about 37,500 prompt tokens per 1,000 app calls served from cache instead of recomputed (estimate), with about 37,500 tokens written",
+   "assumptions": "13 pairs plus system prompt are about 750 tokens (counted by characters: 340 CJK characters at 1.3 tokens, 790 Latin characters at 4 per token), range 530 to 980, above the 512 minimum; Claude is 1 of about 10 call paths, so 10% of calls; half of Claude translations follow another within 5 minutes; average app call 900 prompt tokens. The default prompt only: a custom prompt (enableCustomPrompt) has no few-shot.",
+   "verify": "Send two translations a minute apart and read usage in the stream: cache_creation_input_tokens is about the prefix size on the first and cache_read_input_tokens on the second. If both are 0 the prefix is under the model's minimum."
+  }
+ ],
+ "notes": [
+  {
+   "title": "A cut-off translation is shown as complete: no stop reason is read on any path",
+   "rule": "LP-GE-12",
+   "severity": "medium",
+   "file": "Easydict/Swift/Service/Claude/ClaudeSSEParser.swift",
+   "line": 84,
+   "quote": "guard eventType == \"content_block_delta\",",
+   "problem": "ClaudeService sends max_tokens 32000 (ClaudeService.swift:198) but ClaudeSSEParser handles only content_block_delta, so the message_delta event with stop_reason max_tokens is dropped. The OpenAI-compatible stream reads only choices.first?.delta.content (OpenAIStreamTransport.swift:66) and the non-streaming path only message.content (BaseOpenAIService.swift:220). A reply that stopped at a limit is shown, and copied, as the whole translation.",
+   "change": "Read stop_reason from message_delta (Claude) and finish_reason from the last chunk or the choice (OpenAI-compatible); on max_tokens or length, mark the result as incomplete in the result view, or show an error that says the answer was cut off, instead of treating it as finished.",
+   "why": "A cut-off reply is a successful call with partial text; nothing fails, so the user cannot tell the translation ends early. Anthropic documents the max_tokens stop reason and says to read stop_reason from message_delta when streaming.",
+   "verify": "Set max_tokens to 20 in a local build, translate a paragraph and check that the result is marked as cut off; with the check removed it is shown as a normal result."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "ClaudeService: Anthropic Messages API, streaming translate/dict/sentence",
+   "file": "Easydict/Swift/Service/Claude/ClaudeService.swift",
+   "line": 196,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/Claude/ClaudeService.swift:196",
+    "note": "body holds model, max_tokens, stream, messages and system as plain strings; no cache_control field and no content blocks, so nothing can carry a breakpoint (finding F1)"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Claude/ClaudeService.swift:88",
+    "note": "the app keeps no token or cost counter for this binding; the response usage block is never read (message_start and message_delta events are skipped by ClaudeSSEParser.swift:84)",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Claude/ClaudeService.swift:88",
+    "note": "no usage counters exist, so no cache_read or cache_creation share is recorded or dropped",
+    "fact": "anthropic-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/Claude/ClaudeSSEParser.swift:84",
+    "note": "only content_block_delta is parsed; message_delta, which carries stop_reason, is ignored, so a max_tokens stop is shown as a complete translation (note N1)",
+    "fact": "fetch:da5a2b2e"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/Claude/ClaudeService.swift:96",
+    "note": "single URLSession.bytes call, no retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "Easydict/Swift/Service/Claude/ClaudeService.swift:157",
+    "note": "max_tokens is 32_000 and is sent on every request (CL:198); it does limit the reply, and a stop at it is not detected"
+   },
+   "finding": "F1"
+  },
+  {
+   "binding": "OpenAI-compatible streaming transport (OpenAIService, CustomOpenAIService)",
+   "file": "Easydict/Swift/Service/OpenAI/OpenAIStreamTransport.swift",
+   "line": 81,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIStreamTransport.swift:81",
+    "note": "OpenAI caches implicit by default (the page describes implicit breakpoints placed automatically on GPT-6 models); the app sends no marker and none is needed for the default; custom endpoints behind CustomOpenAIService are unknown hosts with no fact in the store",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIStreamTransport.swift:81",
+    "note": "the app keeps no token or cost counter for this binding; the response usage block is never read",
+    "fact": "n.a."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIStreamTransport.swift:81",
+    "note": "no usage counters exist, so no cached share is recorded or dropped",
+    "fact": "n.a."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIStreamTransport.swift:66",
+    "note": "the stream loop reads only choices.first?.delta.content (OpenAIStreamTransport.swift:66); finish_reason of the final chunk is never read (note N1)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:101",
+    "note": "one attempt per user query; no retry loop on this path (grep for retry/attempt in the service directory finds only a validate() re-run without streaming, BaseOpenAIService.swift:101, which runs once on a content-type mismatch)"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:154",
+    "note": "no max_tokens or max_completion_tokens is sent; the provider default applies"
+   }
+  },
+  {
+   "binding": "OpenAI-compatible non-streaming request (requestChatText, used when streaming is off)",
+   "file": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift",
+   "line": 205,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:205",
+    "note": "same request body as the streaming path; implicit caching on OpenAI, unknown hosts otherwise; nothing sent",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:219",
+    "note": "the app keeps no token or cost counter for this binding; the response usage block is never read (ChatResult is decoded for choices only)",
+    "fact": "n.a."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:219",
+    "note": "no usage counters exist",
+    "fact": "n.a."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:220",
+    "note": "takes chatResult.choices.first?.message.content and returns it; finish_reason is not read (note N1)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:205",
+    "note": "single request, no retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:154",
+    "note": "no max_tokens or max_completion_tokens is sent; the provider default applies"
+   }
+  },
+  {
+   "binding": "OpenAIService.recognizeImage (OCR, streaming and non-streaming)",
+   "file": "Easydict/Swift/Service/OpenAI/OpenAIService.swift",
+   "line": 52,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIService.swift:52",
+    "note": "one image request per screenshot, a one-shot prompt that does not repeat; no marker would pay back"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIService.swift:52",
+    "note": "the app keeps no token or cost counter for this binding; the response usage block is never read",
+    "fact": "n.a."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIService.swift:52",
+    "note": "no usage counters exist",
+    "fact": "n.a."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIService.swift:62",
+    "note": "transcription text returned and shown as the OCR result; finish_reason not read (note N1)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIService.swift:52",
+    "note": "single request, no retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIService.swift:52",
+    "note": "no max_tokens or max_completion_tokens is sent; the provider default applies"
+   }
+  },
+  {
+   "binding": "GeminiService via the OpenAI-compatible endpoint (default gemini-flash-lite-latest)",
+   "file": "Easydict/Swift/Service/Gemini/GeminiService.swift",
+   "line": 47,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/Gemini/GeminiService.swift:47",
+    "note": "no cache option is sent. Whether Gemini needs one on this endpoint is NOT established: the gemini and gemini-context-caching captures are NOT PROOF today (usable=False), so no Gemini fact is relied on and no finding is raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Gemini/GeminiService.swift:47",
+    "note": "the app keeps no token or cost counter for this binding; the response usage block is never read",
+    "fact": "n.a."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Gemini/GeminiService.swift:47",
+    "note": "no usage counters exist",
+    "fact": "n.a."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIStreamTransport.swift:66",
+    "note": "shared transport; finish_reason not read (note N1). The Gemini wording of the signal is not asserted (Gemini capture NOT PROOF)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:101",
+    "note": "one attempt per user query; no retry loop on this path (grep for retry/attempt in the service directory finds only a validate() re-run without streaming, BaseOpenAIService.swift:101, which runs once on a content-type mismatch)"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:154",
+    "note": "no max_tokens or max_completion_tokens is sent; the provider default applies; the default model id is a floating alias (gemini-flash-lite-latest), not checked against any retirement page because the Gemini deprecations capture is NOT PROOF"
+   }
+  },
+  {
+   "binding": "OllamaService (local /v1/chat/completions)",
+   "file": "Easydict/Swift/Service/Ollama/OllamaService.swift",
+   "line": 45,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Ollama/OllamaService.swift:45",
+    "note": "self-hosted engine; prefix reuse is the engine's; no engine fact in the store, so no claim is made"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Ollama/OllamaService.swift:45",
+    "note": "the app keeps no token or cost counter for this binding; the response usage block is never read",
+    "fact": "n.a."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Ollama/OllamaService.swift:45",
+    "note": "no usage counters exist",
+    "fact": "n.a."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIStreamTransport.swift:66",
+    "note": "shared transport; finish_reason not read (note N1)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:101",
+    "note": "one attempt per user query; no retry loop on this path (grep for retry/attempt in the service directory finds only a validate() re-run without streaming, BaseOpenAIService.swift:101, which runs once on a content-type mismatch)"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:154",
+    "note": "no max_tokens or max_completion_tokens is sent; the provider default applies (a local engine's own default limit applies and is not known here)"
+   }
+  },
+  {
+   "binding": "BuiltInAIService (app-provided GLM endpoint and key through the OpenAI-compatible path)",
+   "file": "Easydict/Swift/Service/BuiltInAI/BuiltInAIService.swift",
+   "line": 72,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/BuiltInAI/BuiltInAIService.swift:72",
+    "note": "no cache option is sent; host has no table in the store, no claim is made"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/BuiltInAI/BuiltInAIService.swift:72",
+    "note": "the app keeps no token or cost counter for this binding; the response usage block is never read",
+    "fact": "n.a."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/BuiltInAI/BuiltInAIService.swift:72",
+    "note": "no usage counters exist",
+    "fact": "n.a."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIStreamTransport.swift:66",
+    "note": "shared transport; finish_reason not read (note N1)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:101",
+    "note": "one attempt per user query; no retry loop on this path (grep for retry/attempt in the service directory finds only a validate() re-run without streaming, BaseOpenAIService.swift:101, which runs once on a content-type mismatch)"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:154",
+    "note": "no max_tokens or max_completion_tokens is sent; the provider default applies"
+   }
+  },
+  {
+   "binding": "QianfanService (OpenAI-compatible adapter: endpoint and model list only)",
+   "file": "Easydict/Swift/Service/Qianfan/QianfanService.swift",
+   "line": 45,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/Qianfan/QianfanService.swift:45",
+    "note": "adapter overrides endpoint and models only; shared request body sends no cache option; host has no table in the store, no claim is made"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Qianfan/QianfanService.swift:45",
+    "note": "the app keeps no token or cost counter for this binding; the response usage block is never read",
+    "fact": "n.a."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Qianfan/QianfanService.swift:45",
+    "note": "no usage counters exist",
+    "fact": "n.a."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIStreamTransport.swift:66",
+    "note": "shared transport; finish_reason not read (note N1)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:101",
+    "note": "one attempt per user query; no retry loop on this path (grep for retry/attempt in the service directory finds only a validate() re-run without streaming, BaseOpenAIService.swift:101, which runs once on a content-type mismatch)"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:154",
+    "note": "no max_tokens or max_completion_tokens is sent; the provider default applies"
+   }
+  },
+  {
+   "binding": "GroqService (OpenAI-compatible adapter: endpoint and model list only)",
+   "file": "Easydict/Swift/Service/Groq/GroqService.swift",
+   "line": 45,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/Groq/GroqService.swift:45",
+    "note": "adapter overrides endpoint and models only; shared request body sends no cache option; host has no table in the store, no claim is made"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Groq/GroqService.swift:45",
+    "note": "the app keeps no token or cost counter for this binding; the response usage block is never read",
+    "fact": "n.a."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Groq/GroqService.swift:45",
+    "note": "no usage counters exist",
+    "fact": "n.a."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIStreamTransport.swift:66",
+    "note": "shared transport; finish_reason not read (note N1)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:101",
+    "note": "one attempt per user query; no retry loop on this path (grep for retry/attempt in the service directory finds only a validate() re-run without streaming, BaseOpenAIService.swift:101, which runs once on a content-type mismatch)"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:154",
+    "note": "no max_tokens or max_completion_tokens is sent; the provider default applies"
+   }
+  },
+  {
+   "binding": "MiniMaxService (OpenAI-compatible adapter: endpoint and model list only)",
+   "file": "Easydict/Swift/Service/MiniMax/MiniMaxService.swift",
+   "line": 44,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/MiniMax/MiniMaxService.swift:44",
+    "note": "adapter overrides endpoint and models only; shared request body sends no cache option; host has no table in the store, no claim is made"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/MiniMax/MiniMaxService.swift:44",
+    "note": "the app keeps no token or cost counter for this binding; the response usage block is never read",
+    "fact": "n.a."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/MiniMax/MiniMaxService.swift:44",
+    "note": "no usage counters exist",
+    "fact": "n.a."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIStreamTransport.swift:66",
+    "note": "shared transport; finish_reason not read (note N1)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:101",
+    "note": "one attempt per user query; no retry loop on this path (grep for retry/attempt in the service directory finds only a validate() re-run without streaming, BaseOpenAIService.swift:101, which runs once on a content-type mismatch)"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:154",
+    "note": "no max_tokens or max_completion_tokens is sent; the provider default applies"
+   }
+  },
+  {
+   "binding": "ZhipuService (OpenAI-compatible adapter: endpoint and model list only)",
+   "file": "Easydict/Swift/Service/Zhipu/ZhipuService.swift",
+   "line": 45,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/Zhipu/ZhipuService.swift:45",
+    "note": "adapter overrides endpoint and models only; shared request body sends no cache option; host has no table in the store, no claim is made"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Zhipu/ZhipuService.swift:45",
+    "note": "the app keeps no token or cost counter for this binding; the response usage block is never read",
+    "fact": "n.a."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Zhipu/ZhipuService.swift:45",
+    "note": "no usage counters exist",
+    "fact": "n.a."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIStreamTransport.swift:66",
+    "note": "shared transport; finish_reason not read (note N1)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:101",
+    "note": "one attempt per user query; no retry loop on this path (grep for retry/attempt in the service directory finds only a validate() re-run without streaming, BaseOpenAIService.swift:101, which runs once on a content-type mismatch)"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:154",
+    "note": "no max_tokens or max_completion_tokens is sent; the provider default applies"
+   }
+  },
+  {
+   "binding": "TokenHubService (OpenAI-compatible adapter: endpoint and model list only)",
+   "file": "Easydict/Swift/Service/TokenHub/TokenHubService.swift",
+   "line": 38,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/TokenHub/TokenHubService.swift:38",
+    "note": "adapter overrides endpoint and models only; shared request body sends no cache option; host has no table in the store, no claim is made"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/TokenHub/TokenHubService.swift:38",
+    "note": "the app keeps no token or cost counter for this binding; the response usage block is never read",
+    "fact": "n.a."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/TokenHub/TokenHubService.swift:38",
+    "note": "no usage counters exist",
+    "fact": "n.a."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/OpenAIStreamTransport.swift:66",
+    "note": "shared transport; finish_reason not read (note N1)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:101",
+    "note": "one attempt per user query; no retry loop on this path (grep for retry/attempt in the service directory finds only a validate() re-run without streaming, BaseOpenAIService.swift:101, which runs once on a content-type mismatch)"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift:154",
+    "note": "no max_tokens or max_completion_tokens is sent; the provider default applies"
+   }
+  },
+  {
+   "binding": "DeepSeekService: hand-built chat request (stream, image, JSON image)",
+   "file": "Easydict/Swift/Service/DeepSeek/DeepSeekService.swift",
+   "line": 218,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/DeepSeek/DeepSeekService.swift:218",
+    "note": "DeepSeek has no table in the store; the request body (messages, model, stream, thinking, reasoning_effort) carries no cache option; no claim is made"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/DeepSeek/DeepSeekService.swift:246",
+    "note": "the app keeps no token or cost counter for this binding; the response usage block is never read",
+    "fact": "n.a."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/DeepSeek/DeepSeekService.swift:246",
+    "note": "no usage counters exist",
+    "fact": "n.a."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/DeepSeek/DeepSeekService.swift:246",
+    "note": "processStreamBytes yields delta text only; finish_reason not read (note N1)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/DeepSeek/DeepSeekService.swift:213",
+    "note": "single request, no retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/DeepSeek/DeepSeekService.swift:218",
+    "note": "no max_tokens or max_completion_tokens is sent; the provider default applies; thinking is off by default (StreamService.swift:500)"
+   }
+  },
+  {
+   "binding": "DoubaoService: Volcengine Ark /responses translation API",
+   "file": "Easydict/Swift/Service/Doubao/DoubaoService.swift",
+   "line": 162,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Doubao/DoubaoService.swift:162",
+    "note": "dedicated translation call with translation_options; one short text per request, no shared prefix to cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Doubao/DoubaoService.swift:162",
+    "note": "the app keeps no token or cost counter for this binding; the response usage block is never read",
+    "fact": "n.a."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Doubao/DoubaoService.swift:162",
+    "note": "no usage counters exist",
+    "fact": "n.a."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/Doubao/DoubaoService.swift:312",
+    "note": "parseSSEEvent returns delta text only; the completed/incomplete status is not read"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/Doubao/DoubaoService.swift:108",
+    "note": "single request, no retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/Doubao/DoubaoService.swift:162",
+    "note": "no max_tokens or max_completion_tokens is sent; the provider default applies"
+   }
+  },
+  {
+   "binding": "ClaudeCodeService: local claude CLI subprocess (-p, tools off, own system prompt)",
+   "file": "Easydict/Swift/Service/ClaudeCode/ClaudeCodeRunner.swift",
+   "line": 79,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/ClaudeCode/ClaudeCodeRunner.swift:79",
+    "note": "the app sends no request body; the CLI builds the API request and manages its own cache marks"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "Easydict/Swift/Service/ClaudeCode/ClaudeCodeEventParser.swift:29",
+    "note": "totalInputTokens adds input, cache_creation and cache_read, which the provider reports as separate fields (input_tokens excludes cache reads and writes)",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "Easydict/Swift/Service/ClaudeCode/ClaudeCodeEventParser.swift:161",
+    "note": "parseTokenUsage keeps cacheCreationInputTokens and cacheReadInputTokens separately; shown only in the debug-build log line (ClaudeCodeService.swift:131)",
+    "fact": "anthropic-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/ClaudeCode/ClaudeCodeEventParser.swift:58",
+    "note": "only result.is_error is read; no stop reason or max-tokens subtype is read"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/ClaudeCode/ClaudeCodeRunner.swift:86",
+    "note": "single process run per query, no retry"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/ClaudeCode/ClaudeCodeRunner.swift:86",
+    "note": "no output cap is passed and the CLI has none to pass here"
+   }
+  },
+  {
+   "binding": "CodexService: managed Codex app-server (thread/start, turn/start)",
+   "file": "Easydict/Swift/Service/Codex/AppServer/CodexAppServer.swift",
+   "line": 109,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Codex/AppServer/CodexAppServer.swift:109",
+    "note": "the app sends prompt, model and effort; the Codex runtime builds the API request; no body of ours to mark"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "Easydict/Swift/Service/Codex/Service/CodexTokenUsage.swift:27",
+    "note": "totalInputTokens is inputTokens + cachedInputTokens. On the OpenAI API cached tokens are part of input_tokens (page line: 12000 input - 4000 cached - 7000 written = 1000 ordinary), so if the Codex field follows that, this sum double counts. The Codex page captured (fetch:3a885430) does not state it; only tests read the total; not raised",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "Easydict/Swift/Service/Codex/Service/CodexTokenUsage.swift:16",
+    "note": "cachedInputTokens is kept as its own field"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/Codex/AppServer/CodexAppServer.swift:588",
+    "note": "turn/completed is handled for the final text; a length stop is not distinguished from a normal one"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/Codex/AppServer/CodexAppServer.swift:144",
+    "note": "single turn per query, ephemeral thread deleted after"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Codex/AppServer/CodexAppServer.swift:144",
+    "note": "no output cap is sent; reasoning effort only"
+   }
+  },
+  {
+   "binding": "CodexCLIRunner: codex exec subprocess (read-only sandbox, ephemeral)",
+   "file": "Easydict/Swift/Service/Codex/LocalCLI/CodexCLIRunner.swift",
+   "line": 48,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Codex/LocalCLI/CodexCLIRunner.swift:48",
+    "note": "the app sends prompt on stdin; the CLI builds the API request"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "Easydict/Swift/Service/Codex/Exec/CodexExecEventParser.swift:181",
+    "note": "same CodexTokenUsage as the app-server path (see that row)",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "Easydict/Swift/Service/Codex/Exec/CodexExecEventParser.swift:183",
+    "note": "cachedInputTokens kept separately"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/Codex/Exec/CodexExecEventParser.swift:164",
+    "note": "only turn.completed usage is read, no stop reason"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/Codex/LocalCLI/CodexCLIRunner.swift:54",
+    "note": "single process run, no retry"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Codex/LocalCLI/CodexCLIRunner.swift:54",
+    "note": "no output cap is passed"
+   }
+  },
+  {
+   "binding": "CodexConnectionCheck: one test turn through codex exec when the user checks the connection",
+   "file": "Easydict/Swift/Service/Codex/ChatGPTSignIn/CodexConnectionCheck.swift",
+   "line": 100,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Codex/ChatGPTSignIn/CodexConnectionCheck.swift:100",
+    "note": "one-shot user-triggered check, nothing repeats"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "Easydict/Swift/Service/Codex/ChatGPTSignIn/CodexConnectionCheck.swift:100",
+    "note": "parseCodexTokenUsage, same sum as above",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "Easydict/Swift/Service/Codex/ChatGPTSignIn/CodexConnectionCheck.swift:100",
+    "note": "cached share kept in CodexTokenUsage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/Codex/ChatGPTSignIn/CodexConnectionCheck.swift:100",
+    "note": "result text taken as is; a one-line connectivity check, no stop reason read"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/Codex/ChatGPTSignIn/CodexConnectionCheck.swift:100",
+    "note": "single run"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/Codex/ChatGPTSignIn/CodexConnectionCheck.swift:100",
+    "note": "no output cap is passed"
+   }
+  },
+  {
+   "binding": "GitHubCopilotService: local copilot CLI subprocess (tools disabled)",
+   "file": "Easydict/Swift/Service/GitHubCopilot/GitHubCopilotRunner.swift",
+   "line": 101,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/GitHubCopilot/GitHubCopilotRunner.swift:101",
+    "note": "the app sends prompt text to the CLI; the CLI and GitHub build the request; no body of ours"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/GitHubCopilot/GitHubCopilotEventParser.swift:16",
+    "note": "GitHubCopilotUsage holds premium requests and durations, no token counts"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/GitHubCopilot/GitHubCopilotEventParser.swift:16",
+    "note": "no token or cache fields are recorded"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/GitHubCopilot/GitHubCopilotRunner.swift:109",
+    "note": "no stop reason is read from the JSON output"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "Easydict/Swift/Service/GitHubCopilot/GitHubCopilotRunner.swift:109",
+    "note": "single process run, no retry"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "Easydict/Swift/Service/GitHubCopilot/GitHubCopilotRunner.swift:109",
+    "note": "no output cap is passed"
+   }
+  },
+  {
+   "binding": "ClaudeService.fetchRemoteModelIDs (GET /v1/models)",
+   "file": "Easydict/Swift/Service/Claude/ClaudeService.swift",
+   "line": 123,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "model-list request, no prompt and no generation, nothing to meter or cache"
+  },
+  {
+   "binding": "BaseOpenAIService.fetchRemoteModelIDs (GET /models)",
+   "file": "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift",
+   "line": 133,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "model-list request, no prompt and no generation, nothing to meter or cache"
+  },
+  {
+   "binding": "OllamaService.localModels (GET /api/tags)",
+   "file": "Easydict/Swift/Service/Ollama/OllamaService.swift",
+   "line": 78,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "local model-list request, no prompt and no generation"
+  },
+  {
+   "binding": "GitHubCopilotCatalogClient model catalog fetch",
+   "file": "Easydict/Swift/Service/GitHubCopilot/GitHubCopilotCatalogClient.swift",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "model catalogue fetch, no prompt and no generation"
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "F1",
+   "terms": "cache_control,prompt caching,Claude cache,anthropic cache",
+   "files": [
+    "Easydict/Swift/Service/Claude/ClaudeService.swift"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#1371",
+    "#1287"
+   ],
+   "coverage": "issues 905, prs 530, discussions 0, commits 300, capped=False"
+  },
+  {
+   "finding": "F2",
+   "terms": "stop_reason,finish_reason,truncated,max_tokens,cut off,incomplete translation",
+   "files": [
+    "Easydict/Swift/Service/Claude/ClaudeService.swift",
+    "Easydict/Swift/Service/Claude/ClaudeSSEParser.swift",
+    "Easydict/Swift/Service/OpenAI/OpenAIStreamTransport.swift",
+    "Easydict/Swift/Service/OpenAI/BaseOpenAIService.swift"
+   ],
+   "before": null,
+   "matches": [
+    "issue#757",
+    "issue#1042",
+    "pr#1123",
+    "pr#1121"
+   ],
+   "pr_file_hits": [
+    "#1422",
+    "#1434",
+    "#1420",
+    "#1391",
+    "#1364",
+    "#1371",
+    "#1307",
+    "#1301",
+    "#1305",
+    "#1287"
+   ],
+   "coverage": "issues 905, prs 530, discussions 0, commits 300, capped=False"
+  }
+ ]
+}

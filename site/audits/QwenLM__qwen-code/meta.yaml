@@ -1,0 +1,18 @@
+repo: https://github.com/QwenLM/qwen-code
+visibility: public
+commit: 529b461041ec48bc8286b53f285b2182f08a1c94
+leanprompt: 0.1.0-dev.17
+date: 2026-12-08
+status: notified
+maintainer:
+  issue: https://github.com/QwenLM/qwen-code/issues/19632
+headline: "A cut-off OCR, caption or transcript is saved as if complete"
+subtitle: "A terminal coding agent; its main chat path already handles cache marks, usage totals and cut-off replies with care."
+kind: Cut-off answer
+figure:
+  label: no token figure; how often a media reply is cut off is not known
+diagram:
+  app: "OCR, caption, transcript tools"
+  cap: "No max_tokens sent; the endpoint's own limit applies"
+  then: "Text written out as the complete result"
+  wrong: "finish_reason is never read from the stream"

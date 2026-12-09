@@ -1,0 +1,20 @@
+repo: https://github.com/tisfeng/Easydict
+visibility: public
+commit: acb769733a51b53a9a9158599c87fe2031b4f22d
+leanprompt: 0.1.0-dev.17
+date: 2026-12-08
+status: notified
+maintainer:
+  issue: https://github.com/tisfeng/Easydict/issues/1446
+headline: "Claude translations resend about 750 tokens of fixed prompt uncached"
+subtitle: "A macOS dictionary and translation app with many services; its prompts put the fixed instructions and examples before the user's text."
+kind: Cache never hits
+figure:
+  finding: F1
+  label: prompt tokens per 1,000 app calls that could be read from cache
+diagram:
+  app: "Claude translation service"
+  prompt: "System prompt and 13 few-shot pairs, about 750 tokens"
+  cache: "No cache_control on any block"
+  bill: "Every translation pays for the prefix again"
+  wrong: "The repeated prefix is never marked for caching"

@@ -1,0 +1,791 @@
+{
+ "v": 1,
+ "unattended": true,
+ "run": "one leann ask or react invocation, 1 to 6 chat calls",
+ "average_call": {
+  "prompt_tokens": 2500,
+  "output_tokens": 400
+ },
+ "findings": [],
+ "notes": [
+  {
+   "title": "A cut-off or empty answer is returned as a normal answer",
+   "rule": "LP-GE-12",
+   "severity": "high",
+   "file": "packages/leann-core/src/leann/chat.py",
+   "line": 858,
+   "quote": "params[\"max_completion_tokens\"] = max_tokens",
+   "problem": "Every chat binding defaults to a 1,000-token cap (chat.py:855) and, when the provider says the reply was cut off, only prints a line (chat.py:888) and returns the text anyway. On OpenAIChat the same code sends that 1,000 as max_completion_tokens for gpt-5 and o-series models, and OpenAI documents that this limit includes reasoning tokens, so on a harder question the cap can be used up by reasoning and the call returns an empty string, billed but with no answer. The ReAct loop and LeannChat.ask() then use or show that text as final.",
+   "change": "Have ask() raise or return a marker when finish_reason is 'length' (stop_reason 'max_tokens' on Anthropic), and for reasoning models default the cap well above 1,000 or leave it unset unless the caller passes max_tokens.",
+   "why": "A half-written or empty answer looks like a finished one to every caller. OpenAI's reference says max_completion_tokens covers visible output and reasoning tokens (checked 2026-12-08).",
+   "verify": "Mock a gpt-5 response with finish_reason 'length' and empty content and assert ask() does not return a plain empty string."
+  },
+  {
+   "title": "An error message is returned as the answer and the agent loop treats it as one",
+   "rule": "LP-GE-12",
+   "severity": "medium",
+   "file": "packages/leann-core/src/leann/react_agent.py",
+   "line": 201,
+   "quote": "response = self.llm.ask(prompt)",
+   "problem": "Each binding's ask() catches every exception and returns a string starting 'Error: Could not get a response from ...' (for example chat.py:893). ReAct's run() passes that string to _parse_llm_response (react_agent.py:201-203); with no 'Action:' in it the loop takes the 'action is None' branch and returns the error text as the final answer (react_agent.py:206-215). A provider error on iteration 4 therefore throws away the observations gathered so far and shows an error as the answer. LeannChat.ask() (api.py:1948) hands the same string to the user as the answer.",
+   "change": "Raise a dedicated exception from ask() (or return a result with an ok flag) and let the ReAct loop stop with a clear error, or retry once, instead of parsing it as the model's reply.",
+   "why": "The caller cannot tell a failed call from an answer, so a bad key or a timeout ends a multi-call run with an error shown as an answer.",
+   "verify": "Make the mocked client raise on iteration 2 and assert run() raises or reports a failure instead of returning 'Error: ...' as the final answer."
+  },
+  {
+   "title": "Ollama chat requests have no timeout",
+   "rule": "LP-GE-15",
+   "severity": "medium",
+   "file": "packages/leann-core/src/leann/chat.py",
+   "line": 559,
+   "quote": "response = requests.post(full_url, data=json.dumps(payload))",
+   "problem": "OllamaChat.ask() calls requests.post(full_url, data=json.dumps(payload)) with no timeout. The requests documentation says that by default requests do not time out and your code may hang for minutes or more (checked 2026-12-08). The embedding calls in the same package do set one (embedding_compute.py:1337, timeout=60), so a stalled Ollama server hangs leann ask and the interactive session while the embedding path would give up.",
+   "change": "Pass a timeout to requests.post, for example a connect timeout plus a generous read timeout, and make it configurable.",
+   "why": "Local models can take minutes, so the value must be generous, but an unbounded wait on an interactive path never returns if the server stalls.",
+   "verify": "Point the host at a socket that accepts and never answers and confirm ask() returns an error after the timeout."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "OllamaChat.ask (/api/generate)",
+   "file": "packages/leann-core/src/leann/chat.py",
+   "line": 559,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/chat.py:559",
+    "note": "Self-hosted Ollama; no cache marker exists on /api/generate, and the prompt is one string."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/chat.py:559",
+    "note": "No usage counters are read at all on this binding; Ollama reports no cache fields the code could add. Provider cache semantics not asserted.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/chat.py:559",
+    "note": "No cache breakdown applies: the binding records no usage."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:569",
+    "note": "Reads only the 'response' and 'done' keys; done_reason is never read, so a cut-off reply is returned as complete.",
+    "note_ref": "A cut-off or empty answer is returned as a normal answer"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:559",
+    "note": "No retry loop; one request per ask(). A failure returns an error string (see note on error text as answer).",
+    "note_ref": "An error message is returned as the answer and the agent loop treats it as one"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:525",
+    "note": "max_tokens is passed through in options as-is under that name; the code never maps it to Ollama's own option, and the CLI passes no max_tokens, so no cap is sent on this binding."
+   }
+  },
+  {
+   "binding": "HFChat.ask (local transformers generate)",
+   "file": "packages/leann-core/src/leann/chat.py",
+   "line": 691,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Runs a local model in-process with torch; no provider request, no tokens billed, so none of the cache, usage, retry or cap checks apply."
+  },
+  {
+   "binding": "GeminiChat.ask (generate_content)",
+   "file": "packages/leann-core/src/leann/chat.py",
+   "line": 792,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/chat.py:792",
+    "note": "No cache marker sent. Gemini caching semantics are NOT stated here: the gemini-context-caching capture is flagged NOT PROOF today, so no Gemini cache fact is relied on."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/chat.py:792",
+    "note": "The binding reads no usage metadata at all (no counter to compare). Gemini cache facts not relied on (capture NOT PROOF).",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/chat.py:792",
+    "note": "No usage recorded on this binding."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:803",
+    "note": "Returns response.text without reading finishReason; max_output_tokens=1000 default can cut the answer silently.",
+    "note_ref": "A cut-off or empty answer is returned as a normal answer"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:792",
+    "note": "No retry loop; one call per ask(). Errors become an error string.",
+    "note_ref": "An error message is returned as the answer and the agent loop treats it as one"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/leann-core/src/leann/chat.py:790",
+    "note": "max_output_tokens defaults to 1000 and is sent."
+   }
+  },
+  {
+   "binding": "OpenAIChat.ask (chat.completions.create)",
+   "file": "packages/leann-core/src/leann/chat.py",
+   "line": 886,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/chat.py:886",
+    "note": "OpenAI caches prompt prefixes automatically (implicit breakpoints, 1,024-token minimum per the capture); no marker is needed on this API.",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:887",
+    "note": "_report_token_usage prints total, prompt and completion tokens only; it is a log line, not a meter, and does not break out cached_tokens. OpenAI's cached_tokens field is a detail inside the input count, so the totals are right.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:887",
+    "note": "Cached share is not recorded; the helper has no field for it on any provider, so this is a log line with nothing lost from a counter.",
+    "fact": "openai-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/leann-core/src/leann/chat.py:888",
+    "note": "finish_reason == 'length' is read, but only prints a line; the cut-off text (or an empty string from a reasoning model) is returned as the answer.",
+    "note_ref": "A cut-off or empty answer is returned as a normal answer"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:886",
+    "note": "No application retry; the OpenAI SDK's own retries are untouched. An error becomes an error string.",
+    "note_ref": "An error message is returned as the answer and the agent loop treats it as one"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/leann-core/src/leann/chat.py:858",
+    "note": "Default 1000, sent as max_completion_tokens for gpt-5 and o-series, where it also covers reasoning tokens.",
+    "note_ref": "A cut-off or empty answer is returned as a normal answer"
+   }
+  },
+  {
+   "binding": "AnthropicChat.ask (messages.create)",
+   "file": "packages/leann-core/src/leann/chat.py",
+   "line": 950,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:939",
+    "note": "One plain user string, no cache_control. Per the capture Claude Haiku 4.5 needs a 4,096-token prefix; one-shot RAG prompts and ReAct prompts of 5 iterations stay mostly below that, so not marking is the right call at break-even (estimate)."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:960",
+    "note": "Prints input_tokens + output_tokens. Per the capture input_tokens excludes cache reads and writes, so the line undercounts if marks are ever added; today no marks are sent, so the figure is right.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:960",
+    "note": "cache_read_input_tokens and cache_creation_input_tokens are not read; no marks are sent today, so nothing is lost yet.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/leann-core/src/leann/chat.py:966",
+    "note": "stop_reason == 'max_tokens' is read, but only prints a line; the cut-off text is returned.",
+    "note_ref": "A cut-off or empty answer is returned as a normal answer"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:950",
+    "note": "No application retry; one call. Errors become an error string.",
+    "note_ref": "An error message is returned as the answer and the agent loop treats it as one"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/leann-core/src/leann/chat.py:940",
+    "note": "max_tokens defaults to 1000 and is always sent (required by the API)."
+   }
+  },
+  {
+   "binding": "MiniMaxChat.ask (OpenAI-compatible)",
+   "file": "packages/leann-core/src/leann/chat.py",
+   "line": 1031,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/chat.py:1031",
+    "note": "OpenAI-compatible host with no provider table; cache semantics of the host are unknown, no marker sent. Not asserted."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:1031",
+    "note": "Prints total, prompt, completion tokens only through the shared helper; no cache fields, and the host's cache reporting is unknown.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:1031",
+    "note": "Cached share not recorded; same helper as the OpenAI binding.",
+    "fact": "openai-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/leann-core/src/leann/chat.py:1032",
+    "note": "finish_reason == 'length' read, logged only; text returned.",
+    "note_ref": "A cut-off or empty answer is returned as a normal answer"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:1031",
+    "note": "No application retry; error becomes an error string.",
+    "note_ref": "An error message is returned as the answer and the agent loop treats it as one"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/leann-core/src/leann/chat.py:1021",
+    "note": "max_tokens defaults to 1000 and is sent."
+   }
+  },
+  {
+   "binding": "NovitaChat.ask (OpenAI-compatible)",
+   "file": "packages/leann-core/src/leann/chat.py",
+   "line": 1100,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/chat.py:1100",
+    "note": "OpenAI-compatible host with no provider table; cache semantics of the host are unknown, no marker sent. Not asserted."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:1100",
+    "note": "Prints total, prompt, completion tokens only through the shared helper; no cache fields, and the host's cache reporting is unknown.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:1100",
+    "note": "Cached share not recorded; same helper as the OpenAI binding.",
+    "fact": "openai-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/leann-core/src/leann/chat.py:1101",
+    "note": "finish_reason == 'length' read, logged only; text returned.",
+    "note_ref": "A cut-off or empty answer is returned as a normal answer"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:1100",
+    "note": "No application retry; error becomes an error string.",
+    "note_ref": "An error message is returned as the answer and the agent loop treats it as one"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/leann-core/src/leann/chat.py:1090",
+    "note": "max_tokens defaults to 1000 and is sent."
+   }
+  },
+  {
+   "binding": "AtlasCloudChat.ask (OpenAI-compatible)",
+   "file": "packages/leann-core/src/leann/chat.py",
+   "line": 1157,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/chat.py:1157",
+    "note": "OpenAI-compatible host with no provider table; cache semantics of the host are unknown, no marker sent. Not asserted."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:1157",
+    "note": "Prints total, prompt, completion tokens only through the shared helper; no cache fields, and the host's cache reporting is unknown.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:1157",
+    "note": "Cached share not recorded; same helper as the OpenAI binding.",
+    "fact": "openai-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/leann-core/src/leann/chat.py:1158",
+    "note": "finish_reason == 'length' read, logged only; text returned.",
+    "note_ref": "A cut-off or empty answer is returned as a normal answer"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:1157",
+    "note": "No application retry; error becomes an error string.",
+    "note_ref": "An error message is returned as the answer and the agent loop treats it as one"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/leann-core/src/leann/chat.py:1147",
+    "note": "max_tokens defaults to 1000 and is sent."
+   }
+  },
+  {
+   "binding": "LiteLLMChat.ask (litellm.completion)",
+   "file": "packages/leann-core/src/leann/chat.py",
+   "line": 1259,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/chat.py:1259",
+    "note": "LiteLLM routes to many providers; no cache marker is sent for any of them. Provider-specific markers are out of what the wrapper builds; not asserted per provider."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:1260",
+    "note": "Same print helper: total, prompt, completion; no cache fields.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:1260",
+    "note": "Cached share not recorded.",
+    "fact": "openai-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/leann-core/src/leann/chat.py:1261",
+    "note": "finish_reason == 'length' read, printed only; text returned.",
+    "note_ref": "A cut-off or empty answer is returned as a normal answer"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/chat.py:1259",
+    "note": "No application retry loop in this code; LiteLLM's own retry defaults are not read here.",
+    "note_ref": "An error message is returned as the answer and the agent loop treats it as one"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/leann-core/src/leann/chat.py:1215",
+    "note": "max_tokens defaults to 1000 and is sent."
+   }
+  },
+  {
+   "binding": "SimulatedChat.ask",
+   "file": "packages/leann-core/src/leann/chat.py",
+   "line": 1272,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Returns a fixed string and calls no provider; exists for tests and development."
+  },
+  {
+   "binding": "ReAct agent loop (llm.ask per iteration)",
+   "file": "packages/leann-core/src/leann/react_agent.py",
+   "line": 201,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/react_agent.py:201",
+    "note": "Each iteration sends one plain string with the question, tools, then all earlier observations in append order, then the iteration counter last; the prefix is stable and growing. No marker; local-only observations are about 5 results of 500 characters, so the prompt stays under Haiku 4.5's 4,096-token minimum for most runs (estimate), and a visit_page observation of up to 15,000 characters can exceed it."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/react_agent.py:201",
+    "note": "Usage is counted (printed) inside the chat bindings, not in this loop."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/react_agent.py:201",
+    "note": "No counters here."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/react_agent.py:201",
+    "note": "The loop never sees a stop reason: ask() returns text only, so a reply cut at 1000 tokens inside 'Final Answer:' becomes the final answer.",
+    "note_ref": "A cut-off or empty answer is returned as a normal answer"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/react_agent.py:201",
+    "note": "No retry of a failed call: an error string is parsed as a final answer.",
+    "note_ref": "An error message is returned as the answer and the agent loop treats it as one"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/leann-core/src/leann/react_agent.py:201",
+    "note": "Default 1000 from the binding applies; the loop passes no cap of its own."
+   }
+  },
+  {
+   "binding": "LeannChat.ask (retrieve then one llm.ask)",
+   "file": "packages/leann-core/src/leann/api.py",
+   "line": 1948,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/api.py:1948",
+    "note": "One retrieval-augmented prompt per question with the retrieved chunks first and the question after; a prefix that differs on every question, so a cache mark would not pay (one-shot)."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/api.py:1948",
+    "note": "Usage is handled in the chat bindings."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/api.py:1948",
+    "note": "No counters here."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/api.py:1948",
+    "note": "Returns the string from ask() with no signal that it was cut off or that it is an error.",
+    "note_ref": "An error message is returned as the answer and the agent loop treats it as one"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/api.py:1948",
+    "note": "No retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/leann-core/src/leann/api.py:1948",
+    "note": "llm_kwargs can carry max_tokens; the CLI and apps pass only thinking_budget, so each binding's default of 1000 applies."
+   }
+  },
+  {
+   "binding": "Embeddings: OpenAI-compatible (embeddings.create)",
+   "file": "packages/leann-core/src/leann/embedding_compute.py",
+   "line": 1054,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1054",
+    "note": "Embedding endpoints have no prompt cache."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1054",
+    "note": "Counters are not kept; embedding usage has no cache fields."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1054",
+    "note": "Not applicable to embeddings."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1054",
+    "note": "Embeddings have no stop reason."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1054",
+    "note": "No retry; a failed batch is logged and re-raised."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1054",
+    "note": "No output cap applies to embeddings; input is truncated to the model token limit before sending."
+   }
+  },
+  {
+   "binding": "Embeddings: Ollama (/api/embed)",
+   "file": "packages/leann-core/src/leann/embedding_compute.py",
+   "line": 1334,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1334",
+    "note": "Embedding endpoint, no prompt cache."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1334",
+    "note": "No counters."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1334",
+    "note": "Not applicable."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1334",
+    "note": "Embeddings have no stop reason."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1327",
+    "note": "max_retries = 3 on timeout or error, with a 60 s timeout per request; identical requests, bounded by 3."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1334",
+    "note": "No output cap applies to embeddings."
+   }
+  },
+  {
+   "binding": "Embeddings: Gemini (embed_content)",
+   "file": "packages/leann-core/src/leann/embedding_compute.py",
+   "line": 1540,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1540",
+    "note": "Embedding call; no prompt cache involved. No Gemini cache fact relied on (capture NOT PROOF)."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1540",
+    "note": "No counters."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1540",
+    "note": "Not applicable."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1540",
+    "note": "Embeddings have no stop reason."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1540",
+    "note": "No retry; failed batch is logged and re-raised."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "packages/leann-core/src/leann/embedding_compute.py:1540",
+    "note": "No output cap applies to embeddings."
+   }
+  },
+  {
+   "binding": "Ollama /api/show context-limit probe",
+   "file": "packages/leann-core/src/leann/embedding_compute.py",
+   "line": 257,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "A metadata request to the Ollama server for the model's context length; it sends no prompt and generates no tokens."
+  },
+  {
+   "binding": "Embeddings: sentence-transformers and MLX local modes",
+   "file": "packages/leann-core/src/leann/embedding_compute.py",
+   "line": 482,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Run local models in-process; no provider request or billing."
+  },
+  {
+   "binding": "benchmarks/financebench judge (gpt-4o-mini)",
+   "file": "benchmarks/financebench/evaluate_financebench.py",
+   "line": 490,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "benchmarks/financebench/evaluate_financebench.py:490",
+    "note": "A one-shot judge prompt differing per question; no shared prefix to cache."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "benchmarks/financebench/evaluate_financebench.py:490",
+    "note": "The judge call records no usage."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "benchmarks/financebench/evaluate_financebench.py:490",
+    "note": "No counters."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "benchmarks/financebench/evaluate_financebench.py:497",
+    "note": "finish_reason not read; answer is one word with max_tokens=10, so a cut is unlikely to matter."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "benchmarks/financebench/evaluate_financebench.py:490",
+    "note": "No retry; any error falls back to substring matching and scores anyway."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "benchmarks/financebench/evaluate_financebench.py:493",
+    "note": "max_tokens=10 matches a one-word verdict."
+   }
+  },
+  {
+   "binding": "apps/colqwen_rag.py ask()",
+   "file": "apps/colqwen_rag.py",
+   "line": 297,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Despite its name it runs retrieval over a ColQwen index and shows page images; it does not call a chat provider."
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "thinking-budget-gpt5",
+   "terms": "thinking_budget,reasoning_effort,gpt-5 reasoning,o_series",
+   "files": [
+    "packages/leann-core/src/leann/chat.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#536",
+    "pr#498",
+    "pr#395",
+    "pr#499"
+   ],
+   "pr_file_hits": [
+    "#536",
+    "#498",
+    "#490",
+    "#515",
+    "#507",
+    "#503",
+    "#499",
+    "#477",
+    "#454",
+    "#395"
+   ],
+   "coverage": "issues 142, prs 373, discussions 17, commits 300, capped=False"
+  },
+  {
+   "finding": "gpt5-token-cap",
+   "terms": "max_completion_tokens,empty response gpt-5,reasoning tokens,finish_reason length,truncated",
+   "files": [
+    "packages/leann-core/src/leann/chat.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#498",
+    "issue#512",
+    "commit#ff7138c0",
+    "pr#534",
+    "pr#536",
+    "issue#283",
+    "pr#331",
+    "pr#375",
+    "issue#374",
+    "pr#410"
+   ],
+   "pr_file_hits": [
+    "#536",
+    "#498",
+    "#490",
+    "#515",
+    "#507",
+    "#503",
+    "#499",
+    "#477",
+    "#454",
+    "#395"
+   ],
+   "coverage": "issues 142, prs 373, discussions 17, commits 300, capped=False"
+  },
+  {
+   "finding": "error-string-answer",
+   "terms": "Error: Could not get a response,error string returned as answer,ask returns error,raise instead of return error",
+   "files": [
+    "packages/leann-core/src/leann/chat.py",
+    "packages/leann-core/src/leann/react_agent.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#477",
+    "pr#503",
+    "issue#512",
+    "pr#498"
+   ],
+   "pr_file_hits": [
+    "#536",
+    "#498",
+    "#490",
+    "#527",
+    "#515",
+    "#507",
+    "#503",
+    "#499",
+    "#477",
+    "#454",
+    "#395"
+   ],
+   "coverage": "issues 142, prs 373, discussions 17, commits 300, capped=False"
+  },
+  {
+   "finding": "ollama-no-timeout",
+   "terms": "ollama timeout,requests.post timeout,hang,done_reason,num_predict,max_tokens ollama",
+   "files": [
+    "packages/leann-core/src/leann/chat.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#529",
+    "pr#27",
+    "pr#146",
+    "pr#299",
+    "issue#386",
+    "pr#398",
+    "pr#466",
+    "pr#29",
+    "pr#117",
+    "pr#504"
+   ],
+   "pr_file_hits": [
+    "#536",
+    "#498",
+    "#490",
+    "#515",
+    "#507",
+    "#503",
+    "#499",
+    "#477",
+    "#454",
+    "#395"
+   ],
+   "coverage": "issues 142, prs 373, discussions 17, commits 300, capped=False"
+  },
+  {
+   "finding": "react-history",
+   "terms": "react agent observations,prompt cache,cache_control,token usage cache,context growth",
+   "files": [
+    "packages/leann-core/src/leann/react_agent.py",
+    "packages/leann-core/src/leann/chat.py"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#536",
+    "#498",
+    "#490",
+    "#527",
+    "#515",
+    "#507",
+    "#503",
+    "#499",
+    "#477",
+    "#454",
+    "#395"
+   ],
+   "coverage": "issues 142, prs 373, discussions 17, commits 300, capped=False"
+  }
+ ]
+}

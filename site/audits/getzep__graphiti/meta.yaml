@@ -1,0 +1,20 @@
+repo: https://github.com/getzep/graphiti
+visibility: public
+commit: 73499b82056de97cb3359e1bd84c98696c7ef39b
+leanprompt: 0.1.0-dev.17
+date: 2026-12-08
+status: notified
+maintainer:
+  issue: https://github.com/getzep/graphiti/issues/2313
+headline: "A cut-off answer is resent with the same limit, up to three times"
+subtitle: "A temporal knowledge graph framework for agent memory; its generic OpenAI-compatible client already has a fix for cut-off answers under review."
+kind: Retry loop
+figure:
+  finding: cutoff-retry
+  label: output tokens resent per 1,000 calls, if 0.2% of calls hit the cap
+diagram:
+  app: "Graph extraction calls"
+  request: "Same prompt, max_tokens 16384 for edges"
+  reply: "Cut off at max_tokens"
+  then: "Resent unchanged, up to 3 attempts"
+  wrong: "stop_reason and finish_reason are never read"

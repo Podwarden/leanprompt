@@ -1,0 +1,1017 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 30000,
+  "output_tokens": 800
+ },
+ "findings": [],
+ "notes": [
+  {
+   "title": "Omni media tools save a provider-cut answer as complete",
+   "rule": "LP-GE-12",
+   "severity": "medium",
+   "file": "packages/core/src/omni/policy/tools/transcribe-audio.ts",
+   "line": 222,
+   "quote": "if (typeof content === 'string') transcript += content;",
+   "problem": "The omni tools (OCR, image and audio caption, transcription, video segments) read only delta.content from the stream and never the finish_reason. No caller sets maxTokens, so no max_tokens is sent either. An answer cut at the endpoint's own output limit is saved as a complete OCR, caption or transcript file.",
+   "change": "Keep the last finish_reason in parseSseCompletion, return it with the text, and have the tools fail or label the output when it is length. Optionally pass the existing maxTokens option so the limit is the project's own.",
+   "why": "The only guard today is a text-tail check for eight repeated units (collapseRepetitionDegeneration), which misses a plain cut-off. The code itself says a long single request truncates early.",
+   "verify": "Point the tool at a stub that ends its stream with finish_reason length and check that the tool reports a cut-off instead of writing the file as complete."
+  },
+  {
+   "title": "Side-query text results carry no finish reason",
+   "rule": "LP-GE-12",
+   "severity": "medium",
+   "file": "packages/core/src/core/baseLlmClient.ts",
+   "line": 818,
+   "quote": "text: result.text.trim(),",
+   "problem": "generateText returns text and usage but no finishReason, so side-query callers such as the vision bridge (2048 token cap) cannot tell a cut-off answer.",
+   "change": "Return the finish reason with the text; open PR 16636 does this.",
+   "verify": "A stream ending in MAX_TOKENS followed by a usage-only chunk keeps MAX_TOKENS.",
+   "known": {
+    "kind": "in-progress",
+    "url": "https://github.com/QwenLM/qwen-code/pull/16636",
+    "note": "open PR 'preserve side-query finish reasons'; the code also carries TODO(finish_reason) at chatCompressionService.ts:1635"
+   }
+  },
+  {
+   "title": "DashScope cache-write tokens are not read",
+   "file": "packages/core/src/core/openaiContentGenerator/converter.ts",
+   "line": 1580,
+   "quote": "extendedUsage.prompt_tokens_details?.cache_write_tokens;",
+   "problem": "Cache writes are read from prompt_tokens_details.cache_write_tokens only. The DashScope context-cache page names prompt_tokens_details.cache_creation_input_tokens, so DashScope cache writes never reach the tracing attribute. It is telemetry only; cache reads and totals are right.",
+   "change": "Also read cache_creation_input_tokens from prompt_tokens_details.",
+   "verify": "A DashScope response with a cache write shows a non-zero gen_ai.usage.cache_creation.input_tokens."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "OpenAI-compatible chat completions pipeline (default, DeepSeek, Zhipu, MiniMax, Mistral and other providers)",
+   "file": "packages/core/src/core/openaiContentGenerator/pipeline.ts",
+   "line": 740,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiContentGenerator/pipeline.ts:1645",
+    "note": "prompt_cache_key plus explicit breakpoints only for the official api.openai.com endpoint on GPT-5.6 and later; other hosts get no marker here (DashScope has its own row)"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiContentGenerator/converter.ts:1573",
+    "note": "promptTokenCount = prompt_tokens, which already includes cached_tokens (input_tokens 15000 with cached_tokens 12000 in the fact); cached_tokens read from prompt_tokens_details or top level",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiContentGenerator/converter.ts:1608",
+    "note": "cachedContentTokenCount recorded apart from the prompt total; cache writes only go to the tracing span",
+    "fact": "openai-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiContentGenerator/converter.ts:1543",
+    "note": "finish_reason mapped to a finish reason; length drives max-tokens escalation and recovery in llm-chat.ts:5829"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiContentGenerator/provider/default.ts:123",
+    "note": "SDK maxRetries 3 under retryWithBackoff (7 attempts) but the SDK retry is switched off when the outer loop owns retries (pipeline.ts:744); a max_tokens cut is escalated, not resent unchanged"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiContentGenerator/provider/default.ts:385",
+    "note": "applyOutputTokenLimit sets max_tokens from the user value or the model default"
+   }
+  },
+  {
+   "binding": "DashScope provider (Qwen OAuth, subscription, Alibaba Cloud)",
+   "file": "packages/core/src/core/openaiContentGenerator/provider/dashscope.ts",
+   "line": 322,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiContentGenerator/provider/dashscope.ts:322",
+    "note": "cache_control ephemeral on system and the conversation breakpoint, X-DashScope-CacheControl header; tools get no marker (comment at :802)",
+    "fact": "fetch:6dcaa1a3"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiContentGenerator/converter.ts:1573",
+    "note": "prompt_tokens used as total, cached_tokens read; same converter as the generic path",
+    "fact": "fetch:6dcaa1a3"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/core/src/core/openaiContentGenerator/converter.ts:1580",
+    "note": "cache reads recorded; cache writes are read from prompt_tokens_details.cache_write_tokens only, while the DashScope page names prompt_tokens_details.cache_creation_input_tokens",
+    "fact": "fetch:6dcaa1a3",
+    "note_ref": "DashScope cache-write tokens are not read"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiContentGenerator/converter.ts:1543",
+    "note": "same finish_reason handling as the generic path"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiContentGenerator/provider/dashscope.ts:250",
+    "note": "maxRetries 3 default as the generic path, outer retry owns it"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiContentGenerator/provider/default.ts:385",
+    "note": "inherits applyOutputTokenLimit"
+   }
+  },
+  {
+   "binding": "OpenAI Responses API generator",
+   "file": "packages/core/src/core/openaiResponsesContentGenerator/responses-pipeline.ts",
+   "line": 869,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiResponsesContentGenerator/prompt-caching.ts:137",
+    "note": "prompt_cache_options and explicit breakpoints on supporting models; prompt_cache_key from the session",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiResponsesContentGenerator/responses-converter.ts:874",
+    "note": "input_tokens used as total, input_tokens_details.cached_tokens read separately",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiResponsesContentGenerator/responses-converter.ts:874",
+    "note": "cachedContentTokenCount kept apart from the total",
+    "fact": "openai-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiResponsesContentGenerator/responses-converter.ts:895",
+    "note": "response.incomplete with max_output_tokens mapped to MAX_TOKENS"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiResponsesContentGenerator/index.ts:81",
+    "note": "SDK maxRetries 3 for embeddings; the streaming path uses a hand-built fetch with the outer retry only"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiResponsesContentGenerator/responses-pipeline.ts:548",
+    "note": "max_output_tokens set when the effective limit is known"
+   }
+  },
+  {
+   "binding": "Anthropic Messages generator",
+   "file": "packages/core/src/core/anthropicContentGenerator/anthropicContentGenerator.ts",
+   "line": 348,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "packages/core/src/core/anthropicContentGenerator/converter.ts:374",
+    "note": "cache_control on the last tool, the system text and the trailing user block, with ttl and scope options",
+    "fact": "anthropic-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/core/src/core/anthropicContentGenerator/usage.ts:47",
+    "note": "promptTokenCount = input_tokens + cache_read + cache_creation, matching the documented total",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "packages/core/src/core/anthropicContentGenerator/usage.ts:59",
+    "note": "cache reads in cachedContentTokenCount, cache creation in the tracing provenance",
+    "fact": "anthropic-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/core/src/core/anthropicContentGenerator/anthropicContentGenerator.ts:1671",
+    "note": "stop_reason max_tokens read and acted on, including partial tool arguments"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core/src/core/anthropicContentGenerator/anthropicContentGenerator.ts:351",
+    "note": "SDK retries off when singleAttempt is set by the outer loop"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/core/src/core/anthropicContentGenerator/anthropicContentGenerator.ts:1043",
+    "note": "max_tokens always sent (required by the wire), clamped to the window"
+   }
+  },
+  {
+   "binding": "Gemini / Vertex generator (@google/genai)",
+   "file": "packages/core/src/core/llm-content-generator/llm-content-generator.ts",
+   "line": 1031,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/core/src/core/llm-content-generator/llm-content-generator.ts:1031",
+    "note": "no cache option sent; whether Gemini needs a marker is not established here: the Gemini caching capture is flagged NOT PROOF today, so no Gemini claim is made"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/core/src/core/llm-chat.ts:7730",
+    "note": "usageMetadata is passed through unchanged; Gemini usage semantics are not asserted because the capture is NOT PROOF today"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/core/src/core/llm-chat.ts:7730",
+    "note": "cachedContentTokenCount is forwarded when present; not judged against any Gemini fact (NOT PROOF)"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/core/src/core/llm-chat.ts:5829",
+    "note": "FinishReason.MAX_TOKENS read and escalated for every generator"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core/src/core/baseLlmClient.ts:60",
+    "note": "outer retryWithBackoff default 7 attempts; the SDK retry is the outer loop"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/core/src/core/baseLlmClient.ts:218",
+    "note": "maxOutputTokens set by the caller or clamped by clampOutputTokensToWindow"
+   }
+  },
+  {
+   "binding": "Main agent loop (llm-chat.ts sendMessageStream) over the generators above",
+   "file": "packages/core/src/core/llm-chat.ts",
+   "line": 5829,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/core/src/core/llm-chat.ts:5829",
+    "note": "request building and cache marks live in the generators; the loop only keeps the prefix stable (prompt-context-order.ts)"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/core/src/core/llm-chat.ts:7730",
+    "note": "usage coerced and retained from the generator metadata, including cachedContentTokenCount",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "packages/core/src/core/llm-chat.ts:7730",
+    "note": "cached count kept as its own counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/core/src/core/llm-chat.ts:5829",
+    "note": "MAX_TOKENS: one escalation retry then continuation recovery"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core/src/core/llm-chat.ts:5829",
+    "note": "a max_tokens cut is escalated or continued, never resent unchanged; network errors retried with backoff"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/core/src/core/llm-chat.ts:5829",
+    "note": "escalated limit clamped to the window"
+   }
+  },
+  {
+   "binding": "BaseLlmClient generateText / generateJson side queries (title, recap, tool summary, vision bridge, web-fetch extract, classifiers)",
+   "file": "packages/core/src/core/baseLlmClient.ts",
+   "line": 756,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/core/src/core/baseLlmClient.ts:756",
+    "note": "side queries carry their own short system prompts, so they share no prefix with the main loop; compaction is the exception and shares the main prefix by design (prompt-context-order.ts)"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/core/src/core/baseLlmClient.ts:818",
+    "note": "usage returned from the generator unchanged",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "packages/core/src/core/baseLlmClient.ts:818",
+    "note": "usage returned whole to callers"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/core/src/core/baseLlmClient.ts:818",
+    "note": "generateText returns text and usage but no finishReason, so side-query callers cannot tell a cut-off answer",
+    "note_ref": "Side-query text results carry no finish reason"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core/src/core/baseLlmClient.ts:789",
+    "note": "retryWithBackoff 7 attempts by default, callers pass 1 or 2"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/core/src/core/baseLlmClient.ts:218",
+    "note": "side queries pass maxOutputTokens (title 100, recap 300, vision bridge 2048) or get the clamped default"
+   }
+  },
+  {
+   "binding": "Managed side query (btw / recap) over Gemini, Anthropic, Responses and chat wires",
+   "file": "packages/core/src/managed-runtime/managed-side-query-model.ts",
+   "line": 180,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "packages/core/src/managed-runtime/managed-side-query-model.ts:166",
+    "note": "the Anthropic wire is built with cache control off and the system prompt differs from the main session, so no prefix is shared; no gain expected",
+    "fact": "anthropic-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/core/src/managed-runtime/managed-side-query-model.ts:93",
+    "note": "usageMetadata returned whole through the shared converters",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "packages/core/src/managed-runtime/managed-side-query-model.ts:93",
+    "note": "usage returned whole"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/core/src/managed-runtime/managed-side-query-model.ts:275",
+    "note": "refusal, max_output_tokens and unknown incomplete reasons are classified into outcomes"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/core/src/managed-runtime/managed-side-query-model.ts:163",
+    "note": "maxRetries 0 on every wire, one call per request"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/core/src/managed-runtime/managed-side-query-model.ts:180",
+    "note": "max_tokens maxTokens ?? 4096 on Anthropic; recap 300"
+   }
+  },
+  {
+   "binding": "Prompt hook runner (hook type prompt)",
+   "file": "packages/core/src/hooks/promptHookRunner.ts",
+   "line": 318,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/core/src/hooks/promptHookRunner.ts:318",
+    "note": "one-shot hook prompt with its own text, nothing shared to cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/core/src/hooks/promptHookRunner.ts:329",
+    "note": "usage is not totalled here; the wrapper in hosted-hook-model.ts:80 records it whole"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/core/src/hooks/promptHookRunner.ts:329",
+    "note": "no counter owned by this call path"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/core/src/hooks/promptHookRunner.ts:341",
+    "note": "MAX_TOKENS treated as unreliable"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/core/src/hooks/promptHookRunner.ts:329",
+    "note": "single call, timeout bounded"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/core/src/hooks/promptHookRunner.ts:318",
+    "note": "maxOutputTokens 500"
+   }
+  },
+  {
+   "binding": "Hosted hook model wrapper (serve)",
+   "file": "packages/cli/src/serve/hosted-hook-model.ts",
+   "line": 76,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/cli/src/serve/hosted-hook-model.ts:76",
+    "note": "wraps the content generator, builds no request of its own"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/cli/src/serve/hosted-hook-model.ts:80",
+    "note": "usageMetadata recorded whole per call",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "packages/cli/src/serve/hosted-hook-model.ts:80",
+    "note": "whole usage record, cached count inside"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "packages/cli/src/serve/hosted-hook-model.ts:76",
+    "note": "not applicable here: this wrapper only delegates to PromptHookRunner, which owns the request and its timeout"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "packages/cli/src/serve/hosted-hook-model.ts:76",
+    "note": "not applicable here: the wrapper adds no request of its own and delegates the call to the prompt hook runner row"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "packages/cli/src/serve/hosted-hook-model.ts:76",
+    "note": "not applicable here: the wrapper adds no request of its own and delegates the call to the prompt hook runner row"
+   }
+  },
+  {
+   "binding": "ACP generation (cli acp-integration)",
+   "file": "packages/cli/src/acp-integration/generation.ts",
+   "line": 240,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/cli/src/acp-integration/generation.ts:240",
+    "note": "calls the shared content generator; nothing built here"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/cli/src/acp-integration/generation.ts:280",
+    "note": "inputTokens = promptTokenCount, the total from the generator",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/cli/src/acp-integration/generation.ts:280",
+    "note": "reports input and output counts only, cached share not passed on; it is a result summary, not a meter"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "packages/cli/src/acp-integration/generation.ts:240",
+    "note": "the stream is consumed for text and usage; truncation handling lives in the generators"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "packages/cli/src/acp-integration/generation.ts:123",
+    "note": "retryContext with zero total delay, one attempt by design"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "packages/cli/src/acp-integration/generation.ts:240",
+    "note": "caller config passes through"
+   }
+  },
+  {
+   "binding": "Batch API workflow (qwen batch, chat completions JSONL)",
+   "file": "packages/cli/src/commands/batch-docs.ts",
+   "line": 244,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/cli/src/commands/batch-docs.ts:244",
+    "note": "offline batch jobs, each request is its own document; no shared prefix is cached on a batch endpoint that this code addresses"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/cli/src/commands/batch-workflow.ts:1001",
+    "note": "prompt_tokens and completion_tokens totalled per attempt, lines without usage counted as missing",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/cli/src/commands/batch-workflow.ts:1001",
+    "note": "batch pricing is estimated from prompt and completion tokens only"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/cli/src/commands/batch-docs.ts:355",
+    "note": "finish_reason length marks the item failed and truncated"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/cli/src/commands/batch-workflow.ts:1290",
+    "note": "a truncated item is not resent with the same limit; a new limit is required"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/cli/src/commands/batch-docs.ts:239",
+    "note": "plan max output tokens written under the right key"
+   }
+  },
+  {
+   "binding": "Qwen Live memory completion (observer, updater)",
+   "file": "packages/qwen-live/src/memory/completion.ts",
+   "line": 55,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/qwen-live/src/memory/completion.ts:55",
+    "note": "one-shot calls with distinct prompts, a frame or a window of notes each time"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/qwen-live/src/memory/completion.ts:103",
+    "note": "only choices[0].message.content is read and usage is dropped; there is no meter on this path"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/qwen-live/src/memory/completion.ts:103",
+    "note": "no counters on this path"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/qwen-live/src/memory/completion.ts:103",
+    "note": "finish_reason not read; a cut-off updater reply fails JSON parsing and is logged unparsable (updater.ts:78); an observer reply is cut to one sentence by cleanObservation (observer.ts:27) and its length limit"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/qwen-live/src/memory/completion.ts:52",
+    "note": "one retry on network error, 429 or 5xx, bounded to 2 attempts"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/qwen-live/src/memory/observer.ts:108",
+    "note": "max_tokens from config (400 observer, 2048 updater)"
+   }
+  },
+  {
+   "binding": "Qwen Live embeddings",
+   "file": "packages/qwen-live/src/memory/embed.ts",
+   "line": 148,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/qwen-live/src/memory/embed.ts:148",
+    "note": "embeddings endpoint, no prompt cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/qwen-live/src/memory/embed.ts:148",
+    "note": "no token meter; vectors only"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/qwen-live/src/memory/embed.ts:148",
+    "note": "no token counters"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "packages/qwen-live/src/memory/embed.ts:148",
+    "note": "embeddings have no stop reason"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/qwen-live/src/memory/embed.ts:148",
+    "note": "query vectors are cached in an LRU keyed by text (embed.ts:85); failures return null"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "packages/qwen-live/src/memory/embed.ts:148",
+    "note": "embeddings take no output cap"
+   }
+  },
+  {
+   "binding": "Core embedContent (OpenAI, Responses, Gemini generators)",
+   "file": "packages/core/src/core/openaiContentGenerator/openaiContentGenerator.ts",
+   "line": 88,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/core/src/core/openaiContentGenerator/openaiContentGenerator.ts:88",
+    "note": "embeddings endpoint, no prompt cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/core/src/core/openaiContentGenerator/openaiContentGenerator.ts:88",
+    "note": "no token meter on embeddings"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/core/src/core/openaiContentGenerator/openaiContentGenerator.ts:88",
+    "note": "no counters"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "packages/core/src/core/openaiContentGenerator/openaiContentGenerator.ts:88",
+    "note": "embeddings have no stop reason"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core/src/core/openaiContentGenerator/openaiContentGenerator.ts:88",
+    "note": "SDK retries apply"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "packages/core/src/core/openaiContentGenerator/openaiContentGenerator.ts:88",
+    "note": "no output cap on embeddings"
+   }
+  },
+  {
+   "binding": "Omni chat requests (OCR, image and audio caption, video segments)",
+   "file": "packages/core/src/omni/policy/tools/omni-chat-request.ts",
+   "line": 85,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/core/src/omni/policy/tools/omni-chat-request.ts:85",
+    "note": "one media item plus an instruction per call; nothing repeats"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/core/src/omni/policy/tools/usage-log.ts:44",
+    "note": "no app meter on these calls; prompt_tokens and completion_tokens go to an opt-in eval log only (OMNI_USAGE_LOG)"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "packages/core/src/omni/policy/tools/usage-log.ts:44",
+    "note": "cachedInputTokens logged apart from inputTokens when the env var is set",
+    "fact": "openai-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/core/src/omni/policy/tools/transcribe-audio.ts:222",
+    "note": "finish_reason never read in the SSE parser (StreamChunk at :195 has no such field)",
+    "note_ref": "Omni media tools save a provider-cut answer as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/core/src/omni/policy/tools/omni-chat-request.ts:85",
+    "note": "single attempt, HTTP errors returned"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "packages/core/src/omni/policy/tools/omni-chat-request.ts:100",
+    "note": "max_tokens is sent only when options.maxTokens is set and none of the five callers sets it",
+    "note_ref": "Omni media tools save a provider-cut answer as complete"
+   }
+  },
+  {
+   "binding": "Omni transcribe-audio ASR request",
+   "file": "packages/core/src/omni/policy/tools/transcribe-audio.ts",
+   "line": 652,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/core/src/omni/policy/tools/transcribe-audio.ts:652",
+    "note": "one audio segment per call"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/core/src/omni/policy/tools/transcribe-audio.ts:688",
+    "note": "usage goes to the opt-in eval log only; no app meter"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "packages/core/src/omni/policy/tools/usage-log.ts:44",
+    "note": "cached count logged apart",
+    "fact": "openai-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/core/src/omni/policy/tools/transcribe-audio.ts:222",
+    "note": "finish_reason not read; a text-tail repetition check (collapseRepetitionDegeneration, :249) stands in",
+    "note_ref": "Omni media tools save a provider-cut answer as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/core/src/omni/policy/tools/transcribe-audio.ts:652",
+    "note": "single attempt"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "packages/core/src/omni/policy/tools/transcribe-audio.ts:652",
+    "note": "no max_tokens in the body",
+    "note_ref": "Omni media tools save a provider-cut answer as complete"
+   }
+  },
+  {
+   "binding": "Voice dictation transcriber (qwen3-asr chat route)",
+   "file": "packages/cli/src/services/voice-transcriber.ts",
+   "line": 844,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/cli/src/services/voice-transcriber.ts:844",
+    "note": "one recorded clip per call"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/cli/src/services/voice-transcriber.ts:881",
+    "note": "no usage read, no meter on dictation"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/cli/src/services/voice-transcriber.ts:881",
+    "note": "no counters"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/cli/src/services/voice-transcriber.ts:881",
+    "note": "finish_reason not read on a dictation of at most 8 MiB; the result is text inserted into the prompt box where the user sees it"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "packages/cli/src/services/voice-transcriber.ts:844",
+    "note": "single attempt, timeout message names retry for the user"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "packages/cli/src/services/voice-transcriber.ts:844",
+    "note": "ASR request, no output cap sent"
+   }
+  },
+  {
+   "binding": "DashScope web search (Responses API with web_search tool)",
+   "file": "packages/core/src/tools/web-search-dashscope.ts",
+   "line": 313,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/core/src/tools/web-search-dashscope.ts:313",
+    "note": "one-shot query with a fixed instruction; store false"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/core/src/tools/web-search-dashscope.ts:480",
+    "note": "usage read for the web search call count only"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/core/src/tools/web-search-dashscope.ts:480",
+    "note": "no token meter on this tool"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/core/src/tools/web-search-dashscope.ts:480",
+    "note": "incomplete responses handled after the no-search check"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core/src/tools/web-search-dashscope.ts:313",
+    "note": "two attempts only when no search ran, SDK maxRetries 1 on top; bounded by one shared timeout, as documented at :310"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "packages/core/src/tools/web-search-dashscope.ts:313",
+    "note": "no max_output_tokens sent; the provider default applies"
+   }
+  },
+  {
+   "binding": "Harness chat-completions transport",
+   "file": "packages/harness/core/src/provider/transport/impl/chat-completions-factory/request/chatCompletionsStreamReqFactory.ts",
+   "line": 96,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/transport/impl/chat-completions-factory/request/chatCompletionsStreamReqFactory.ts:180",
+    "note": "cacheControl projected onto message parts, with a fallback marker"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/transport/impl/chat-completions-factory/response/chatCompletionsStreamRespFactory.ts:315",
+    "note": "inputTokens = prompt_tokens (total), cached_tokens kept in cacheReadInputTokens",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/transport/impl/chat-completions-factory/response/chatCompletionsStreamRespFactory.ts:318",
+    "note": "cache reads apart; no cache write field is read"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/transport/impl/chat-completions-factory/response/chatCompletionsStreamRespFactory.ts:29",
+    "note": "length mapped to max_tokens"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/impl/customModelInference.ts:254",
+    "note": "replay never follows a max_tokens or refusal stop"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/transport/impl/chat-completions-factory/request/chatCompletionsStreamReqFactory.ts:96",
+    "note": "max_tokens sent when the config sets it"
+   }
+  },
+  {
+   "binding": "Harness Anthropic messages transport",
+   "file": "packages/harness/core/src/provider/transport/impl/messages-factory/request/messagesStreamReqFactory.ts",
+   "line": 86,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/transport/impl/messages-factory/request/messagesStreamReqFactory.ts:225",
+    "note": "cacheControl projected to cache_control with ttl",
+    "fact": "anthropic-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/transport/impl/messages-factory/response/messagesStreamRespFactory.ts:278",
+    "note": "inputTokens = input_tokens + cache_read + cache_creation, as the fact documents",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/transport/impl/messages-factory/response/messagesStreamRespFactory.ts:288",
+    "note": "cache creation and cache read kept apart",
+    "fact": "anthropic-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/impl/customModelInference.ts:254",
+    "note": "max_tokens stop read"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/impl/customModelInference.ts:254",
+    "note": "replay is bounded and skipped after max_tokens"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/transport/impl/messages-factory/request/messagesStreamReqFactory.ts:86",
+    "note": "max_tokens required, 8192 fallback"
+   }
+  },
+  {
+   "binding": "Harness Responses transport",
+   "file": "packages/harness/core/src/provider/transport/impl/responses-factory/request/responsesStreamReqFactory.ts",
+   "line": 114,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/transport/impl/responses-factory/request/responsesStreamReqFactory.ts:101",
+    "note": "prompt_cache_key from the request cache key; block breakpoints have no field here, the code says so",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/transport/impl/responses-factory/response/responsesStreamRespFactory.ts:435",
+    "note": "input_tokens total, cached_tokens apart",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/transport/impl/responses-factory/response/responsesStreamRespFactory.ts:437",
+    "note": "cache reads apart"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/transport/impl/responses-factory/response/responsesStreamRespFactory.ts:184",
+    "note": "incomplete max_output_tokens mapped to max_tokens"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/impl/customModelInference.ts:254",
+    "note": "shared bounded replay policy"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/transport/impl/responses-factory/request/responsesStreamReqFactory.ts:114",
+    "note": "max_output_tokens sent when set"
+   }
+  },
+  {
+   "binding": "Harness Gemini transport",
+   "file": "packages/harness/core/src/provider/transport/impl/gemini-factory/request/geminiStreamReqFactory.ts",
+   "line": 99,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/harness/core/src/provider/transport/impl/gemini-factory/request/geminiStreamReqFactory.ts:99",
+    "note": "no cache option sent; Gemini cache semantics not asserted, the capture is NOT PROOF today"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/harness/core/src/provider/transport/impl/gemini-factory/response/geminiStreamRespFactory.ts:226",
+    "note": "promptTokenCount passed as input; Gemini usage semantics not asserted (NOT PROOF)"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/harness/core/src/provider/transport/impl/gemini-factory/response/geminiStreamRespFactory.ts:241",
+    "note": "cachedContentTokenCount forwarded; not judged against any Gemini fact (NOT PROOF)"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/impl/customModelInference.ts:254",
+    "note": "stop reasons mapped by the shared stream layer"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/impl/customModelInference.ts:254",
+    "note": "shared bounded replay policy"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/harness/core/src/provider/transport/impl/gemini-factory/request/geminiStreamReqFactory.ts:99",
+    "note": "maxOutputTokens sent when set"
+   }
+  },
+  {
+   "binding": "Integration-test drivers and mock providers",
+   "file": "packages/cli/src/commands/review/mock-provider.ts",
+   "line": 556,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "a local mock server and test drivers (integration-tests/helpers) that answer requests; they send nothing to a provider"
+  },
+  {
+   "binding": "Feishu channel media download",
+   "file": "packages/channels/feishu/src/media.ts",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "downloads message media from the Feishu API, not an LLM call"
+  },
+  {
+   "binding": "Web-shell and SDK daemon clients",
+   "file": "packages/sdk-typescript/src/daemon/DaemonSessionClient.ts",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "HTTP clients of the local daemon API, not provider requests"
+  },
+  {
+   "binding": "Qwen e2e fake model",
+   "file": "packages/qwen/e2e/helpers/fake-model.ts",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "test helper that fakes a provider for end-to-end tests"
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "sidequery-finish-reason",
+   "terms": "finish_reason,finishReason,generateText,runSideQuery,truncated,vision bridge,MAX_TOKENS",
+   "files": [
+    "packages/core/src/core/baseLlmClient.ts",
+    "packages/core/src/utils/sideQuery.ts",
+    "packages/core/src/services/visionBridge/vision-bridge-service.ts"
+   ],
+   "before": null,
+   "matches": [
+    "pr#16636",
+    "pr#8980",
+    "pr#16344",
+    "issue#19523",
+    "pr#17830",
+    "pr#17858",
+    "issue#19037",
+    "issue#19038",
+    "issue#19036",
+    "pr#19382"
+   ],
+   "pr_file_hits": [
+    "#19489",
+    "#19450"
+   ],
+   "coverage": "issues 487, prs 1500, discussions 196, commits 300, capped=True"
+  },
+  {
+   "finding": "omni-finish-reason",
+   "terms": "omni,finish_reason,truncated,ocr,transcribe,caption,max_tokens",
+   "files": [
+    "packages/core/src/omni/policy/tools/omni-chat-request.ts",
+    "packages/core/src/omni/policy/tools/transcribe-audio.ts"
+   ],
+   "before": null,
+   "matches": [
+    "pr#8980",
+    "pr#16344",
+    "issue#19523",
+    "issue#19037",
+    "issue#19038",
+    "issue#19036",
+    "pr#19382",
+    "pr#15382",
+    "pr#16636",
+    "pr#18765"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 487, prs 1500, discussions 196, commits 300, capped=True"
+  }
+ ]
+}

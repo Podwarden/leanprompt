@@ -1,0 +1,18 @@
+repo: https://github.com/StarTrail-org/LEANN
+visibility: public
+commit: fd4265c6030455013cef52f2c2f9dfa494196269
+leanprompt: 0.1.0-dev.17
+date: 2026-12-08
+status: notified
+maintainer:
+  issue: https://github.com/StarTrail-org/LEANN/issues/542
+headline: "A cut-off or empty chat answer is returned as a normal answer"
+subtitle: "A small-footprint vector index for local RAG; its chat bindings already detect a cut-off reply and log it."
+kind: Cut-off answer
+figure:
+  label: no token figure; how often an answer is cut off is not known
+diagram:
+  app: "Chat bindings and ReAct agent"
+  cap: "max_tokens 1000 by default, reasoning included on gpt-5"
+  then: "Text, possibly empty, returned as the answer"
+  wrong: "finish_reason is printed, then ignored"
