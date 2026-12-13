@@ -1,0 +1,20 @@
+repo: https://github.com/future-agi/future-agi
+visibility: public
+commit: 2255d3e791cb26c3a61412f297a5ecc39aa24b38
+leanprompt: 0.1.0-dev.17
+date: 2026-12-10
+status: notified
+maintainer:
+  issue: https://github.com/future-agi/future-agi/issues/9836
+headline: "The gateway drops Anthropic cache_control on chat completions"
+subtitle: "An open-source AI observability and evaluation platform with its own LLM gateway; its native Anthropic route already passes cache marks through."
+kind: Cache never hits
+figure:
+  finding: gw-anthropic-drops-cache-marks
+  label: prompt tokens billed at full price, if 10% of calls mark a prefix
+diagram:
+  app: "Gateway chat completions"
+  prompt: "Caller marks a stable prefix with cache_control"
+  cache: "Rebuilt as plain text blocks, mark dropped"
+  bill: "about 1M prompt tokens per 1,000 calls at full price"
+  wrong: "The Anthropic provider has no cache_control field"

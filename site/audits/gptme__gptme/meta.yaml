@@ -1,0 +1,20 @@
+repo: https://github.com/gptme/gptme
+visibility: public
+commit: 442efe24d41eef62717b5bda31b70c6de24abdfd
+leanprompt: 0.1.0-dev.17
+date: 2026-12-10
+status: notified
+maintainer:
+  issue: https://github.com/gptme/gptme/issues/5929
+headline: "Native compaction caps its whole call at 1024 tokens"
+subtitle: "A terminal agent for local and cloud models; its streaming paths already handle cut-off replies and cache usage is counted correctly."
+kind: Cut-off answer
+figure:
+  finding: native-compact-cap
+  label: prompt tokens resent per 1,000 calls, if 4 in 100 compactions are cut off
+diagram:
+  app: "Native compaction request"
+  cap: "max_tokens 1024 for the whole call"
+  then: "stop_reason is never read; falls back to resend"
+  wrong: "A cut-off summary is billed, then the prefix is sent again"
+  repeat: "then resent"

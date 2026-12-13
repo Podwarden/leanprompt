@@ -1,0 +1,18 @@
+repo: https://github.com/SylphAI-Inc/AdalFlow
+visibility: public
+commit: 12f3fa686bdaf01099db65d4c5b1c685513f7a65
+leanprompt: 0.1.0-dev.17
+date: 2026-12-10
+status: notified
+maintainer:
+  issue: https://github.com/SylphAI-Inc/AdalFlow/issues/529
+headline: "The default LLM judge calls gpt-3.5-turbo, which OpenAI has shut down"
+subtitle: "A library for building and auto-optimizing LLM pipelines; its Generator already caches responses and every client sits behind one common interface."
+kind: Retired model
+figure:
+  label: no token estimate; every default LLMasJudge() call is rejected
+diagram:
+  app: "LLMasJudge()"
+  model: "gpt-3.5-turbo, the judge default"
+  provider: "OpenAI shut it down on Oct 23, 2026"
+  wrong: "The default judge model no longer accepts requests"

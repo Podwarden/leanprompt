@@ -1,0 +1,1019 @@
+{
+  "v": 1,
+  "unattended": true,
+  "average_call": {
+    "prompt_tokens": 2500,
+    "output_tokens": 400
+  },
+  "findings": [
+    {
+      "id": "retry-nonretryable",
+      "rule": "LP-GE-05",
+      "file": "adalflow/adalflow/components/model_client/openai_client.py",
+      "line": 1004,
+      "saves": "both",
+      "severity": "high",
+      "problem": "The backoff decorators in the OpenAI client (and the six clients that subclass it), the Anthropic, Azure AI and Cohere clients include BadRequestError (HTTP 400), and the OpenAI, Anthropic, Azure AI and Groq ones include UnprocessableEntityError (422). An invalid request, an unsupported parameter or a prompt over the context limit fails the same way on every attempt, so it is resent for up to 5 seconds before the error surfaces.",
+      "change": "Remove BadRequestError and UnprocessableEntityError from the backoff tuples in openai_client.py, anthropic_client.py, azureai_client.py, groq_client.py and cohere_client.py; keep APITimeoutError, InternalServerError and RateLimitError.",
+      "why": "A request the provider rejects as invalid cannot succeed when resent unchanged, so the retries add only delay and extra requests against the rate limit. A rejected request produces no output, and the facts store has no line on whether rejected requests are billed, so no token cost is claimed.",
+      "estimate": "No token figure: the cost shown in the code is delay (up to 5 seconds per failing call) and extra rejected requests, not tokens.",
+      "assumptions": "max_time=5 bounds the loop (openai_client.py:1006); a 400 returns quickly, so several attempts fit in the window. The OpenAI SDK's own retries (2 by default, on 408, 409, 429 and 5xx; fact fetch:83de4a17) do not apply to 400. Kept out of the post: real but small, with no token cost that can be stated.",
+      "verify": "Send a request with an unsupported parameter: today the client sends it several times within 5 seconds before raising; after the change it raises after one request.",
+      "quote": "            BadRequestError,",
+      "share": 0,
+      "tokens_per_1k": {}
+    },
+    {
+      "id": "anthropic-cache-marks",
+      "rule": "LP-PC-01",
+      "file": "adalflow/adalflow/components/model_client/anthropic_client.py",
+      "line": 540,
+      "saves": "prefill",
+      "severity": "high",
+      "share": 0,
+      "tokens_per_1k": {
+        "uncached": 0
+      },
+      "problem": "The Anthropic client sends no cache marker: convert_inputs_to_api_kwargs copies model_kwargs and adds messages and max_tokens only, and no cache_control breakpoint is ever attached, on the sync or async path. Anthropic's prompt caching needs explicit breakpoints (or, per the project's own issue #389, support for them), and Anthropic-operated Claude 4.1/4/Sonnet 4/Opus 4 models are retired there, so this is the project's known direction rather than a new proposal. Bedrock has the same shape: convert_inputs_to_api_kwargs builds one user message and never adds a cachePoint checkpoint.",
+      "change": "If the maintainers implement issue #389: attach the provider's marker to the stable head of the rendered prompt (system prompt, tools, examples) in convert_inputs_to_api_kwargs, sized above the provider's minimum (Anthropic's per-model minimum, Bedrock's 1,024-token prefix), and only where the prefix is re-read within the cache lifetime.",
+      "why": "Without marks, a multi-step agent or a RAG run re-sends its whole stable prefix uncached on every call; with marks the repeated head bills at the cached-input rate.",
+      "estimate": "No figure: the library has no usage log and no fixed prompt shape, and the break-even rule applies (a marked prefix that is not re-read within the cache lifetime costs more than it saves). Marked as costing no tokens until issue #389 defines the workloads.",
+      "assumptions": "Applies to Anthropic (explicit breakpoints per the caching doc, checked on 2026-12-10) and Bedrock (cache checkpoints per the caching doc, checked on 2026-12-10). The Anthropic OpenAI-compatibility endpoint's marker support was not confirmed from a captured page (the compat page fetch came back script-rendered, NOT PROOF), so it is marked unknown there; the native-messages client is commented out in the tree.",
+      "verify": "On the second call of an agent loop within the cache lifetime, the response usage shows cache_read_input_tokens (Anthropic) or cacheReadInputTokens (Bedrock) greater than 0 for the marked head.",
+      "quote": "        api_kwargs = model_kwargs.copy()",
+      "known": {
+        "kind": "reported",
+        "url": "https://github.com/SylphAI-Inc/AdalFlow/issues/389",
+        "note": "Open feature request #389 'Idea/Feature request: Optimize prompt for caching' (2025-06-07) asks for provider cache support; the project has not implemented it."
+      }
+    }
+  ],
+  "notes": [
+    {
+      "title": "finish_reason and stop_reason are never read; cut-off answers are cached and used as complete",
+      "rule": "LP-GE-12",
+      "severity": "high",
+      "file": "adalflow/adalflow/components/model_client/openai_client.py",
+      "line": 143,
+      "problem": "No client reads the stop reason: not the Responses status or incomplete_details (parse_response_output takes response.output_text, openai_client.py:143), not finish_reason on the Chat Completions clients (chat_completion_to_response_converter.py:621), not done_reason on Ollama; is_response_complete (model_client/utils.py:258) is never called. Generator caches every non-streaming completion by default (use_cache=True, generator.py:135; generator.py:514), so a cut-off reply is returned as complete and replayed from the cache.",
+      "change": "Read the stop reason in each parse path, set GeneratorOutput.error (or a flag) for a cut-off answer before the output parser sees it, and skip the cache write for it.",
+      "verify": "Send a prompt that needs a long answer with a small output limit: the GeneratorOutput is flagged, and a second identical call reaches the provider instead of the cache.",
+      "quote": "        content.text = response.output_text"
+    },
+    {
+      "title": "No request timeout on any provider client; backoff max_time bounds only the retry loop",
+      "rule": "LP-GE-15",
+      "severity": "medium",
+      "file": "adalflow/adalflow/components/model_client/openai_client.py",
+      "line": 758,
+      "problem": "None of the provider clients set a timeout on their SDK clients: OpenAIClient.init_sync_client builds OpenAI(api_key=..., base_url=..., organization=..., default_headers=...) with no timeout, and the same for Anthropic, Groq, Azure, Together and the OpenAI-based subclasses. The OpenAI SDK's default timeout is minutes with 2 retries (fact fetch:83de4a17, checked on 2026-12-11), so a hung generation blocks the calling thread for minutes inside an agent loop; the clients' backoff max_time=5 bounds only the retry window, not the request.",
+      "change": "Set an explicit timeout (and max_retries) on each SDK client at construction, configurable per client and sized to the expected generation time.",
+      "verify": "Point a client at a black-hole address: the call raises a timeout error in the configured seconds instead of hanging.",
+      "quote": "        return OpenAI("
+    },
+    {
+      "title": "Bedrock and Azure streaming calls record no usage at all",
+      "rule": "LP-GE-11",
+      "severity": "medium",
+      "file": "adalflow/adalflow/components/model_client/bedrock_client.py",
+      "line": 207,
+      "problem": "BedrockAPIClient.parse_chat_completion skips usage for streams ('Streaming completion usage tracking is not implemented'), and AzureAIClient.track_completion_usage raises NotImplementedError for a generator. Any streamed call on these two bindings records zero tokens, so a cost log built on GeneratorOutput.usage under-reports streamed Bedrock and Azure runs to nothing. The Ollama parsers also drop the token counts the server reports (prompt_eval_count, eval_count).",
+      "change": "Accumulate usage from the final stream event where the provider sends one (Bedrock converse_stream metadata; Azure with stream_options usage), or document that streamed calls on these bindings are unmetered.",
+      "verify": "Stream one Bedrock and one Azure call and check the token total is non-zero, or that the docs state it is unmetered.",
+      "quote": "                # Streaming completion usage tracking is not implemented."
+    },
+    {
+      "title": "OpenAI cached-token count is read from a field the Responses API does not use",
+      "rule": "LP-GE-11",
+      "severity": "medium",
+      "file": "adalflow/adalflow/components/model_client/openai_client.py",
+      "line": 825,
+      "problem": "OpenAIClient.track_completion_usage reads cached_tokens from completion.usage.cached_tokens. The OpenAI usage object reports cached tokens under usage.input_tokens_details.cached_tokens (fact openai-prompt-caching, checked on 2026-12-10), so the field the code reads is absent and the cached count is always 0 on this binding. Totals are unaffected because input_tokens already includes cached tokens, but the cached share, which the app's typed usage has a place for, is never recorded, and the cache-write count is not read at all.",
+      "change": "Read usage.input_tokens_details.cached_tokens (and cache_write_tokens where present) with the same getattr fallback, and carry them into InputTokensDetails.",
+      "why": "Without the cached share, a meter or ROI report cannot tell cached from uncached input on OpenAI, and the cache-hit rate reads as zero.",
+      "verify": "On a second Responses call with the same long prefix, the reported InputTokensDetails.cached_tokens rises above 0 after the fix (it is 0 today regardless of cache hits).",
+      "quote": "                cached_tokens=getattr(completion.usage, \"cached_tokens\", 0)"
+    },
+    {
+      "title": "Runner's token meter counts a tiktoken estimate, not billed tokens",
+      "rule": "LP-GE-11",
+      "severity": "medium",
+      "file": "adalflow/adalflow/components/agent/runner.py",
+      "line": 256,
+      "problem": "Runner._update_token_consumption reads the planner's estimated_token_count, which Generator._pre_call sets from tiktoken cl100k_base over the rendered prompt: a pre-call estimate of prompt tokens only, no output tokens, no cache fields, and a tokenizer that differs from the one the provider bills with. The real per-call usage sits on GeneratorOutput.usage and is never aggregated.",
+      "change": "Track output.usage.input_tokens and output_tokens per step instead of the tiktoken estimate, or rename the field so callers do not read it as billed tokens.",
+      "verify": "After a run, compare the runner's total with the sum of GeneratorOutput.usage over the steps.",
+      "quote": "        if hasattr(self.agent.planner, 'estimated_token_count'):"
+    },
+    {
+      "title": "Runner classifies errors by substring (400, 429 or 404 anywhere in the error text)",
+      "file": "adalflow/adalflow/components/agent/runner.py",
+      "line": 93,
+      "problem": "_is_unrecoverable_error ends the run when the error text contains '400', '429' or '404'. Any message that happens to contain those digits (a request id, a token count, a tool's own text) ends the run, and a real 429 that would clear is treated as unrecoverable. Open PR #515 (opt-in reliability layer for Runner) reworks this classification, so the audit records it as known rather than proposing it.",
+      "change": "Classify on the typed exception or status code from the SDK, not the error string; this is what PR #515 does.",
+      "verify": "Feed the classifier an error whose text contains '400' but is not a 400 (for example 'processed 4400 tokens') and confirm it is not marked unrecoverable.",
+      "quote": "    if \"400\" in error or \"429\" in error or \"404\" in error:",
+      "known": {
+        "kind": "in-progress",
+        "url": "https://github.com/SylphAI-Inc/AdalFlow/pull/515",
+        "note": "Open PR #515 'opt-in reliability layer for Runner - timeouts, retries, checkpoints and resume' reworks this classification."
+      }
+    },
+    {
+      "title": "Gemini client drops cached_content_token_count from its own usage metadata",
+      "rule": "LP-GE-11",
+      "severity": "low",
+      "file": "adalflow/adalflow/components/model_client/google_client.py",
+      "line": 95,
+      "problem": "GoogleGenAIClient.track_completion_usage reads candidates_token_count, prompt_token_count and total_token_count, and drops cached_content_token_count, a field the client's own docstring shows in UsageMetadata (google_client.py line 46). The Gemini caching documentation could not be captured (script-rendered pages, NOT PROOF), so the field's exact semantics are read from the code only. On a client that ever sends a cached-content reference, the cached share would be invisible.",
+      "change": "Read cached_content_token_count into the reported usage when present.",
+      "verify": "On a response with cached content, the reported usage carries the cached token count.",
+      "quote": "        return CompletionUsage("
+    },
+    {
+      "title": "No cache markers on the Anthropic and Bedrock paths (same root as the LP-PC-01 finding)",
+      "file": "adalflow/adalflow/components/model_client/bedrock_client.py",
+      "line": 255,
+      "problem": "The Bedrock client builds a single user message and never adds a cachePoint checkpoint, and the Anthropic client never attaches cache_control; issue #389 tracks prompt caching for the library as a whole. Recorded so the matrix rows for these two bindings link to the finding rather than standing alone.",
+      "change": "Covered by the LP-PC-01 finding (issue #389): attach the provider's marker to the stable prompt head when that work is done.",
+      "verify": "Second call within the cache lifetime shows cacheReadInputTokens (Bedrock) or cache_read_input_tokens (Anthropic) greater than 0.",
+      "quote": "            api_kwargs[\"messages\"] = [",
+      "finding": "anthropic-cache-marks"
+    },
+    {
+      "title": "Generator cuts a long prompt to max_tokens characters, not tokens; a tutorial still calls max_tokens an output limit",
+      "rule": "LP-GE-17",
+      "severity": "medium",
+      "file": "adalflow/adalflow/core/generator.py",
+      "line": 480,
+      "problem": "Generator treats max_tokens as a prompt limit on purpose (commit 969b328b; harness_optimization.md:180). It counts the prompt in tokens but, when over, keeps prompt_str[:max_tokens], the first max_tokens characters (generator.py:480), then removes the key (generator.py:485). That keeps a fraction of the allowed prompt and cuts the user's input, which the default template puts last. model_client.rst:532 and the Mistral and Together docstrings still use max_tokens as an output limit; on Anthropic the client default 4096 replaces it (anthropic_client.py:553).",
+      "change": "Keep the prompt-limit meaning, but cut on tokens (encode, keep the first max_tokens token ids, decode), and update the tutorial and docstrings that call it an output limit. Log the sizes in the warning, not the whole prompt.",
+      "why": "A user who follows the tutorial gets no output limit and, for any prompt over the value, a prompt cut to a quarter of the intended size, which changes the answer silently.",
+      "verify": "With a mock model client, build a request from a 3,000-token prompt with max_tokens 2000: today the input is 2,000 characters long; after the change it is about 2,000 tokens.",
+      "quote": "                use_prompt_str = prompt_str[:max_tokens]"
+    },
+    {
+      "title": "DefaultLLMJudge defaults to a retired model (gpt-3.5-turbo)",
+      "rule": "LP-GE-13",
+      "severity": "high",
+      "file": "adalflow/adalflow/eval/llm_as_judge.py",
+      "line": 48,
+      "problem": "DEFAULT_LLM_EVALUATOR_MODEL_KWARGS (llm_as_judge.py:48) sets gpt-3.5-turbo, and DefaultLLMJudge uses it when no model_kwargs are passed (line 103), which is what LLMasJudge() does (line 204). OpenAI's deprecations page lists gpt-3.5-turbo under Past deprecations with shutdown date Oct 23, 2026 and replacement gpt-5.6-terra (checked on 2026-12-10); the page defines Shutdown as no longer accepting requests through the standard API. The docs landing page's first query (docs/source/index.rst:47) uses the same id.",
+      "change": "Update DEFAULT_LLM_EVALUATOR_MODEL_KWARGS to a current model id (or drop the default so callers choose), and refresh the docstring examples and tutorials that name gpt-3.5-turbo.",
+      "why": "A default that is retired makes the documented quickstart fail on first call for every user who takes the default, which for a library is the path most users follow first.",
+      "verify": "grep -rn gpt-3.5-turbo adalflow/adalflow/eval docs/source/index.rst returns no runtime default or first-run example.",
+      "quote": "    \"model\": \"gpt-3.5-turbo\","
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "OpenAIClient responses.create (LLM, LLM_REASONING, sync+async, streaming+not)",
+      "file": "adalflow/adalflow/components/model_client/openai_client.py",
+      "line": 1040,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:927",
+        "note": "OpenAI caches automatically; implicit caching only, no marker to send (fact openai-prompt-caching, checked on 2026-12-10: 'Only implicit caching is supported')."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:825",
+        "fact": "openai-prompt-caching",
+        "note": "track_completion_usage reads completion.usage.input_tokens/output_tokens/total_tokens and cached_tokens into InputTokensDetails; the fact says cached_tokens is a subset of input tokens and cache_write_tokens must not be added on top, which the code does not do."
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:825",
+        "note": "cached_tokens is recorded in the typed usage, but cache_write_tokens (which the fact says the API reports) is read nowhere, and no app counter splits the cached share."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:143",
+        "note": "parse_response_output takes response.output_text; the Responses status and incomplete_details are never read (LP-GE-12 note)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:997",
+        "note": "backoff max_time=5 over APITimeoutError, InternalServerError, RateLimitError, UnprocessableEntityError, BadRequestError: identical failing requests, including 400/422, are retried; bounded only by 5 seconds, and the SDK retries 2 more times underneath (finding retry-nonretryable)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "adalflow/adalflow/core/generator.py:485",
+        "note": "No default output limit is sent. The Responses API limit is max_output_tokens, which Generator passes through unchanged; a max_tokens key is taken by Generator as a prompt limit and removed (generator.py:485), so it never reaches this binding."
+      }
+    },
+    {
+      "binding": "OpenAIClient embeddings.create (embedder path)",
+      "file": "adalflow/adalflow/components/model_client/openai_client.py",
+      "line": 1023,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:1023",
+        "note": "One-shot embedding per text; implicit caching only, no marker applies."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "adalflow/adalflow/components/model_client/utils.py:22",
+        "fact": "openai-prompt-caching",
+        "note": "parse_embedding_response reads usage.prompt_tokens and usage.total_tokens; the embedding usage object has no cache fields, so nothing is dropped."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/utils.py:22",
+        "note": "No cache breakdown exists in an embedding response."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/utils.py:19",
+        "note": "Embeddings have no stop reason."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:997",
+        "note": "The same backoff tuple as the LLM path, including 400/422 retries (finding retry-nonretryable)."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:1023",
+        "note": "Output is vectors; no output cap applies."
+      }
+    },
+    {
+      "binding": "OpenAIClient images.generate / create_variation / edit (IMAGE_GENERATION, async)",
+      "file": "adalflow/adalflow/components/model_client/openai_client.py",
+      "line": 1107,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:1107",
+        "note": "Image generation has no prompt cache."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:1115",
+        "fact": "openai-prompt-caching",
+        "note": "acall returns response.data and parse_image_generation_response reads only img.url/b64_json; no usage of any kind is recorded for image calls. The fact covers text caching fields; image-call usage reporting is not in the store, so this row says only that the app reads none."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:1115",
+        "note": "No cache fields are read for images."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:1115",
+        "note": "Images have no finish reason; failure surfaces as an error or a revised_prompt."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:1049",
+        "note": "The async acall backoff (max_time=5) also covers IMAGE_GENERATION and retries 400/422 unchanged (finding retry-nonretryable)."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:1115",
+        "note": "Image size and quality are the caps; max_tokens does not apply."
+      }
+    },
+    {
+      "binding": "AnthropicAPIClient via OpenAI SDK to api.anthropic.com/v1 chat.completions (sync+async)",
+      "file": "adalflow/adalflow/components/model_client/anthropic_client.py",
+      "line": 594,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/anthropic_client.py:540",
+        "note": "convert_inputs_to_api_kwargs copies model_kwargs and adds messages and max_tokens; no cache_control is ever attached. Anthropic needs explicit breakpoints (fact anthropic-prompt-caching, checked on 2026-12-10); whether the OpenAI-compatibility layer honours them was not confirmable from a captured page (compat-page fetch script-rendered, NOT PROOF), so marker support there is unknown, check the provider's docs. Finding anthropic-cache-marks (issue #389)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/anthropic_client.py:461",
+        "fact": "anthropic-prompt-caching",
+        "note": "parse_chat_completion reports usage through get_chat_completion_usage: prompt_tokens, completion_tokens, total_tokens and prompt_tokens_details.cached_tokens, with no field for cache_creation_input_tokens or cache_read_input_tokens. The fact: total_input_tokens = cache_read_input_tokens + cache_creation_input_tokens + input_tokens, so writes are invisible and the cached share is only as complete as the compat layer's cached_tokens."
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/anthropic_client.py:118",
+        "note": "cached_tokens is read from prompt_tokens_details if the compat layer fills it; cache creation is never recorded, and no app counter splits the share."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/chat_completion_to_response_converter.py:621",
+        "note": "get_chat_completion_content returns choices[0].message.content; stop_reason/finish_reason never read (LP-GE-12 note)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/anthropic_client.py:561",
+        "note": "backoff max_time=5 over APITimeoutError, InternalServerError, RateLimitError, UnprocessableEntityError, BadRequestError; identical failing requests retried including 400 (finding retry-nonretryable)."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "adalflow/adalflow/components/model_client/anthropic_client.py:553",
+        "note": "Anthropic requires max_tokens: the client defaults it to 4096 when absent, so a cap does reach the request. It is the client's own default, not the user's model_kwargs, which Generator strips first (finding gen-max-tokens)."
+      }
+    },
+    {
+      "binding": "GoogleGenAIClient generate_content (Gemini)",
+      "file": "adalflow/adalflow/components/model_client/google_client.py",
+      "line": 150,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/google_client.py:148",
+        "note": "GenerationConfig is built from model_kwargs; no cached-content reference or cache marker is set. The Gemini caching docs could not be captured (fetch:5dd14b27, fetch:633c3d7f, script-rendered, NOT PROOF), so the marker shape is read from the code only: nothing is sent."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/google_client.py:92",
+        "fact": "gemini-context-caching",
+        "note": "track_completion_usage reads candidates_token_count, prompt_token_count, total_token_count; cached_content_token_count, shown in the client's own docstring UsageMetadata, is dropped. The fact document is NOT PROOF (script-rendered capture, read another way: the code), so this row rests on the code."
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/google_client.py:92",
+        "note": "No cached-token split recorded."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/google_client.py:83",
+        "note": "parse_chat_completion reads completion.text; finishReason and prompt_feedback are never read (LP-GE-12 note)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/google_client.py:126",
+        "note": "backoff max_time=5 over InternalServerError, BadRequest, GoogleAPICallError; BadRequest (400-class) is retried unchanged (finding retry-nonretryable)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/google_client.py:148",
+        "note": "No default output cap; a user's max_tokens would land in GenerationConfig, but Generator strips it before the call (finding gen-max-tokens), so the request carries none."
+      }
+    },
+    {
+      "binding": "BedrockAPIClient converse / converse_stream (AWS Bedrock)",
+      "file": "adalflow/adalflow/components/model_client/bedrock_client.py",
+      "line": 291,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/bedrock_client.py:243",
+        "note": "convert_inputs_to_api_kwargs builds one user message; no cachePoint checkpoint is ever added. Bedrock needs explicit checkpoints (fact bedrock-usage-total-input, checked on 2026-12-10: 'Cache checkpoints are markers that define the' cached prefix, minimum 1,024 tokens)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/bedrock_client.py:218",
+        "fact": "bedrock-usage-total-input",
+        "note": "track_completion_usage reads inputTokens, outputTokens, totalTokens; cacheReadInputTokens and cacheWriteInputTokens are not read. The fact: 'When prompt caching is enabled, the inputTokens field represents only the non-cached input tokens', so with caching on, the app's prompt count silently excludes the cached part and totalTokens is not reconciled with it."
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/bedrock_client.py:218",
+        "note": "No cache split recorded; the converse response carries the fields and the app drops them."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/bedrock_client.py:189",
+        "note": "handle_stream_response yields raw chunks; parse_chat_completion never reads stopReason, and streaming usage is skipped entirely (Bedrock streaming note)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/bedrock_client.py:262",
+        "note": "backoff max_time=2 over ThrottlingException, ModelTimeoutException, InternalServerException, ModelErrorException, ValidationException; ValidationException (400-class) is retried unchanged (finding retry-nonretryable)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/bedrock_client.py:243",
+        "note": "No inferenceConfig maxTokens is set by default; a user's max_tokens would go in, but Generator strips it (finding gen-max-tokens). Bedrock reserves maxTokens against quota, so the absence means uncapped generation."
+      }
+    },
+    {
+      "binding": "GroqAPIClient chat.completions.create (sync+async)",
+      "file": "adalflow/adalflow/components/model_client/groq_client.py",
+      "line": 122,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/groq_client.py:91",
+        "note": "No cache marker support in the client; Groq's caching behaviour is not in the fact store, so unknown, check the provider's docs. The code sends no marker either way."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/groq_client.py:83",
+        "fact": "openai-prompt-caching",
+        "note": "track_completion_usage copies completion_tokens, prompt_tokens, total_tokens from the Groq (OpenAI-shaped) usage; any prompt_tokens_details.cached_tokens is not read. Whether Groq reports cache fields is not in the store, so unknown."
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/groq_client.py:83",
+        "note": "No cached split recorded."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/groq_client.py:77",
+        "note": "parse_chat_completion reads choices[0].message.content; finish_reason never read (LP-GE-12 note)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/groq_client.py:107",
+        "note": "backoff max_time=5 over APITimeoutError, InternalServerError, RateLimitError, UnprocessableEntityError; 422 retried unchanged, no BadRequestError in this tuple (finding retry-nonretryable)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/groq_client.py:91",
+        "note": "No default cap; user max_tokens stripped by Generator (finding gen-max-tokens)."
+      }
+    },
+    {
+      "binding": "OllamaClient chat / generate / embeddings (local Ollama server)",
+      "file": "adalflow/adalflow/components/model_client/ollama_client.py",
+      "line": 436,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/ollama_client.py:376",
+        "note": "Local server; Ollama manages its own KV cache and has no marker in its API."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/ollama_client.py:82",
+        "fact": "openai-prompt-caching",
+        "note": "parse_generate_response and parse_chat_messsage build GeneratorOutput without any usage field, dropping the prompt_eval_count/eval_count the server reports. No provider cache fields exist on this binding (fact not applicable locally)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/ollama_client.py:82",
+        "note": "No provider-reported cache fields on a local Ollama server."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/ollama_client.py:107",
+        "note": "The Ollama response carries done_reason; neither parser reads it, so a cut-off generation is indistinguishable from a complete one (LP-GE-12 note)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/ollama_client.py:415",
+        "note": "backoff max_time=5 over RequestError and ResponseError; a persistent connection or HTTP error is retried unchanged for 5 seconds."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/ollama_client.py:376",
+        "note": "No default num_predict cap; user max_tokens stripped by Generator (finding gen-max-tokens)."
+      }
+    },
+    {
+      "binding": "AzureAIClient chat.completions.create / embeddings.create (Azure OpenAI)",
+      "file": "adalflow/adalflow/components/model_client/azureai_client.py",
+      "line": 421,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/azureai_client.py:348",
+        "note": "Azure OpenAI follows the underlying model's implicit caching; no marker is sent. Azure is not in the fact store, so read from code: no marker."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/azureai_client.py:319",
+        "fact": "openai-prompt-caching",
+        "note": "track_completion_usage copies completion_tokens, prompt_tokens, total_tokens and raises for streams; prompt_tokens_details.cached_tokens (the OpenAI shape Azure returns) is not read, so cached tokens are dropped."
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/azureai_client.py:319",
+        "note": "No cached split recorded."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/azureai_client.py:303",
+        "note": "parse_chat_completion runs the chat_completion_parser over choices; finish_reason never read (LP-GE-12 note)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/azureai_client.py:399",
+        "note": "backoff max_time=5 over APITimeoutError, InternalServerError, RateLimitError, UnprocessableEntityError, BadRequestError; 400/422 retried unchanged (finding retry-nonretryable)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/azureai_client.py:348",
+        "note": "No default cap; user max_tokens stripped by Generator (finding gen-max-tokens)."
+      }
+    },
+    {
+      "binding": "CohereAPIClient rerank (reranker path)",
+      "file": "adalflow/adalflow/components/model_client/cohere_client.py",
+      "line": 109,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/cohere_client.py:64",
+        "note": "Rerank is a scoring call, not generative; no cache marker applies."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/cohere_client.py:109",
+        "note": "call returns (indices, scores); no token usage is read from the rerank response, and the rerank usage shape is not in the fact store."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/cohere_client.py:109",
+        "note": "No cache fields read for rerank."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/cohere_client.py:109",
+        "note": "Rerank has no stop reason."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/cohere_client.py:93",
+        "note": "backoff max_time=5 over BadRequestError and InternalServerError; 400 retried unchanged (finding retry-nonretryable)."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/cohere_client.py:64",
+        "note": "top_k bounds the output; no token cap applies."
+      }
+    },
+    {
+      "binding": "OpenAI-based subclasses: DeepSeekClient, MistralClient, XAIClient, SambaNovaClient, FireworksClient, TogetherClient",
+      "file": "adalflow/adalflow/components/model_client/deepseek_client.py",
+      "line": 15,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/together_client.py:86",
+        "note": "Each subclass only overrides the base URL (Together also the SDK); all send through OpenAIClient.call, which sends no cache marker. Whether each host caches automatically is not in the fact store: unknown, check each provider's docs."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:825",
+        "fact": "openai-prompt-caching",
+        "note": "They inherit OpenAIClient.track_completion_usage, which reads cached_tokens from the Responses usage; whether each host fills that field is host-specific and unknown from the store."
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:825",
+        "note": "cache_write_tokens is never read; no split."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:116",
+        "note": "Inherited parser; finish_reason/status never read (LP-GE-12 note)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/openai_client.py:997",
+        "note": "Inherited backoff; 400/422 retried unchanged (finding retry-nonretryable)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "adalflow/adalflow/core/generator.py:485",
+        "note": "No default cap; user max_tokens stripped by Generator (finding gen-max-tokens). The Together and Mistral docstring examples pass max_tokens 2000 in model_kwargs, which the Generator turns into a 2000-character cut of the prompt."
+      }
+    },
+    {
+      "binding": "TransformersClient (local HuggingFace TransformerLLM/Embedder/Reranker)",
+      "file": "adalflow/adalflow/components/model_client/transformers_client.py",
+      "line": 631,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/transformers_client.py:631",
+        "note": "Local inference; no provider cache."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/transformers_client.py:615",
+        "note": "parse_embedding_response returns vectors with no usage; local generation has no billed tokens."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/transformers_client.py:615",
+        "note": "No provider cache fields."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "adalflow/adalflow/components/model_client/transformers_client.py:416",
+        "note": "Generation stops at max_new_tokens (default 256) or EOS; the decode path does not record whether the limit was hit (LP-GE-12 note)."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/components/model_client/transformers_client.py:631",
+        "note": "No retry wrapper; local calls raise directly."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "adalflow/adalflow/components/model_client/transformers_client.py:416",
+        "note": "max_new_tokens defaults to 256 (max_tokens or 256) for the supported chat models: a real cap that reaches generation. A user's max_tokens never arrives, because Generator strips it (finding gen-max-tokens), so the 256 default is what runs."
+      }
+    },
+    {
+      "binding": "Generator response cache (diskcache) fronting every provider call",
+      "file": "adalflow/adalflow/utils/cache.py",
+      "line": 27,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/core/generator.py:500",
+        "note": "Local response cache keyed by sha256 of json.dumps(api_kwargs); not a provider marker."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/core/generator.py:500",
+        "fact": "openai-prompt-caching",
+        "note": "The cache stores the whole completion object (with its usage) and returns it on a hit, so a hit records no new provider usage. The key covers every api kwarg that survives _pre_call; max_tokens is deleted before the key is built, so two calls differing only in max_tokens share one entry."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/utils/cache.py:27",
+        "note": "Local cache; no provider cache fields."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "adalflow/adalflow/core/generator.py:514",
+        "note": "_save_cache stores any non-streaming completion, cut-off or complete, with no finish check (LP-GE-12 note)."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/utils/cache.py:27",
+        "note": "The cache suppresses repeats rather than retrying; a hit returns the stored completion instead of a new call."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "adalflow/adalflow/utils/cache.py:27",
+        "note": "Not a request path."
+      }
+    },
+    {
+      "binding": "MCP tool server connections (core/mcp_tool.py, MCP SDK over streamable HTTP)",
+      "file": "adalflow/adalflow/core/mcp_tool.py",
+      "line": 169,
+      "status": "checked",
+      "in_scope": false,
+      "reason": "MCP protocol client to a tool server, not an LLM provider request: it lists and calls tools and carries no prompt, messages, model or usage; any LLM calls inside an MCP tool run on the server, outside this repo's request building."
+    },
+    {
+      "binding": "MLflow tracing endpoint probes (tracing/mlflow_integration.py)",
+      "file": "adalflow/adalflow/tracing/mlflow_integration.py",
+      "line": 276,
+      "status": "checked",
+      "in_scope": false,
+      "reason": "urllib GETs against a local tracing UI port (http://localhost:<port>) to detect a running experiment; not a model provider call, no prompt or usage."
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "gen-max-tokens",
+      "terms": "max_tokens prompt truncate Generator",
+      "files": [
+        "adalflow/adalflow/core/generator.py"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [
+        "#499",
+        "#492",
+        "#454",
+        "#439",
+        "#435",
+        "#395",
+        "#295",
+        "#319",
+        "#309",
+        "#208"
+      ],
+      "coverage": "issues 92, prs 424, discussions 9, commits 300, capped=False"
+    },
+    {
+      "finding": "retry-nonretryable",
+      "terms": "BadRequestError retry backoff rate limit 400",
+      "files": [
+        "adalflow/adalflow/components/model_client/openai_client.py",
+        "adalflow/adalflow/components/model_client/anthropic_client.py",
+        "adalflow/adalflow/components/model_client/groq_client.py"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [
+        "#499",
+        "#492",
+        "#482",
+        "#454",
+        "#453",
+        "#447",
+        "#448",
+        "#446",
+        "#394",
+        "#385",
+        "#319"
+      ],
+      "coverage": "issues 92, prs 424, discussions 9, commits 300, capped=False"
+    },
+    {
+      "finding": "cache-usage-drop",
+      "terms": "cached_tokens usage tracking cache tokens",
+      "files": [
+        "adalflow/adalflow/components/model_client/openai_client.py",
+        "adalflow/adalflow/components/model_client/anthropic_client.py"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [
+        "#499",
+        "#492",
+        "#482",
+        "#454",
+        "#453",
+        "#447",
+        "#448",
+        "#446",
+        "#394",
+        "#385",
+        "#319"
+      ],
+      "coverage": "issues 92, prs 424, discussions 9, commits 300, capped=False"
+    },
+    {
+      "finding": "harness-rollout-cache",
+      "terms": "use_cache rollout cache independent samples harness",
+      "files": [
+        "adalflow/adalflow/components/agent/agent.py",
+        "adalflow/adalflow/optim/harness/probe.py"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [
+        "#507",
+        "#442",
+        "#435"
+      ],
+      "coverage": "issues 92, prs 424, discussions 9, commits 300, capped=False"
+    },
+    {
+      "finding": "llm-judge-retired-default",
+      "terms": "gpt-3.5-turbo default model evaluator judge",
+      "files": [
+        "adalflow/adalflow/eval/llm_as_judge.py"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [],
+      "coverage": "issues 92, prs 424, discussions 9, commits 300, capped=False"
+    },
+    {
+      "finding": "retry-nonretryable",
+      "terms": "retry backoff BadRequestError",
+      "files": [
+        "adalflow/adalflow/components/model_client/openai_client.py",
+        "adalflow/adalflow/components/model_client/anthropic_client.py",
+        "adalflow/adalflow/components/model_client/groq_client.py",
+        "adalflow/adalflow/components/model_client/azureai_client.py",
+        "adalflow/adalflow/components/model_client/cohere_client.py"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [
+        "#499",
+        "#492",
+        "#482",
+        "#454",
+        "#453",
+        "#447",
+        "#448",
+        "#446",
+        "#394",
+        "#385",
+        "#295",
+        "#322",
+        "#319",
+        "#188"
+      ],
+      "coverage": "issues 92, prs 424, discussions 9, commits 300, capped=False"
+    },
+    {
+      "finding": "anthropic-usage-total",
+      "terms": "cache_read cache_creation anthropic usage tokens prompt_tokens total",
+      "files": [
+        "adalflow/adalflow/components/model_client/anthropic_client.py",
+        "adalflow/adalflow/core/generator.py"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [
+        "#499",
+        "#492",
+        "#454",
+        "#439",
+        "#435",
+        "#395",
+        "#295",
+        "#319",
+        "#309",
+        "#208"
+      ],
+      "coverage": "issues 92, prs 424, discussions 9, commits 300, capped=False"
+    },
+    {
+      "finding": "anthropic-cache-marks",
+      "terms": "cache_control breakpoint anthropic caching prefix",
+      "files": [
+        "adalflow/adalflow/components/model_client/anthropic_client.py",
+        "adalflow/adalflow/components/model_client/bedrock_client.py"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [
+        "#453",
+        "#447",
+        "#448",
+        "#446",
+        "#289"
+      ],
+      "coverage": "issues 92, prs 424, discussions 9, commits 300, capped=False"
+    },
+    {
+      "finding": "timeout-note",
+      "terms": "timeout request client hanging",
+      "files": [
+        "adalflow/adalflow/components/model_client/openai_client.py"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [
+        "#499",
+        "#492",
+        "#482",
+        "#454",
+        "#453",
+        "#447",
+        "#448",
+        "#446",
+        "#394",
+        "#385",
+        "#319"
+      ],
+      "coverage": "issues 92, prs 424, discussions 9, commits 300, capped=False"
+    },
+    {
+      "finding": "finish-reason-note",
+      "terms": "finish_reason stop_reason truncated answer cut off",
+      "files": [
+        "adalflow/adalflow/components/model_client/openai_client.py",
+        "adalflow/adalflow/components/model_client/chat_completion_to_response_converter.py"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [
+        "#499",
+        "#492",
+        "#482",
+        "#454",
+        "#453",
+        "#447",
+        "#448",
+        "#446",
+        "#394",
+        "#385",
+        "#319"
+      ],
+      "coverage": "issues 92, prs 424, discussions 9, commits 300, capped=False"
+    },
+    {
+      "finding": "llm-judge-retired-default",
+      "terms": "gpt-3.5-turbo,LLMasJudge,DefaultLLMJudge,default model,deprecated model,retired",
+      "files": [
+        "adalflow/adalflow/eval/llm_as_judge.py"
+      ],
+      "before": null,
+      "matches": [
+        "issue#131",
+        "pr#454",
+        "issue#459",
+        "pr#492",
+        "pr#476",
+        "pr#12",
+        "pr#135",
+        "pr#313",
+        "issue#228"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 92, prs 424, discussions 9, commits 300, capped=False"
+    },
+    {
+      "finding": "finish-reason-cache",
+      "terms": "finish_reason,stop_reason,truncated,cut off,incomplete,max_output_tokens,is_response_complete,length",
+      "files": [
+        "adalflow/adalflow/components/model_client/openai_client.py",
+        "adalflow/adalflow/components/model_client/chat_completion_to_response_converter.py",
+        "adalflow/adalflow/core/generator.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#511",
+        "issue#272",
+        "issue#259",
+        "pr#509"
+      ],
+      "pr_file_hits": [
+        "#499",
+        "#492",
+        "#482",
+        "#454",
+        "#453",
+        "#447",
+        "#448",
+        "#446",
+        "#439",
+        "#435",
+        "#395",
+        "#394",
+        "#385",
+        "#295",
+        "#319",
+        "#309",
+        "#208"
+      ],
+      "coverage": "issues 92, prs 424, discussions 9, commits 300, capped=False"
+    },
+    {
+      "finding": "gen-max-tokens",
+      "terms": "max_tokens,prompt truncated,Truncated prompt,Prompt is too long,output limit,max_new_tokens",
+      "files": [
+        "adalflow/adalflow/core/generator.py",
+        "adalflow/adalflow/components/model_client/anthropic_client.py"
+      ],
+      "before": null,
+      "matches": [
+        "commit#969b328b",
+        "pr#289",
+        "pr#482",
+        "pr#281",
+        "issue#190",
+        "pr#412"
+      ],
+      "pr_file_hits": [
+        "#499",
+        "#492",
+        "#454",
+        "#439",
+        "#435",
+        "#395",
+        "#295",
+        "#319",
+        "#309",
+        "#208"
+      ],
+      "coverage": "issues 92, prs 424, discussions 9, commits 300, capped=False"
+    },
+    {
+      "finding": "retry-nonretryable",
+      "terms": "BadRequestError,backoff,retry,UnprocessableEntityError,max_retries",
+      "files": [
+        "adalflow/adalflow/components/model_client/openai_client.py",
+        "adalflow/adalflow/components/model_client/anthropic_client.py",
+        "adalflow/adalflow/components/model_client/groq_client.py",
+        "adalflow/adalflow/components/model_client/azureai_client.py",
+        "adalflow/adalflow/components/model_client/cohere_client.py"
+      ],
+      "before": null,
+      "matches": [
+        "issue#514",
+        "pr#492",
+        "pr#515",
+        "pr#491",
+        "pr#506"
+      ],
+      "pr_file_hits": [
+        "#499",
+        "#492",
+        "#482",
+        "#454",
+        "#453",
+        "#447",
+        "#448",
+        "#446",
+        "#394",
+        "#385",
+        "#295",
+        "#322",
+        "#319",
+        "#188"
+      ],
+      "coverage": "issues 92, prs 424, discussions 9, commits 300, capped=False"
+    }
+  ]
+}

@@ -1,0 +1,624 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 30000,
+  "output_tokens": 1000
+ },
+ "findings": [
+  {
+   "id": "native-compact-cap",
+   "rule": "LP-GE-03",
+   "file": "gptme/tools/autocompact/native_anthropic.py",
+   "line": 128,
+   "saves": "both",
+   "severity": "medium",
+   "share_prefill": 0.01,
+   "share_output": 0.0,
+   "status": "frequency-unknown",
+   "confirm": "how often the native compaction response ends with stop_reason max_tokens in real sessions (the 'no signed block' warning at native_anthropic.py:142)",
+   "tokens_per_1k": {
+    "prompt": 300000
+   },
+   "quote": "max_tokens=COMPACT_MAX_TOKENS,",
+   "problem": "The provider-native compaction request caps the whole call at 1024 tokens. Anthropic's compaction page says the cap covers everything the call writes and to allow several thousand tokens, and that a summary cut off at max_tokens comes back as an empty 200 response with stop_reason max_tokens. The code never reads stop_reason, sees no compaction block, logs 'no signed block' and falls back to the generic summarizer, which sends the same prefix a second time with an 8192 cap.",
+   "change": "Raise COMPACT_MAX_TOKENS to several thousand (the generic path already uses 8192 in SUMMARY_MAX_OUTPUT_TOKENS) and read response.stop_reason, so a max_tokens result is reported as a cut-off with a larger retry or a clear log line.",
+   "why": "A compaction request carries the whole prefix to be summarized, usually the largest request of a session. When the summary is cut off the provider still bills it, and the fallback pays for that prefix again.",
+   "estimate": "about 300k prompt tokens per 1,000 calls (estimate), only if cut-offs happen",
+   "assumptions": "one compaction per 50 calls, a 150k-token prefix, and 4 in 100 compactions cut off; none of these three is measured. The share is of the app's prompt tokens at about 30M per 1,000 calls.",
+   "verify": "Run a compaction on a long session with the 1024 cap and print response.stop_reason; with the cap raised the same session should return a signed block and no second summarization request."
+  }
+ ],
+ "notes": [
+  {
+   "title": "Native compaction usage is never recorded",
+   "rule": "LP-GE-11",
+   "severity": "medium",
+   "file": "gptme/tools/autocompact/native_anthropic.py",
+   "line": 124,
+   "quote": "response = client.beta.messages.create(",
+   "problem": "anthropic_native_compact() returns only a Message and never reads response.usage. On a compaction response the top-level input_tokens and output_tokens are 0 and the billed tokens are in usage.iterations (checked on 2026-12-10 against the compaction page). So the request that carries the whole summarized prefix is missing from the telemetry, the per-message cost and any spend total.",
+   "change": "Sum usage.iterations (input, output, cache read and cache write per entry) and pass it to record_llm_request and the returned message's metadata.",
+   "why": "The compaction call is billed and rate limited like any other request, so a session cost figure under-reports exactly the largest call.",
+   "verify": "After one native compaction, the telemetry request count and cost for the session rise by the amount in response.usage.iterations."
+  },
+  {
+   "title": "Non-streaming chat paths accept a cut-off answer as complete",
+   "rule": "LP-GE-12",
+   "severity": "medium",
+   "file": "gptme/llm/llm_anthropic.py",
+   "line": 1158,
+   "quote": "response: anthropic.types.Message = send_client.messages.create(",
+   "problem": "The streaming paths handle a cut-off reply (llm_anthropic.py:1491, llm_openai.py:2418), but the non-streaming chat() functions do not: Anthropic chat() never reads stop_reason, OpenAI Chat Completions chat() uses finish_reason only in the empty-response error, and the Responses path only logs an incomplete status. Callers of _chat_complete use that text as complete; the morph tool writes it over the whole file (tools/morph.py:159) and OpenRouter calls get a 16000-token default cap.",
+   "change": "Return the stop reason in the metadata the way the streaming paths do, and have the single-shot callers that replace content (morph, summaries) refuse a max_tokens or length result.",
+   "why": "A reply that stops at the limit is a successful call with a partial answer, so nothing fails; a file rewritten from a cut-off reply loses its tail.",
+   "verify": "Mock one chat() response with stop_reason max_tokens (Anthropic) and finish_reason length (OpenAI) and check that morph reports an error instead of offering the edit."
+  },
+  {
+   "title": "Perplexity search calls are not metered",
+   "file": "gptme/tools/_browser_perplexity.py",
+   "line": 68,
+   "quote": "response = client.chat.completions.create(",
+   "problem": "The Perplexity/OpenRouter search call never reads response.usage and sends no max_tokens, so it appears in no token or cost counter, unlike every model call in gptme/llm.",
+   "change": "Pass response.usage to the same record_llm_request used by llm_openai._record_usage.",
+   "why": "Searches through OpenRouter's sonar-pro are billed to the user's key but absent from gptme's own totals.",
+   "verify": "After one search, the session's telemetry shows one extra request with its token counts."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "Anthropic non-streaming chat() (summaries, one-shots, gptme cloud anthropic backend)",
+   "file": "gptme/llm/llm_anthropic.py",
+   "line": 1158,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "gptme/llm/llm_anthropic.py:2233",
+    "note": "apply_cache_control marks system and recent user messages on every request"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "gptme/llm/llm_anthropic.py:253",
+    "note": "input, output, cache_creation and cache_read are all added; Anthropic input_tokens excludes the cache fields",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "gptme/llm/llm_anthropic.py:288",
+    "note": "cache_read_tokens and cache_creation_tokens kept separately in usage_data and in record_llm_request"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "gptme/llm/llm_anthropic.py:1158",
+    "note": "response.stop_reason is never read in chat(); a max_tokens cut-off is returned as the full text",
+    "note_ref": "Non-streaming chat paths accept a cut-off answer as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "gptme/llm/llm_anthropic.py:1053",
+    "note": "@retry_on_overloaded retries the same request on 429/5xx/connection errors; bounded by get_max_retries (default 11 attempts, retry_policy.py:33) with capped backoff"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "gptme/llm/llm_anthropic.py:1162",
+    "note": "max_tokens = caller value or model max_output; reaches the request"
+   }
+  },
+  {
+   "binding": "Anthropic streaming stream() (main agent loop)",
+   "file": "gptme/llm/llm_anthropic.py",
+   "line": 1332,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "gptme/llm/llm_anthropic.py:2233",
+    "note": "same _prepare_messages_for_api path as chat()"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "gptme/llm/llm_anthropic.py:253",
+    "note": "same _record_usage; _merge_stream_usage keeps message_start cache fields",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "gptme/llm/llm_anthropic.py:288",
+    "note": "cache fields recorded separately"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "gptme/llm/llm_anthropic.py:1491",
+    "note": "stop_reason max_tokens / model_context_window_exceeded handled: finished tool calls kept, the cut one reported to the model"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "gptme/llm/llm_anthropic.py:793",
+    "note": "@retry_generator_on_overloaded retries only before streaming starts (no duplicates); bounded by get_max_retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "gptme/llm/llm_anthropic.py:1336",
+    "note": "max_tokens passed to messages.stream"
+   }
+  },
+  {
+   "binding": "Anthropic native compaction (beta compact-2026-09-04)",
+   "file": "gptme/tools/autocompact/native_anthropic.py",
+   "line": 124,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "gptme/llm/llm_anthropic.py:2233",
+    "note": "the prefix is built by _prepare_messages_for_api, which applies apply_cache_control; the compaction request reuses that shape"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "gptme/tools/autocompact/native_anthropic.py:124",
+    "note": "response.usage is never read: top-level input/output are 0 on a compaction response and the billed tokens are in usage.iterations",
+    "fact": "fetch:f14c633a",
+    "finding": "native-compact-cap",
+    "note_ref": "Native compaction usage is never recorded"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "gptme/tools/autocompact/native_anthropic.py:124",
+    "note": "no usage recorded at all for this call, so no cache split either",
+    "note_ref": "Native compaction usage is never recorded"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "gptme/tools/autocompact/native_anthropic.py:136",
+    "note": "stop_reason is never read; a cut-off summary (stop_reason max_tokens, empty content) shows up only as 'no signed block' and the caller falls back",
+    "finding": "native-compact-cap"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "gptme/tools/autocompact/native_anthropic.py:141",
+    "note": "no retry of the same request; on failure the caller runs the generic summarizer instead, which resends the prefix",
+    "finding": "native-compact-cap"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "gptme/tools/autocompact/native_anthropic.py:128",
+    "note": "max_tokens=COMPACT_MAX_TOKENS=1024; the docs say the cap covers the whole call and to allow several thousand tokens",
+    "finding": "native-compact-cap"
+   }
+  },
+  {
+   "binding": "OpenAI-compatible Chat Completions non-streaming chat() (OpenAI, OpenRouter, custom, gptme cloud openai/openrouter backends)",
+   "file": "gptme/llm/llm_openai.py",
+   "line": 1469,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai.py:3505",
+    "note": "apply_cache_control only for openrouter/anthropic/* models; other providers cache automatically",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "gptme/llm/openai_responses.py:977",
+    "note": "input_tokens = prompt_tokens - cache_read - cache_create, then cache fields added back in cost; matches OpenAI prompt_tokens including cached",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "gptme/llm/openai_responses.py:945",
+    "note": "cached_tokens and cache_write_tokens kept as cache_read/cache_creation"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "gptme/llm/llm_openai.py:1535",
+    "note": "choices[0].finish_reason is never read except to word the empty-response error; a length cut-off is returned as complete",
+    "note_ref": "Non-streaming chat paths accept a cut-off answer as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai.py:1309",
+    "note": "@retry_on_openai_error retries identical requests on transient errors; bounded by get_max_retries; quota errors excluded (retry_policy.py:36)"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai.py:1455",
+    "note": "max_tokens sent as max_tokens or max_completion_tokens when set; many one-shot callers pass none and only OpenRouter/gptme get a default (llm/__init__.py:276)"
+   }
+  },
+  {
+   "binding": "OpenAI Responses API non-streaming chat()",
+   "file": "gptme/llm/llm_openai.py",
+   "line": 1371,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "gptme/llm/llm_openai.py:1371",
+    "note": "OpenAI caches prefixes automatically (implicit caching only)",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "gptme/llm/openai_responses.py:977",
+    "note": "shared _extract_usage_token_counts subtracts cached tokens from input_tokens",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "gptme/llm/openai_responses.py:945",
+    "note": "cached_tokens forwarded as cache_read_tokens"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai.py:1374",
+    "note": "status incomplete is detected and logged and usage marked success=False, but the text is still returned as a normal answer",
+    "note_ref": "Non-streaming chat paths accept a cut-off answer as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai.py:1309",
+    "note": "same @retry_on_openai_error decorator"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai.py:1355",
+    "note": "max_output_tokens set when max_tokens is given"
+   }
+  },
+  {
+   "binding": "OpenAI Chat Completions streaming (stream)",
+   "file": "gptme/llm/llm_openai.py",
+   "line": 2220,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai.py:3505",
+    "note": "cache_control only for openrouter/anthropic/*; others automatic",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "gptme/llm/openai_responses.py:977",
+    "note": "shared usage extraction; stream_options include_usage requested at llm_openai.py:2232",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "gptme/llm/openai_responses.py:945",
+    "note": "cache fields forwarded"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai.py:2418",
+    "note": "finish_reason captured and a missing terminal reason raises (line 2494); length handled"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai.py:2087",
+    "note": "retry_generator_on_openai_error retries only before output"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai.py:2195",
+    "note": "max_tokens param set when given"
+   }
+  },
+  {
+   "binding": "OpenAI Responses API streaming (_stream_responses)",
+   "file": "gptme/llm/llm_openai.py",
+   "line": 2001,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "gptme/llm/llm_openai.py:2001",
+    "note": "implicit caching",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "gptme/llm/openai_responses.py:977",
+    "note": "shared extraction",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "gptme/llm/openai_responses.py:945",
+    "note": "cache fields forwarded"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai.py:2028",
+    "note": "incomplete flagged in metadata"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai.py:2087",
+    "note": "stream retry decorator"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai.py:1958",
+    "note": "max_output_tokens set"
+   }
+  },
+  {
+   "binding": "ChatGPT subscription (Codex endpoint) stream",
+   "file": "gptme/llm/llm_openai_subscription.py",
+   "line": 769,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "gptme/llm/llm_openai_subscription.py:559",
+    "note": "Responses-style backend with implicit caching; no marker field in the body",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai_subscription.py:929",
+    "note": "shared _extract_usage_token_counts",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai_subscription.py:936",
+    "note": "cache_read_tokens recorded"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai_subscription.py:923",
+    "note": "response.incomplete sets incomplete in metadata"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai_subscription.py:750",
+    "note": "retries only before the first event is yielded; delay from retry_after"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "gptme/llm/llm_openai_subscription.py:569",
+    "note": "max_output_tokens sent when given"
+   }
+  },
+  {
+   "binding": "Perplexity search through OpenAI SDK (browser tool)",
+   "file": "gptme/tools/_browser_perplexity.py",
+   "line": 68,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "gptme/tools/_browser_perplexity.py:68",
+    "note": "single short system prompt plus query; no repeated prefix worth marking, and sonar/OpenRouter prices no cache write",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "gptme/tools/_browser_perplexity.py:83",
+    "note": "response.usage is not read at all, so this call is in no counter",
+    "note_ref": "Perplexity search calls are not metered",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "gptme/tools/_browser_perplexity.py:83",
+    "note": "nothing recorded",
+    "note_ref": "Perplexity search calls are not metered"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "gptme/tools/_browser_perplexity.py:83",
+    "note": "only msg.content is read; a one-shot search answer cut off is shown as is"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "gptme/tools/_browser_perplexity.py:52",
+    "note": "OpenAI(...) constructed without max_retries, so the SDK default retries apply; the caller then falls back to the next engine on an Error: string"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "gptme/tools/_browser_perplexity.py:68",
+    "note": "no max_tokens sent"
+   }
+  },
+  {
+   "binding": "CI self-heal script (_call_claude, anthropic SDK, two call sites)",
+   "file": "scripts/github_ci_self_heal.py",
+   "line": 151,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "scripts/github_ci_self_heal.py:151",
+    "note": "one-shot CI prompt under the 2,048 minimum cacheable size of the model; no repeated prefix",
+    "fact": "anthropic-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "scripts/github_ci_self_heal.py:151",
+    "note": "usage not used; one call per failed PR in CI, no spend counter exists",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "scripts/github_ci_self_heal.py:151",
+    "note": "no counters",
+    "fact": "anthropic-prompt-caching"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "scripts/github_ci_self_heal.py:156",
+    "note": "stop_reason unread, but a cut-off JSON fails parse_analysis_json and is reported as malformed low-confidence (line 134), so no unsafe patch is applied"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "scripts/github_ci_self_heal.py:150",
+    "note": "anthropic.Anthropic() default SDK retries; no outer retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "scripts/github_ci_self_heal.py:153",
+    "note": "max_tokens 1024 or 2048 per call site, both reach the request"
+   }
+  },
+  {
+   "binding": "Web UI vision assertion helper (OpenRouter chat/completions, e2e tests)",
+   "file": "webui/e2e/helpers/visionAssertCore.ts",
+   "line": 22,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "webui/e2e/helpers/visionAssertCore.ts:22",
+    "note": "opt-in e2e test helper, one image plus claim per call, no shared prefix",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "webui/e2e/helpers/visionAssertCore.ts:22",
+    "note": "test helper; cost is only logged in a doc comment",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "webui/e2e/helpers/visionAssertCore.ts:22",
+    "note": "no counters"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "webui/e2e/helpers/visionAssertCore.ts:22",
+    "note": "verdict is a short JSON; a parse failure fails the assertion"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "webui/e2e/helpers/visionAssertCore.ts:22",
+    "note": "single attempt per assertion"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "webui/e2e/helpers/visionAssertCore.ts:22",
+    "note": "short verdict, not an output-cap concern"
+   }
+  },
+  {
+   "binding": "API key validation ping",
+   "file": "gptme/llm/validate.py",
+   "line": 199,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "sends max_tokens 1 and an empty messages list on purpose to test a key; generates no completion"
+  },
+  {
+   "binding": "OAuth, device-code and key-exchange POSTs (openrouter, grok/openai subscription refresh, gptme cloud auth)",
+   "file": "gptme/llm/llm_gptme.py",
+   "line": 429,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "authentication and token refresh requests, not model calls"
+  },
+  {
+   "binding": "OpenRouter text-to-speech request",
+   "file": "gptme/server/tts_api.py",
+   "line": 115,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "speech synthesis request with no token usage or completion text"
+  },
+  {
+   "binding": "DSPy prompt optimizer and eval harness (dspy.LM)",
+   "file": "gptme/eval/dspy/prompt_optimizer.py",
+   "line": 310,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "opt-in research tooling that goes through litellm; model strings only, no gptme-owned request body"
+  },
+  {
+   "binding": "Local sentence-transformers embeddings",
+   "file": "gptme/lessons/hybrid_matcher.py",
+   "line": 318,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "runs locally, no provider call"
+  },
+  {
+   "binding": "PostHog feedback sink",
+   "file": "gptme/tools/feedback.py",
+   "line": 301,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "telemetry POST, not an LLM call"
+  },
+  {
+   "binding": "Grok subscription via OpenAI client",
+   "file": "gptme/llm/llm_grok_subscription.py",
+   "line": 540,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "builds an OpenAI client that then goes through the Chat Completions rows above"
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "native-compact-cap",
+   "terms": "native compaction,compact-2026-09-04,COMPACT_MAX_TOKENS,max_tokens compaction",
+   "files": [
+    "gptme/tools/autocompact/native_anthropic.py",
+    "gptme/tools/autocompact/resume.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#4227",
+    "pr#4244",
+    "issue#5232",
+    "pr#4225",
+    "pr#4226",
+    "pr#4183",
+    "pr#4237",
+    "pr#4236",
+    "pr#4659",
+    "pr#5243"
+   ],
+   "pr_file_hits": [
+    "#5889"
+   ],
+   "coverage": "issues 353, prs 1500, discussions 27, commits 300, capped=True"
+  },
+  {
+   "finding": "native-compact-usage",
+   "terms": "compaction usage,compaction cost,iterations,native compaction tokens",
+   "files": [
+    "gptme/tools/autocompact/native_anthropic.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#4484",
+    "pr#5358"
+   ],
+   "pr_file_hits": [
+    "#5889"
+   ],
+   "coverage": "issues 353, prs 1500, discussions 27, commits 300, capped=True"
+  },
+  {
+   "finding": "chat-finish-reason",
+   "terms": "finish_reason length,stop_reason max_tokens,truncated summary,truncated morph,non-streaming truncation",
+   "files": [
+    "gptme/llm/llm_anthropic.py",
+    "gptme/llm/llm_openai.py",
+    "gptme/tools/morph.py"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#5852",
+    "#5815",
+    "#5747"
+   ],
+   "coverage": "issues 353, prs 1500, discussions 27, commits 300, capped=True"
+  }
+ ]
+}

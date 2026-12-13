@@ -1,0 +1,2723 @@
+{
+  "v": 1,
+  "unattended": true,
+  "average_call": {
+    "prompt_tokens": 4600,
+    "output_tokens": 600
+  },
+  "kvsig": {
+    "used": false
+  },
+  "findings": [
+    {
+      "id": "claude-no-cache-marks",
+      "rule": "LP-PC-01",
+      "file": "model/claude.go",
+      "line": 129,
+      "saves": "prefill",
+      "severity": "high",
+      "status": "size-unknown",
+      "confirm": "The token size of one store's prompt, tools instruction and skills catalog, compared with the minimum for its model, and cache_read_input_tokens from a second Claude turn after the change.",
+      "problem": "Claude requests carry no cache_control, so nothing in them is ever read from Anthropic's cache. The stable head of the system text (the agent's prompt, the tools instruction, the skills and image catalogs) is joined in one block with text that changes per question (experience entries, retrieved knowledge), so marking the block as it is would not hit either.",
+      "change": "Send the stable head as its own system block with a cache mark, then the per-question experience and knowledge in a second block, and mark the newest history message (or set top-level automatic caching) once the head is split off.",
+      "why": "Anthropic bills a cache read at a fraction of the base input price. A cache helps only when the marked prefix is at least the model's minimum cacheable length and repeats across calls.",
+      "estimate": "not estimated: the size of the stable head depends on each store's prompt and skills and is not in the code",
+      "assumptions": "No share is given (severity default). The default prompt (model/util.go:185, controllers/message_carrier.go:67) is about 20 tokens, below every minimum: 512, 1,024, 2,048 or 4,096 tokens depending on the model (anthropic-prompt-caching, lines 366-371, checked on 2026-12-10). Only stores whose prompt plus skills catalog reaches the minimum gain. History is a sliding window of 2 x memoryLimit messages (object/message.go:479), so once it is full the history prefix changes on every turn. Not posted: the stable head's size is unknown, so no share and no saving is claimed.",
+      "verify": "On the second of two Claude turns a minute apart, for a store whose stable head is above the model's minimum, usage.cache_read_input_tokens is about the head's size; it is 0 today.",
+      "quote": "messageParams := anthropic.MessageNewParams{",
+      "tokens_per_1k": {}
+    }
+  ],
+  "notes": [
+    {
+      "title": "Claude sends every earlier turn as an assistant message",
+      "file": "model/claude.go",
+      "line": 125,
+      "problem": "History arrives newest first (object/message.go:479) and the loop reverses it, then wraps every message as an assistant turn whatever its Author. The user's earlier questions reach Claude as if Claude had written them, and the whole history collapses into one assistant turn before the new question. The result is one long run of assistant turns followed by the new question.",
+      "change": "Map Author \"AI\" to assistant and every other author to user, as model/openai_util.go:119-124 does and as PR #1953 did for the Alibaba adapter.",
+      "why": "Follow-up questions lose their context: the model cannot see which earlier text was the user's question and which was its own answer.",
+      "verify": "Log the request of a two-turn chat through the Claude adapter: the first question must carry role user and the first answer role assistant.",
+      "quote": "messages = append(messages, anthropic.NewAssistantMessage(anthropic.NewTextBlock(historyMessage.Text)))"
+    },
+    {
+      "title": "Claude replies stop at the first line that is a bare code fence",
+      "file": "model/claude.go",
+      "line": 133,
+      "problem": "The request sets the stop sequence \"```\" followed by a newline. That string is the closing fence of any code block that is followed by a newline, and the opening fence of a block with no language tag (a fence with a language, such as ```go, does not match). Claude stops generating there and everything after it is lost, including the follow-up question suggestions and the chat title the app asks for at the end of the answer (carrier/suggestion.go:44-60, carrier/title.go:46-52).",
+      "change": "Remove the stop sequence from the chat request. If one caller needs it, pass it only for that caller.",
+      "why": "Any Claude answer with a closed code block followed by more text, or with a fence without a language tag, is cut short and saved as complete (see the stop_reason note).",
+      "verify": "Ask a Claude store for two fenced code blocks with a sentence between them: the sentence, the second block and the suggestions must appear.",
+      "rule": "LP-GE-12",
+      "severity": "high",
+      "quote": "StopSequences: []string{\"```\\n\"},"
+    },
+    {
+      "title": "Claude stop_reason is never read, so cut-off replies are saved as complete",
+      "file": "model/claude.go",
+      "line": 184,
+      "problem": "On the message_delta event the handler reads only the output token count. stop_reason and stop_sequence, which Anthropic sends on that event (streaming page, fetch:ddd2c5ce line 165, checked on 2026-12-11) and which say stop_sequence or max_tokens for a cut-off reply (fetch:e70d846b lines 48-49, checked on 2026-12-11), are never read, so a reply cut by the stop sequence above or by max_tokens is stored and shown as a finished answer.",
+      "change": "Read stop_reason on the message_delta event and mark the answer as incomplete (or show a notice) when it is max_tokens or an unexpected stop_sequence.",
+      "verify": "With the stop sequence still in place, a reply that hits it must be flagged instead of saved as complete.",
+      "rule": "LP-GE-12",
+      "severity": "high",
+      "quote": "modelResult.ResponseTokenCount = outputTokens"
+    },
+    {
+      "title": "The OpenAI-compatible API reports finish_reason stop for every reply",
+      "file": "controllers/openai_writer.go",
+      "line": 161,
+      "problem": "Both the streamed and the JSON responses hard-code finish_reason stop, so an API client cannot tell a cut-off reply from a complete one.",
+      "change": "Pass the provider's stop reason through to the response instead of a constant.",
+      "verify": "Force a short max_tokens on a Claude model through the API and check the finish_reason in the response.",
+      "rule": "LP-GE-12",
+      "severity": "medium",
+      "quote": "FinishReason: openai.FinishReasonStop,"
+    },
+    {
+      "title": "Cached input tokens are counted and priced at the full input rate on OpenAI Responses",
+      "file": "model/openai.go",
+      "line": 527,
+      "problem": "PromptTokenCount is the provider's input_tokens, which includes cached tokens, and the price is computed on all of it at the full input rate. cached_tokens is never read. The price is what AddTransactionForMessage charges the user's balance (object/transaction.go:88), so cache hits are overcharged to users.",
+      "change": "Read input_tokens_details.cached_tokens and price it at the cached-input rate, with the rest at the full rate.",
+      "verify": "For one cached Responses call, compare the app's recorded price with the provider's bill for the cached share.",
+      "rule": "LP-GE-11",
+      "severity": "high",
+      "quote": "modelResult.PromptTokenCount = int(variant.Response.Usage.InputTokens)"
+    },
+    {
+      "title": "Mistral adds the question's character count to the prompt token count",
+      "file": "model/mistral.go",
+      "line": 109,
+      "problem": "After pricing from the token count, the adapter adds len(question), which is the byte length of the question, to PromptTokenCount. The meter then counts the prompt twice, once as tokens and once as bytes.",
+      "change": "Remove the line, or count tokens once if the Mistral usage block is not returned.",
+      "verify": "Run one Mistral call with a known prompt and compare the recorded prompt count with the token count of the prompt.",
+      "quote": "modelResult.PromptTokenCount += len(question)"
+    },
+    {
+      "title": "Default model id gpt-3.5-turbo is retired",
+      "file": "model/openrouter.go",
+      "line": 162,
+      "problem": "When no OpenRouter model is set, the adapter uses openrouter.Gpt35Turbo, and the OpenAI-compatible local path falls back to gpt-3.5-turbo for a custom model with no compatible provider (model/local.go:261). The OpenAI deprecations page lists gpt-3.5-turbo as shut down on 2026-10-23 with replacement gpt-5.6-terra (checked on 2026-12-10).",
+      "change": "Change both defaults to a current model id and reject an empty model with a clear error.",
+      "verify": "Create an OpenRouter provider with no model and check that the request names a model the provider still serves.",
+      "rule": "LP-GE-13",
+      "severity": "medium",
+      "quote": "model = openrouter.Gpt35Turbo"
+    },
+    {
+      "title": "Gemini adapter drops the system prompt, knowledge and sampling settings",
+      "file": "model/gemini.go",
+      "line": 342,
+      "problem": "GenaiRawMessagesToMessages receives only the question and history. The prompt, the knowledge chunks, and temperature and topP are never sent, so Gemini answers ignore the agent's prompt and the retrieved knowledge while the embedding search still runs.",
+      "change": "Pass the joined system text as the system instruction and set the sampling fields, as the Claude adapter does.",
+      "why": "The issue was closed as fixed on 2026-04-15 (#2119, by a maintainer's comment), and the proposed change in #2120 was closed without merge; this commit still drops the fields.",
+      "verify": "Ask a Gemini provider a question that only the store prompt can answer, and check that the prompt reaches the request body.",
+      "known": {
+        "kind": "reported",
+        "url": "https://github.com/the-open-agent/openagent/issues/2119",
+        "note": "Closed as fixed on 2026-04-15 by the maintainer, but the Gemini adapter at this commit still does not send the prompt, knowledge or sampling settings."
+      },
+      "quote": "messages := GenaiRawMessagesToMessages(question, history)"
+    },
+    {
+      "title": "OpenRouter adapter drops the prompt, history and knowledge",
+      "file": "model/openrouter.go",
+      "line": 196,
+      "problem": "The request sends a fixed system line (\"You are a helpful assistant.\") and the question only. The agent's prompt, earlier turns and knowledge never reach the model.",
+      "change": "Send the system text and the history as the other adapters do.",
+      "verify": "Send a question that depends on earlier turns through an OpenRouter provider and check the request body.",
+      "known": {
+        "kind": "reported",
+        "url": "https://github.com/the-open-agent/openagent/issues/1325",
+        "note": "Issue 1325 (closed) lists OpenRouter among the providers that ignore prompt, history and knowledge."
+      },
+      "quote": "Messages: []openrouter.ChatCompletionMessage{"
+    },
+    {
+      "title": "Claude adapter ignores MCP tools",
+      "file": "model/claude.go",
+      "line": 91,
+      "problem": "The toolSession argument is never used, so Claude never receives the store's tools, although the tool loop runs for it. The same holds for Gemini, Mistral, Cohere, Hugging Face and Bedrock.",
+      "change": "Either send the tools in the Messages request and read tool_use blocks, or refuse tool-enabled stores for these providers with a clear error.",
+      "verify": "Attach a built-in tool to a store on a Claude provider and check that a tool_use block is produced.",
+      "quote": "func (p *ClaudeModelProvider) QueryText(question string, writer io.Writer, history []*RawMessage, prompt string, knowledgeMessages []*RawMessage, toolSession *ToolSession, lang string) (*ModelResult, error) {"
+    },
+    {
+      "title": "Embedding retries repeat a failing request ten times",
+      "file": "object/vector_embedding.go",
+      "line": 302,
+      "problem": "queryVectorSafe retries every embedding error up to ten times with a growing timeout. A bad key or unknown model is retried ten times before it fails. Embedding requests that fail consume no tokens, so the cost is time and request count, not tokens.",
+      "change": "Retry only transient errors (timeouts, 429, 5xx) and fail fast on 4xx.",
+      "verify": "Point an embedding provider at a wrong key and count the requests the app sends.",
+      "quote": "for i := 0; i < 10; i++ {"
+    },
+    {
+      "title": "Tool loop has no round limit",
+      "file": "model/mcp.go",
+      "line": 193,
+      "problem": "The tool-calling loop runs while the model keeps returning tool calls, with no maximum number of rounds, so a model that keeps calling tools runs until the provider or the request times out.",
+      "change": "Add a round limit (for example 8) and return a clear error or the last text when it is reached.",
+      "verify": "Give a store a tool whose result always asks for another call, and check that the request stops after the limit.",
+      "quote": "for len(toolCalls) > 0 {"
+    },
+    {
+      "title": "The tool loop keeps only the last round's tokens and price",
+      "file": "model/mcp.go",
+      "line": 233,
+      "problem": "QueryTextWithTools assigns each round's result to the same modelResult (model/mcp.go:181, 233, 247) and returns the last one. The controller stores its TotalTokenCount and TotalPrice on the message (controllers/message_answer.go:551-552) and charges that price to the user's balance (object/transaction.go:88). A turn with N tool rounds makes N+1 calls but records and bills only the final call. The OpenAI-compatible API (controllers/openai_api.go:157) and GetAnswerWithTool (object/message_tool.go:91) use the same loop.",
+      "change": "Add each round's prompt, response and total tokens and its price to a running total, as message_carrier.go:201-203 already does for the carrier call, and return the total.",
+      "why": "The token count and the charge for a tool-using turn leave out every model call before the last one.",
+      "verify": "Run a turn that makes two tool calls in separate rounds: the stored TokenCount must equal the sum of the three calls' provider usage.",
+      "rule": "LP-GE-11",
+      "severity": "high",
+      "quote": "modelResult, err = p.QueryText(question, writer, history, prompt, knowledgeMessages, toolSession, lang)"
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "OpenAI Responses streaming chat (Chat models, incl. reasoning and web search)",
+      "file": "model/openai.go",
+      "line": 454,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/openai.go:426-436",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Responses caching is automatic for supported models, so no marker is sent or needed. Fact: openai-prompt-caching says caching is enabled by default)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "model/openai.go:527",
+        "note": "PromptTokenCount = Usage.InputTokens, which includes the cached tokens (fact example: 12000 total = 4000 cached + 7000 written + 1000 ordinary). Cache reads are counted, but all input is priced at the full rate (see the metering note).",
+        "fact": "openai-prompt-caching",
+        "note_ref": "Cached input tokens are counted and priced at the full input rate on OpenAI Responses"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/openai.go:525-531",
+        "note": "input_tokens_details.cached_tokens and cache_write_tokens are not read anywhere in the app."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/openai.go:525-531",
+        "note": "Response status (incomplete, max_output_tokens) is not read; only usage is taken from the completed event."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai.go:426-436",
+        "note": "No max_output_tokens is sent; the provider default applies."
+      },
+      "note_ref": "Cached input tokens are counted and priced at the full input rate on OpenAI Responses"
+    },
+    {
+      "binding": "OpenAI Completions (legacy Completion models)",
+      "file": "model/openai.go",
+      "line": 589,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/openai.go:589-596",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Legacy completions; no cache field sent)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "model/openai.go:629-631",
+        "note": "Usage is read only when finish_reason is stop; the counts are the provider's prompt_tokens, which include cached tokens.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/openai.go:629-631",
+        "note": "cached_tokens is not read."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/openai.go:627-636",
+        "note": "finish_reason is read, but a length stop is not an error: the code falls back to a local estimate and the cut-off text is returned as the answer."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai.go:589-596",
+        "note": "No max_tokens sent."
+      }
+    },
+    {
+      "binding": "OpenAI image generation (Images.Generate, gpt-image models)",
+      "file": "model/openai.go",
+      "line": 567,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/openai.go:567",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Image request; no prompt cache)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "model/openai.go:580-586",
+        "note": "n.a.: the usage counters are not used for this call path (Priced per image (ImageCount), not per token)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "model/openai.go:567",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: No cache breakdown for images)."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "model/openai.go:567",
+        "note": "n.a.: the call path is not a text reply that can be cut off (No stop reason for image generation)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "model/openai_util.go:154",
+        "note": "No retry in this call path; the chat controller retry above is the only one."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "model/openai.go:567",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (Not a token generation)."
+      }
+    },
+    {
+      "binding": "Claude Messages streaming chat (ClaudeModelProvider.QueryText)",
+      "file": "model/claude.go",
+      "line": 146,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "model/claude.go:129-135",
+        "note": "No cache_control at the top level or on any block. The stable system block (claude.go:114-120) and the earlier turns (claude.go:123-126) are sent unmarked. Fact: anthropic-prompt-caching says caching happens only at marks or with top-level automatic caching.",
+        "fact": "anthropic-prompt-caching",
+        "finding": "claude-no-cache-marks"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/claude.go:167-168",
+        "note": "PromptTokenCount is input_tokens only. cache_read_input_tokens and cache_creation_input_tokens are not read. Zero today because no marks are sent; the count becomes an undercount once marks are added. Fact: input_tokens excludes cache reads and writes.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/claude.go:167-168",
+        "note": "cache_read_input_tokens and cache_creation_input_tokens are not read."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/claude.go:182-184",
+        "note": "Only Usage.OutputTokens is read from message_delta; stop_reason is never read. The stop sequence at claude.go:133 ends replies at the first bare code fence. Anthropic sends stop_reason on message_delta (fetch:ddd2c5ce, checked 2026-12-11).",
+        "note_ref": "Claude stop_reason is never read, so cut-off replies are saved as complete",
+        "fact": "fetch:ddd2c5ce"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "model/claude.go:111",
+        "note": "max_tokens = getMaxOutputTokens(subType), 128000 (64000 for Haiku 4.5): a real cap the provider enforces. Whether it equals each model's limit was not re-checked in review. The toolSession argument is ignored, so Claude never receives MCP tools."
+      },
+      "note_ref": "Claude replies stop at the first closing code fence"
+    },
+    {
+      "binding": "Gemini GenerateContent (text chat)",
+      "file": "model/gemini.go",
+      "line": 351,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/gemini.go:351",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (No cached content is created or referenced. The Gemini cache facts are not usable in the store (NOT PROOF), so only the code was read)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "model/gemini.go:337-390",
+        "note": "n.a.: the usage counters are not used for this call path (Prompt count from CountTokens (gemini.go:337, 390); response count from Candidates[0].TokenCount (gemini.go:389). Not a usage block)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "model/gemini.go:337-390",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: No cache breakdown read)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/gemini.go:384-389",
+        "note": "Candidates[0].FinishReason is not read (fact not usable, NOT PROOF; the code is read directly)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/gemini.go:351",
+        "note": "No max output tokens are sent for text (generateConfig is nil unless an image preview model)."
+      },
+      "note_ref": "Gemini adapter drops the system prompt, knowledge and sampling settings"
+    },
+    {
+      "binding": "Gemini Imagen image generation (queryImagen)",
+      "file": "model/gemini.go",
+      "line": 247,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/gemini.go:247",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Image request)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "model/gemini.go:247",
+        "note": "n.a.: the usage counters are not used for this call path (Image request)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "model/gemini.go:247",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: Image request)."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "model/gemini.go:247",
+        "note": "n.a.: the call path is not a text reply that can be cut off (Image request)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "model/openai_util.go:154",
+        "note": "No retry in this call path; the chat controller retry above is the only one."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "model/gemini.go:247",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (Image request)."
+      }
+    },
+    {
+      "binding": "Gemini embeddings (EmbedContent)",
+      "file": "embedding/gemini.go",
+      "line": 72,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "embedding/gemini.go:72",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Embeddings have no cache mark)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "embedding/gemini.go:77",
+        "note": "n.a.: the usage counters are not used for this call path (TokenCount is hard-coded to 0, so the embedding cost is never metered. Not a cache question)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "embedding/gemini.go:77",
+        "note": "n.a.: No cache breakdown for embeddings."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "embedding/gemini.go:72",
+        "note": "n.a.: the call path is not a text reply that can be cut off (No stop reason for embeddings)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "object/vector_embedding.go:302",
+        "note": "queryVectorSafe retries the same embedding request up to 10 times, each with a timeout of 30 + 2 x attempt seconds (vector_embedding.go:292-302). Not the chat controller retry."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "embedding/gemini.go:72",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (No output tokens)."
+      }
+    },
+    {
+      "binding": "OpenAI-compatible chat via LocalModelProvider (Local, Ollama, Azure, Custom, OpenAI Compatible)",
+      "file": "model/local.go",
+      "line": 327,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/local.go:317-327",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (No cache field is sent; hosts that cache automatically need none)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Prompt tokens are counted locally with tiktoken (OpenaiNumTokensFromMessages). The provider's usage block is never read on this path, so cached counts cannot be seen. Fact: usage.input_tokens_details.cached_tokens exists.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "cached_tokens is not read; output count is a local estimate (local.go:432-436)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/local.go:327-427",
+        "note": "finish_reason is never read in the stream loop; a length stop is saved as complete."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai_util.go:154-172",
+        "note": "No max_tokens or max_completion_tokens is sent; only a 4096 cap for two vision preview ids (line 170). The provider default applies."
+      },
+      "note_ref": "Claude stop_reason is never read, so cut-off replies are saved as complete"
+    },
+    {
+      "binding": "Local completion-model branch (legacy CreateCompletionStream)",
+      "file": "model/local.go",
+      "line": 471,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/local.go:471",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Legacy completions)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/local.go:485-500",
+        "note": "The usage is estimated with getDefaultModelResult (tiktoken), not read from the provider.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "model/local.go:471",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: Estimate only)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/local.go:471-500",
+        "note": "finish_reason is never read."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/local.go:471-476",
+        "note": "No max_tokens sent."
+      }
+    },
+    {
+      "binding": "Local image generation (CreateImage, DALL-E 3 hard-coded)",
+      "file": "model/local.go",
+      "line": 454,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/local.go:454",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Image request)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "model/local.go:454",
+        "note": "n.a.: the usage counters are not used for this call path (Priced per image)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "model/local.go:454",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: Image request)."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "model/local.go:454",
+        "note": "n.a.: the call path is not a text reply that can be cut off (Image request)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "model/openai_util.go:154",
+        "note": "No retry in this call path; the chat controller retry above is the only one."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "model/local.go:454",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (Image request)."
+      }
+    },
+    {
+      "binding": "DeepSeek wrapper (fixed base URL, reasoning)",
+      "file": "model/deepseek.go",
+      "line": 91,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/deepseek.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Delegates to LocalModelProvider (model/local.go:226); no cache field is sent there)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Prompt tokens are counted locally with tiktoken and the provider's usage block is not read on this path. Fact: usage fields are the provider's own. Prices are cache-miss rates (deepseek.go:45-46 says hits are billed far lower), so a cache hit is charged at the full input price (deepseek.go:68-70).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Cached-input counts are never read. Prices are cache-miss rates (deepseek.go:45-46 says hits are billed far lower), so a cache hit is charged at the full input price (deepseek.go:68-70)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/local.go:327-427",
+        "note": "finish_reason is never read in the stream loop; a length stop is saved as a complete reply."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai_util.go:154-172",
+        "note": "No max_tokens or max_completion_tokens is sent; only a 4096 cap for two vision preview ids (line 170). The provider default applies."
+      }
+    },
+    {
+      "binding": "Grok (xAI) wrapper",
+      "file": "model/grok.go",
+      "line": 113,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/grok.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Delegates to LocalModelProvider (model/local.go:226); no cache field is sent there)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Prompt tokens are counted locally with tiktoken and the provider's usage block is not read on this path. Fact: usage fields are the provider's own.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Cached-input counts are never read. "
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/local.go:327-427",
+        "note": "finish_reason is never read in the stream loop; a length stop is saved as a complete reply."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai_util.go:154-172",
+        "note": "No max_tokens or max_completion_tokens is sent; only a 4096 cap for two vision preview ids (line 170). The provider default applies."
+      }
+    },
+    {
+      "binding": "Moonshot / Kimi wrapper (incl. Kimi Coding SSE fix)",
+      "file": "model/moonshot.go",
+      "line": 215,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/moonshot.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Delegates to LocalModelProvider (model/local.go:226); no cache field is sent there)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Prompt tokens are counted locally with tiktoken and the provider's usage block is not read on this path. Fact: usage fields are the provider's own. Priced at the cache-miss input rate for every call (moonshot.go:171).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Cached-input counts are never read. Priced at the cache-miss input rate for every call (moonshot.go:171)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/local.go:327-427",
+        "note": "finish_reason is never read in the stream loop; a length stop is saved as a complete reply."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai_util.go:154-172",
+        "note": "No max_tokens or max_completion_tokens is sent; only a 4096 cap for two vision preview ids (line 170). The provider default applies."
+      }
+    },
+    {
+      "binding": "SiliconFlow wrapper",
+      "file": "model/silicon_flow.go",
+      "line": 107,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/silicon_flow.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Delegates to LocalModelProvider (model/local.go:226); no cache field is sent there)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Prompt tokens are counted locally with tiktoken and the provider's usage block is not read on this path. Fact: usage fields are the provider's own.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Cached-input counts are never read. "
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/local.go:327-427",
+        "note": "finish_reason is never read in the stream loop; a length stop is saved as a complete reply."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai_util.go:154-172",
+        "note": "No max_tokens or max_completion_tokens is sent; only a 4096 cap for two vision preview ids (line 170). The provider default applies."
+      }
+    },
+    {
+      "binding": "MiniMax chat wrapper",
+      "file": "model/minimax.go",
+      "line": 98,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/minimax.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Delegates to LocalModelProvider (model/local.go:226); no cache field is sent there)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Prompt tokens are counted locally with tiktoken and the provider's usage block is not read on this path. Fact: usage fields are the provider's own.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Cached-input counts are never read. "
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/local.go:327-427",
+        "note": "finish_reason is never read in the stream loop; a length stop is saved as a complete reply."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai_util.go:154-172",
+        "note": "No max_tokens or max_completion_tokens is sent; only a 4096 cap for two vision preview ids (line 170). The provider default applies."
+      }
+    },
+    {
+      "binding": "Yi wrapper",
+      "file": "model/yi.go",
+      "line": 84,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/yi.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Delegates to LocalModelProvider (model/local.go:226); no cache field is sent there)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Prompt tokens are counted locally with tiktoken and the provider's usage block is not read on this path. Fact: usage fields are the provider's own.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Cached-input counts are never read. "
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/local.go:327-427",
+        "note": "finish_reason is never read in the stream loop; a length stop is saved as a complete reply."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai_util.go:154-172",
+        "note": "No max_tokens or max_completion_tokens is sent; only a 4096 cap for two vision preview ids (line 170). The provider default applies."
+      }
+    },
+    {
+      "binding": "StepFun wrapper",
+      "file": "model/stepfun.go",
+      "line": 84,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/stepfun.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Delegates to LocalModelProvider (model/local.go:226); no cache field is sent there)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Prompt tokens are counted locally with tiktoken and the provider's usage block is not read on this path. Fact: usage fields are the provider's own. StepFun cache hits are billed at about 20% (stepfun.go:43); the app charges the full rate.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Cached-input counts are never read. StepFun cache hits are billed at about 20% (stepfun.go:43); the app charges the full rate."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/local.go:327-427",
+        "note": "finish_reason is never read in the stream loop; a length stop is saved as a complete reply."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai_util.go:154-172",
+        "note": "No max_tokens or max_completion_tokens is sent; only a 4096 cap for two vision preview ids (line 170). The provider default applies."
+      }
+    },
+    {
+      "binding": "Writer wrapper",
+      "file": "model/writer.go",
+      "line": 86,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/writer.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Delegates to LocalModelProvider (model/local.go:226); no cache field is sent there)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Prompt tokens are counted locally with tiktoken and the provider's usage block is not read on this path. Fact: usage fields are the provider's own.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Cached-input counts are never read. "
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/local.go:327-427",
+        "note": "finish_reason is never read in the stream loop; a length stop is saved as a complete reply."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai_util.go:154-172",
+        "note": "No max_tokens or max_completion_tokens is sent; only a 4096 cap for two vision preview ids (line 170). The provider default applies."
+      }
+    },
+    {
+      "binding": "Baichuan wrapper",
+      "file": "model/baichuan.go",
+      "line": 84,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/baichuan.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Delegates to LocalModelProvider (model/local.go:226); no cache field is sent there)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Prompt tokens are counted locally with tiktoken and the provider's usage block is not read on this path. Fact: usage fields are the provider's own.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Cached-input counts are never read. "
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/local.go:327-427",
+        "note": "finish_reason is never read in the stream loop; a length stop is saved as a complete reply."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai_util.go:154-172",
+        "note": "No max_tokens or max_completion_tokens is sent; only a 4096 cap for two vision preview ids (line 170). The provider default applies."
+      }
+    },
+    {
+      "binding": "ChatGLM wrapper",
+      "file": "model/chatglm.go",
+      "line": 119,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/chatglm.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Delegates to LocalModelProvider (model/local.go:226); no cache field is sent there)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Prompt tokens are counted locally with tiktoken and the provider's usage block is not read on this path. Fact: usage fields are the provider's own.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Cached-input counts are never read. "
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/local.go:327-427",
+        "note": "finish_reason is never read in the stream loop; a length stop is saved as a complete reply."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai_util.go:154-172",
+        "note": "No max_tokens or max_completion_tokens is sent; only a 4096 cap for two vision preview ids (line 170). The provider default applies."
+      }
+    },
+    {
+      "binding": "iFlytek wrapper",
+      "file": "model/iflytek.go",
+      "line": 177,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/iflytek.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Delegates to LocalModelProvider (model/local.go:226); no cache field is sent there)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Prompt tokens are counted locally with tiktoken and the provider's usage block is not read on this path. Fact: usage fields are the provider's own.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Cached-input counts are never read. "
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/local.go:327-427",
+        "note": "finish_reason is never read in the stream loop; a length stop is saved as a complete reply."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai_util.go:154-172",
+        "note": "No max_tokens or max_completion_tokens is sent; only a 4096 cap for two vision preview ids (line 170). The provider default applies."
+      }
+    },
+    {
+      "binding": "Tencent Cloud wrapper",
+      "file": "model/tencentcloud.go",
+      "line": 75,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/tencentcloud.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Delegates to LocalModelProvider (model/local.go:226); no cache field is sent there)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Prompt tokens are counted locally with tiktoken and the provider's usage block is not read on this path. Fact: usage fields are the provider's own.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Cached-input counts are never read. "
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/local.go:327-427",
+        "note": "finish_reason is never read in the stream loop; a length stop is saved as a complete reply."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai_util.go:154-172",
+        "note": "No max_tokens or max_completion_tokens is sent; only a 4096 cap for two vision preview ids (line 170). The provider default applies."
+      }
+    },
+    {
+      "binding": "Baidu Cloud chat wrapper",
+      "file": "model/baiducloud.go",
+      "line": 273,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/baiducloud.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Delegates to LocalModelProvider (model/local.go:226); no cache field is sent there)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Prompt tokens are counted locally with tiktoken and the provider's usage block is not read on this path. Fact: usage fields are the provider's own.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Cached-input counts are never read. "
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/local.go:327-427",
+        "note": "finish_reason is never read in the stream loop; a length stop is saved as a complete reply."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai_util.go:154-172",
+        "note": "No max_tokens or max_completion_tokens is sent; only a 4096 cap for two vision preview ids (line 170). The provider default applies."
+      }
+    },
+    {
+      "binding": "Alibaba Cloud Qwen multimodal wrapper (routes to the local path)",
+      "file": "model/alibabacloud.go",
+      "line": 407,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/alibabacloud.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Delegates to LocalModelProvider (model/local.go:226); no cache field is sent there)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Prompt tokens are counted locally with tiktoken and the provider's usage block is not read on this path. Fact: usage fields are the provider's own.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "model/local.go:295-301",
+        "note": "Cached-input counts are never read. "
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/local.go:327-427",
+        "note": "finish_reason is never read in the stream loop; a length stop is saved as a complete reply."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/openai_util.go:154-172",
+        "note": "No max_tokens or max_completion_tokens is sent; only a 4096 cap for two vision preview ids (line 170). The provider default applies."
+      }
+    },
+    {
+      "binding": "Volcengine Ark chat stream (CreateChatCompletionStream)",
+      "file": "model/volcengine.go",
+      "line": 306,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/volcengine.go:289-306",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (No cache field sent)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "model/volcengine.go:320-323",
+        "note": "n.a.: the usage counters are not used for this call path (Usage is summed across chunks with IncludeUsage. No Volcengine fact in the store, so the cache question is not checked (NOT PROOF))."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "model/volcengine.go:320-323",
+        "note": "n.a.: Cache fields not checked for lack of a fact."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/volcengine.go:306-330",
+        "note": "finish_reason is not read."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/volcengine.go:289-306",
+        "note": "No max_tokens sent."
+      }
+    },
+    {
+      "binding": "Alibaba DashScope text completion (CreateCompletion)",
+      "file": "model/alibabacloud.go",
+      "line": 465,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/alibabacloud.go:465",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (No cache field sent in this path)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "model/alibabacloud.go:476-478",
+        "note": "n.a.: the usage counters are not used for this call path (Usage read as InputTokens/OutputTokens. No Alibaba fact in the store (NOT PROOF))."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "model/alibabacloud.go:476-478",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: No Alibaba cache fact checked)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/alibabacloud.go:465-480",
+        "note": "The response's finish reason is not read in app code."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/alibabacloud.go:440-465",
+        "note": "No max tokens set on the DashScope request."
+      }
+    },
+    {
+      "binding": "Mistral chat (client.Chat, non-streaming)",
+      "file": "model/mistral.go",
+      "line": 87,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/mistral.go:87",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (No cache field sent)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "model/mistral.go:109",
+        "note": "n.a.: the usage counters are not used for this call path (Metered by getDefaultModelResult and then adds len(question) on top (mistral.go:109))."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "model/mistral.go:87",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: No cache breakdown)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/mistral.go:86-112",
+        "note": "Finish reason is not read."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/mistral.go:87",
+        "note": "No max_tokens sent."
+      },
+      "note_ref": "Mistral adds the question's character count to the prompt token count"
+    },
+    {
+      "binding": "Cohere chat (client.Chat)",
+      "file": "model/cohere.go",
+      "line": 136,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/cohere.go:136",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (No cache field sent (Cohere caching not checked: no fact))."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "model/cohere.go:157",
+        "note": "n.a.: the usage counters are not used for this call path (Usage is estimated with getDefaultModelResult, not read from the provider)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "model/cohere.go:157",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: Estimate only)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/cohere.go:136-160",
+        "note": "Finish reason is not read."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "model/cohere.go:142",
+        "note": "MaxTokens is set to the model's context length, which is larger than any output limit, so it caps nothing."
+      }
+    },
+    {
+      "binding": "Hugging Face text generation (TextGeneration)",
+      "file": "model/huggingface.go",
+      "line": 69,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/huggingface.go:69",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (No cache field sent)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "model/huggingface.go:90",
+        "note": "n.a.: the usage counters are not used for this call path (Estimated with getDefaultModelResult)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "model/huggingface.go:69",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: No cache breakdown)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/huggingface.go:69-90",
+        "note": "No stop reason read; the reply is split at the first newline (line 86)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "model/huggingface.go:69-76",
+        "note": "Only temperature is sent in Parameters; no cap."
+      }
+    },
+    {
+      "binding": "Amazon Bedrock InvokeModel (legacy prompt body)",
+      "file": "model/amazon_bedrock.go",
+      "line": 153,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/amazon_bedrock.go:123-135",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (No cachePoint or cache_control is sent; the body is the legacy prompt format. Fact: bedrock-prompt-caching documents Converse cachePoint and Messages cache_control, neither used here)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "model/amazon_bedrock.go:174",
+        "note": "n.a.: the usage counters are not used for this call path (Estimated with getDefaultModelResult)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "model/amazon_bedrock.go:174",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: No cache breakdown)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/amazon_bedrock.go:153-175",
+        "note": "No stop reason read; only result.Generation is used."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "model/amazon_bedrock.go:135",
+        "note": "max_tokens is set to the context length (getContextLength), which is far above a real output cap."
+      }
+    },
+    {
+      "binding": "OpenRouter chat stream (client.CreateChatCompletionStream)",
+      "file": "model/openrouter.go",
+      "line": 192,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/openrouter.go:192",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (No cache field sent)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "model/openrouter.go:248",
+        "note": "n.a.: the usage counters are not used for this call path (Estimated with getDefaultModelResult; provider usage not read)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "model/openrouter.go:248",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: Estimate only)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/openrouter.go:192-230",
+        "note": "Finish reason is not read."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "model/openrouter.go:209",
+        "note": "MaxTokens = context length minus the question's tokens: the cap is the rest of the window, so it caps nothing."
+      },
+      "note_ref": "OpenRouter adapter drops the prompt, history and knowledge"
+    },
+    {
+      "binding": "OpenCode server session (SSE, prompt_async)",
+      "file": "model/opencode.go",
+      "line": 67,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/opencode.go:67",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (OpenCode holds its own session)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "model/opencode.go:238-330",
+        "note": "n.a.: the usage counters are not used for this call path (Tokens read from step-finish events; no provider usage fields for caching)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "model/opencode.go:238-330",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: No cache fields)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/opencode.go:238-330",
+        "note": "No stop reason read."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "model/opencode.go:67-140",
+        "note": "No retry in this path."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "model/opencode.go:67",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (Not set by the app)."
+      }
+    },
+    {
+      "binding": "Local / OpenAI / Azure / Custom embeddings (CreateEmbeddings)",
+      "file": "embedding/local.go",
+      "line": 124,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "embedding/local.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Embeddings have no cache mark)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "embedding/local.go",
+        "note": "n.a.: the usage counters are not used for this call path (Embedding tokens come from the provider's usage block; cache fields do not apply)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "embedding/local.go",
+        "note": "n.a.: No cache breakdown for embeddings."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "embedding/local.go",
+        "note": "n.a.: the call path is not a text reply that can be cut off (No stop reason for embeddings)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "object/vector_embedding.go:302",
+        "note": "queryVectorSafe retries the same embedding request up to 10 times, each with a timeout of 30 + 2 x attempt seconds (vector_embedding.go:292-302). Not the chat controller retry."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "embedding/local.go",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (No output tokens)."
+      }
+    },
+    {
+      "binding": "Jina embeddings",
+      "file": "embedding/jina.go",
+      "line": 85,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "embedding/jina.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Embeddings have no cache mark)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "embedding/jina.go",
+        "note": "n.a.: the usage counters are not used for this call path (Embedding tokens come from the provider's usage block; cache fields do not apply)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "embedding/jina.go",
+        "note": "n.a.: No cache breakdown for embeddings."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "embedding/jina.go",
+        "note": "n.a.: the call path is not a text reply that can be cut off (No stop reason for embeddings)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "object/vector_embedding.go:302",
+        "note": "queryVectorSafe retries the same embedding request up to 10 times, each with a timeout of 30 + 2 x attempt seconds (vector_embedding.go:292-302). Not the chat controller retry."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "embedding/jina.go",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (No output tokens)."
+      }
+    },
+    {
+      "binding": "Cohere embeddings",
+      "file": "embedding/cohere.go",
+      "line": 57,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "embedding/cohere.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Embeddings have no cache mark)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "embedding/cohere.go",
+        "note": "n.a.: the usage counters are not used for this call path (Embedding tokens come from the provider's usage block; cache fields do not apply)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "embedding/cohere.go",
+        "note": "n.a.: No cache breakdown for embeddings."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "embedding/cohere.go",
+        "note": "n.a.: the call path is not a text reply that can be cut off (No stop reason for embeddings)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "object/vector_embedding.go:302",
+        "note": "queryVectorSafe retries the same embedding request up to 10 times, each with a timeout of 30 + 2 x attempt seconds (vector_embedding.go:292-302). Not the chat controller retry."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "embedding/cohere.go",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (No output tokens)."
+      }
+    },
+    {
+      "binding": "MiniMax embeddings",
+      "file": "embedding/minimax.go",
+      "line": 92,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "embedding/minimax.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Embeddings have no cache mark)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "embedding/minimax.go",
+        "note": "n.a.: the usage counters are not used for this call path (Embedding tokens come from the provider's usage block; cache fields do not apply)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "embedding/minimax.go",
+        "note": "n.a.: No cache breakdown for embeddings."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "embedding/minimax.go",
+        "note": "n.a.: the call path is not a text reply that can be cut off (No stop reason for embeddings)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "object/vector_embedding.go:302",
+        "note": "queryVectorSafe retries the same embedding request up to 10 times, each with a timeout of 30 + 2 x attempt seconds (vector_embedding.go:292-302). Not the chat controller retry."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "embedding/minimax.go",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (No output tokens)."
+      }
+    },
+    {
+      "binding": "Alibaba Cloud embeddings",
+      "file": "embedding/alibabacloud.go",
+      "line": 69,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "embedding/alibabacloud.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Embeddings have no cache mark)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "embedding/alibabacloud.go",
+        "note": "n.a.: the usage counters are not used for this call path (Embedding tokens come from the provider's usage block; cache fields do not apply)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "embedding/alibabacloud.go",
+        "note": "n.a.: No cache breakdown for embeddings."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "embedding/alibabacloud.go",
+        "note": "n.a.: the call path is not a text reply that can be cut off (No stop reason for embeddings)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "object/vector_embedding.go:302",
+        "note": "queryVectorSafe retries the same embedding request up to 10 times, each with a timeout of 30 + 2 x attempt seconds (vector_embedding.go:292-302). Not the chat controller retry."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "embedding/alibabacloud.go",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (No output tokens)."
+      }
+    },
+    {
+      "binding": "Baidu Cloud embeddings",
+      "file": "embedding/baiducloud.go",
+      "line": 60,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "embedding/baiducloud.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Embeddings have no cache mark)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "embedding/baiducloud.go",
+        "note": "n.a.: the usage counters are not used for this call path (Embedding tokens come from the provider's usage block; cache fields do not apply)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "embedding/baiducloud.go",
+        "note": "n.a.: No cache breakdown for embeddings."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "embedding/baiducloud.go",
+        "note": "n.a.: the call path is not a text reply that can be cut off (No stop reason for embeddings)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "object/vector_embedding.go:302",
+        "note": "queryVectorSafe retries the same embedding request up to 10 times, each with a timeout of 30 + 2 x attempt seconds (vector_embedding.go:292-302). Not the chat controller retry."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "embedding/baiducloud.go",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (No output tokens)."
+      }
+    },
+    {
+      "binding": "Tencent Cloud embeddings",
+      "file": "embedding/tencentcloud.go",
+      "line": 64,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "embedding/tencentcloud.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Embeddings have no cache mark)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "embedding/tencentcloud.go",
+        "note": "n.a.: the usage counters are not used for this call path (Embedding tokens come from the provider's usage block; cache fields do not apply)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "embedding/tencentcloud.go",
+        "note": "n.a.: No cache breakdown for embeddings."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "embedding/tencentcloud.go",
+        "note": "n.a.: the call path is not a text reply that can be cut off (No stop reason for embeddings)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "object/vector_embedding.go:302",
+        "note": "queryVectorSafe retries the same embedding request up to 10 times, each with a timeout of 30 + 2 x attempt seconds (vector_embedding.go:292-302). Not the chat controller retry."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "embedding/tencentcloud.go",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (No output tokens)."
+      }
+    },
+    {
+      "binding": "Hugging Face embeddings",
+      "file": "embedding/huggingface.go",
+      "line": 45,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "embedding/huggingface.go",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Embeddings have no cache mark)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "embedding/huggingface.go",
+        "note": "n.a.: the usage counters are not used for this call path (Embedding tokens come from the provider's usage block; cache fields do not apply)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "embedding/huggingface.go",
+        "note": "n.a.: No cache breakdown for embeddings."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "embedding/huggingface.go",
+        "note": "n.a.: the call path is not a text reply that can be cut off (No stop reason for embeddings)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "object/vector_embedding.go:302",
+        "note": "queryVectorSafe retries the same embedding request up to 10 times, each with a timeout of 30 + 2 x attempt seconds (vector_embedding.go:292-302). Not the chat controller retry."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "embedding/huggingface.go",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (No output tokens)."
+      }
+    },
+    {
+      "binding": "Word2Vec local embedding",
+      "file": "embedding/word2vec.go",
+      "line": 93,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "In-process word vectors from a local table; no provider request is made (embedding/word2vec.go:93-100).",
+      "retry_identical": {
+        "value": "yes",
+        "where": "object/vector_embedding.go:302",
+        "note": "queryVectorSafe retries the same embedding request up to 10 times, each with a timeout of 30 + 2 x attempt seconds (vector_embedding.go:292-302). Not the chat controller retry."
+      }
+    },
+    {
+      "binding": "Main chat answer (queryModel: QueryText, QueryTextWithTools, QueryCarrierText)",
+      "file": "controllers/message_answer.go",
+      "line": 495,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "controllers/message_answer.go:478-495",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Call path only; provider adapters above own the request)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "controllers/message_answer.go:478-495",
+        "note": "n.a.: the usage counters are not used for this call path (Usage is taken from the adapter)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "controllers/message_answer.go:478-495",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: Call path only)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "controllers/message_answer.go:564-575",
+        "note": "The answer is saved as-is; no stop reason is checked before saving."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "controllers/message_answer.go:503",
+        "note": "Chat controller retries overloaded or HTTP 503 errors up to 2 times (sleeps 3 s, then 6 s), only when no text has been streamed yet. Applies to every chat binding that reaches queryModel. SDK-level retries were not checked (Go module cache is empty)."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "controllers/message_answer.go:478-495",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (Call path only)."
+      },
+      "note_ref": "Claude stop_reason is never read, so cut-off replies are saved as complete"
+    },
+    {
+      "binding": "Tool-calling loop (QueryTextWithTools)",
+      "file": "model/mcp.go",
+      "line": 193,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "model/mcp.go:169-260",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Call path only)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "model/mcp.go:233",
+        "fact": "anthropic-prompt-caching",
+        "note": "n.a. for cache fields: the loop forwards whatever the provider binding counts. Separate bug: each round overwrites modelResult, so only the last round's tokens and price are stored and billed.",
+        "note_ref": "The tool loop keeps only the last round's tokens and price"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "model/mcp.go:169-260",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: Call path only)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "model/mcp.go:193",
+        "note": "The loop continues while the model returns tool calls; no stop reason is read."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "model/openai_util.go:154",
+        "note": "No retry in this call path; the chat controller retry above is the only one."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "model/mcp.go:169-260",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (Call path only)."
+      },
+      "note_ref": "Tool loop has no round limit"
+    },
+    {
+      "binding": "Answer helper with history and prompt (GetAnswerWithContext, used by search and task analysis)",
+      "file": "object/message.go",
+      "line": 555,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "object/message.go:555",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Call path only)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "object/message.go:555",
+        "note": "n.a.: the usage counters are not used for this call path (Usage taken from the adapter; the result's TotalPrice is not recorded here)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "object/message.go:555",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: Call path only)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "object/message.go:555-560",
+        "note": "The answer is returned as-is; no stop reason is read."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "model/openai_util.go:154",
+        "note": "No retry in this call path; the chat controller retry above is the only one."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "object/message.go:555",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (Call path only)."
+      }
+    },
+    {
+      "binding": "Tool-message answer (GetAnswerWithTool)",
+      "file": "object/message_tool.go",
+      "line": 93,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "object/message_tool.go:93",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Call path only)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "object/message_tool.go:93",
+        "note": "n.a.: the usage counters are not used for this call path (Call path only)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "object/message_tool.go:93",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: Call path only)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "object/message_tool.go:93-100",
+        "note": "No stop reason read."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "model/openai_util.go:154",
+        "note": "No retry in this call path; the chat controller retry above is the only one."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "object/message_tool.go:93",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (Call path only)."
+      }
+    },
+    {
+      "binding": "Carrier question and title call for reasoning models (QueryCarrierText)",
+      "file": "controllers/message_carrier.go",
+      "line": 136,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "controllers/message_carrier.go:136",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Call path only)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "controllers/message_carrier.go:136",
+        "note": "n.a.: the usage counters are not used for this call path (Usage summed into the result (message_carrier.go:201-204))."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "controllers/message_carrier.go:136",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: Call path only)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "controllers/message_carrier.go:125-155",
+        "note": "A second call; a cut-off title or suggestion block is parsed as is."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "model/openai_util.go:154",
+        "note": "No retry in this call path; the chat controller retry above is the only one."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "controllers/message_carrier.go:136",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (Call path only)."
+      }
+    },
+    {
+      "binding": "OpenAI-compatible API endpoint (ChatCompletions, both store and provider routes)",
+      "file": "controllers/openai_api.go",
+      "line": 159,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "controllers/openai_api.go:159",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Call path only)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "controllers/openai_api.go:159",
+        "note": "n.a.: the usage counters are not used for this call path (Usage passed through to the client's usage block (openai_api.go:214-215))."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "controllers/openai_api.go:159",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: Call path only)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "controllers/openai_api.go:211",
+        "note": "finish_reason is hard-coded to stop for every reply (also controllers/openai_writer.go:161). A cut-off answer is reported as complete."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "model/openai_util.go:154",
+        "note": "No retry in this call path; the chat controller retry above is the only one."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "controllers/openai_api.go:159",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (Call path only)."
+      },
+      "note_ref": "The OpenAI-compatible API reports finish_reason stop for every reply"
+    },
+    {
+      "binding": "Guardrail review call (Guardrail.review)",
+      "file": "object/guardrail.go",
+      "line": 101,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "object/guardrail.go:101",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Judge call; no cache)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "object/guardrail.go:101",
+        "note": "n.a.: the usage counters are not used for this call path (Judge usage not metered here)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "object/guardrail.go:101",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: No cache)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "object/guardrail.go:101-110",
+        "note": "A cut-off JSON verdict fails ParseJudgeOutput and the review returns nil, so the question goes through. Documented as fail-open in guardrail.go:122."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "model/openai_util.go:154",
+        "note": "No retry in this call path; the chat controller retry above is the only one."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "object/guardrail.go:101",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (Judge call)."
+      }
+    },
+    {
+      "binding": "Bounty judge (judgeBounty)",
+      "file": "object/bounty_radar.go",
+      "line": 407,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "object/bounty_radar.go:407",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (One-shot judge)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "object/bounty_radar.go:407",
+        "note": "n.a.: the usage counters are not used for this call path (Price taken from the adapter)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "object/bounty_radar.go:407",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: No cache)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "object/bounty_radar.go:413-419",
+        "note": "The JSON is cut from the first { to the last }; a cut-off reply fails with an error (not silent)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "model/openai_util.go:154",
+        "note": "No retry in this call path; the chat controller retry above is the only one."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "object/bounty_radar.go:407",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (One-shot judge)."
+      }
+    },
+    {
+      "binding": "Experience reviewer (RunExperienceReview)",
+      "file": "object/experience_review.go",
+      "line": 216,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "object/experience_review.go:216",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (One-shot review)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "object/experience_review.go:216",
+        "note": "n.a.: the usage counters are not used for this call path (Price not metered here)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "object/experience_review.go:216",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: No cache)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "object/experience_review.go:277-285",
+        "note": "parseExperienceReviewOutput unmarshals the whole text: a cut-off reply is an error, not silently accepted."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "model/openai_util.go:154",
+        "note": "No retry in this call path; the chat controller retry above is the only one."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "object/experience_review.go:216",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (One-shot review)."
+      }
+    },
+    {
+      "binding": "Image caption (vision model via QueryText)",
+      "file": "object/image_caption.go",
+      "line": 135,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "object/image_caption.go:135",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (One-shot)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "object/image_caption.go:135",
+        "note": "n.a.: the usage counters are not used for this call path (Usage not metered here)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "object/image_caption.go:135",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: No cache)."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "object/image_caption.go:135-141",
+        "note": "A cut-off caption is saved as the caption."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "model/openai_util.go:154",
+        "note": "No retry in this call path; the chat controller retry above is the only one."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "object/image_caption.go:135",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (One-shot)."
+      }
+    },
+    {
+      "binding": "Video generation task (Volcengine CreateVideoTask)",
+      "file": "video/volcengine.go",
+      "line": 98,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "video/volcengine.go:98",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Video task, no prompt cache)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "video/volcengine.go:170",
+        "note": "n.a.: the usage counters are not used for this call path (Priced by the task's usage)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "video/volcengine.go:98",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: Not a token stream)."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "video/volcengine.go:98",
+        "note": "n.a.: the call path is not a text reply that can be cut off (No stop reason)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "model/openai_util.go:154",
+        "note": "No retry in this call path; the chat controller retry above is the only one."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "video/volcengine.go:98",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (Not a token stream)."
+      }
+    },
+    {
+      "binding": "Speech-to-text (Alibaba ProcessAudio)",
+      "file": "stt/alibabacloud.go",
+      "line": 118,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "stt/alibabacloud.go:118",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Audio, no prompt cache)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "stt/alibabacloud.go:118",
+        "note": "n.a.: the usage counters are not used for this call path (Priced per audio)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "stt/alibabacloud.go:118",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: Audio)."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "stt/alibabacloud.go:118",
+        "note": "n.a.: the call path is not a text reply that can be cut off (Audio)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "model/openai_util.go:154",
+        "note": "No retry in this call path; the chat controller retry above is the only one."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "stt/alibabacloud.go:118",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (Audio)."
+      }
+    },
+    {
+      "binding": "Text-to-speech (Alibaba QueryAudio and QueryAudioStream)",
+      "file": "tts/alibabacloud.go",
+      "line": 92,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "tts/alibabacloud.go:92",
+        "note": "n.a.: this call path sends no prompt-cache marker and the provider needs none here (Audio, no prompt cache)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "tts/alibabacloud.go:60",
+        "note": "n.a.: the usage counters are not used for this call path (Priced per character)."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "tts/alibabacloud.go:92",
+        "note": "n.a.: no cached share is reported by this call path (n.a.: Audio)."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "tts/alibabacloud.go:92",
+        "note": "n.a.: the call path is not a text reply that can be cut off (Audio)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "model/openai_util.go:154",
+        "note": "No retry in this call path; the chat controller retry above is the only one."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "tts/alibabacloud.go:92",
+        "note": "n.a.: the call path produces an image, audio or a non-token result, so no token cap applies (Audio)."
+      }
+    },
+    {
+      "binding": "Dry-run estimate (DryRunPrefix)",
+      "file": "model/provider.go",
+      "line": 30,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "DryRunPrefix is defined at model/provider.go:28-30; a dry run returns an estimate before any provider request (controllers/message_dryrun.go)."
+    },
+    {
+      "binding": "Model id migration from an imported config (OpenClaw)",
+      "file": "migration/source_openclaw.go",
+      "line": 494,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Maps model ids from an imported file; sends no request (migration/source_openclaw.go:494-508)."
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "LP-GE-12",
+      "terms": "finish_reason,finish reason,length,truncated,cut off",
+      "files": [
+        "model/local.go",
+        "controllers/openai_api.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#481",
+        "pr#1223",
+        "pr#1230",
+        "pr#1231",
+        "pr#1232",
+        "commit#623f6886",
+        "commit#b1e5f648",
+        "pr#248",
+        "pr#569",
+        "pr#583"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "LP-PC-01",
+      "terms": "cache_control,caching,cached,prompt cache",
+      "files": [
+        "model/claude.go",
+        "model/openai.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#1691",
+        "pr#2359",
+        "commit#b374eae7",
+        "pr#1652",
+        "pr#1664",
+        "issue#1793",
+        "pr#1667",
+        "pr#2027",
+        "pr#2025",
+        "pr#2369"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "tool-loop-unbounded",
+      "terms": "tool loop,round,max rounds,infinite loop,agent loop,iteration limit",
+      "files": [
+        "model/mcp.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#221",
+        "issue#1178",
+        "pr#1507",
+        "pr#1540",
+        "issue#1578",
+        "pr#1859",
+        "issue#2282",
+        "issue#2491",
+        "pr#238",
+        "pr#68"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "gemini-history-roles",
+      "terms": "history,role,Author,chat history,gemini,role configuration",
+      "files": [
+        "model/gemini_util.go",
+        "model/gemini.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#1667",
+        "pr#1664",
+        "pr#1953",
+        "pr#2265",
+        "pr#2120",
+        "issue#2238",
+        "pr#509",
+        "pr#558",
+        "pr#691",
+        "pr#692"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "anthropic-cache",
+      "terms": "cache_control,cache,anthropic claude cost,billing,price",
+      "files": [
+        "model/claude.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#537",
+        "pr#734",
+        "pr#735",
+        "pr#749",
+        "pr#748",
+        "pr#737",
+        "pr#756",
+        "pr#937",
+        "pr#935",
+        "pr#941"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "LP-GE-11",
+      "terms": "usage,token count,billing,cost,price,cache_read,cached",
+      "files": [
+        "model/claude.go",
+        "model/local.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#1998",
+        "pr#904",
+        "pr#2419",
+        "issue#1997",
+        "pr#734",
+        "pr#735",
+        "pr#736",
+        "pr#746",
+        "pr#749",
+        "pr#748"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "claude-stop-sequence",
+      "terms": "stop sequence,stop_sequences,code block,code fence,truncated,cut off",
+      "files": [
+        "model/claude.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#776",
+        "commit#b1e5f648",
+        "pr#583",
+        "pr#1638",
+        "pr#2271",
+        "pr#2385",
+        "pr#2440",
+        "pr#2443"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "gemini-prompt-ignored",
+      "terms": "gemini,system prompt,knowledge,system instruction,prompt ignored",
+      "files": [
+        "model/gemini.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2120",
+        "issue#979",
+        "issue#1053",
+        "issue#2119",
+        "pr#2372",
+        "pr#609",
+        "pr#691",
+        "pr#692",
+        "pr#746",
+        "pr#792"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "claude-tools",
+      "terms": "anthropic tools,claude tool,tool use,function calling,mcp tools",
+      "files": [
+        "model/claude.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#1707",
+        "pr#1713",
+        "pr#1714",
+        "pr#2139",
+        "pr#1680",
+        "pr#2299",
+        "pr#2382"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "claude-history-order",
+      "terms": "history order,reversed,role,assistant,user,chat history,order",
+      "files": [
+        "model/claude.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2141",
+        "pr#2145",
+        "pr#1667",
+        "pr#1664",
+        "issue#2238",
+        "pr#2397",
+        "issue#979",
+        "issue#2433",
+        "issue#2486",
+        "pr#1214"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "claude-usage-cache",
+      "terms": "cache,usage,input tokens,cached,price,billing",
+      "files": [
+        "model/claude.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#1998",
+        "issue#1793",
+        "pr#537",
+        "pr#734",
+        "pr#735",
+        "pr#749",
+        "pr#748",
+        "pr#737",
+        "pr#756",
+        "pr#828"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "tool-loop-unbounded",
+      "terms": "round limit,maximum rounds,bound,loop,budget,cap",
+      "files": [
+        "model/mcp.go",
+        "controllers/message_answer.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#35",
+        "pr#1328",
+        "issue#1677",
+        "pr#1714",
+        "pr#1954",
+        "issue#1711",
+        "pr#2128",
+        "pr#1680",
+        "issue#2282",
+        "issue#2221"
+      ],
+      "pr_file_hits": [
+        "#1214"
+      ],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "claude-history-roles",
+      "terms": "history,role,assistant,user,messages,reverse,order",
+      "files": [
+        "model/claude.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2397",
+        "pr#873",
+        "pr#1390",
+        "pr#1953",
+        "pr#1667",
+        "pr#2141",
+        "pr#2145",
+        "pr#1752",
+        "pr#2165",
+        "pr#2168"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "openrouter-history",
+      "terms": "history,openrouter,messages,context,memory",
+      "files": [
+        "model/openrouter.go"
+      ],
+      "before": null,
+      "matches": [
+        "discussion#2408",
+        "pr#1499",
+        "pr#1655",
+        "pr#1752",
+        "pr#2357",
+        "issue#2469",
+        "pr#237",
+        "pr#509",
+        "pr#558",
+        "pr#619"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "gemini-prompt-knowledge",
+      "terms": "gemini,prompt,knowledge,system instruction,temperature,streaming",
+      "files": [
+        "model/gemini.go",
+        "model/gemini_util.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2120",
+        "pr#1326",
+        "pr#1499",
+        "issue#2119",
+        "issue#979",
+        "issue#1053",
+        "pr#2084",
+        "pr#2050",
+        "pr#2101",
+        "pr#2085"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "gemini-usage",
+      "terms": "gemini,usage,token,price,token count",
+      "files": [
+        "model/gemini.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#746",
+        "pr#904",
+        "pr#1998",
+        "pr#735",
+        "pr#736",
+        "pr#2098",
+        "pr#2099",
+        "issue#2094",
+        "issue#2361",
+        "issue#1262"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "embedding-usage-gemini",
+      "terms": "gemini,embedding,token,usage,price",
+      "files": [
+        "embedding/gemini.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#735",
+        "issue#2361",
+        "pr#1998",
+        "pr#692",
+        "pr#746",
+        "pr#737",
+        "pr#904",
+        "pr#1096",
+        "pr#2499",
+        "pr#1066"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "claude-stop-sequence",
+      "terms": "stop sequence,StopSequences,code block cut,truncated,claude cut off,stop_reason,code fence,incomplete answer,suggestions missing",
+      "files": [
+        "model/claude.go",
+        "controllers/message_answer.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#1041",
+        "pr#583",
+        "pr#2271"
+      ],
+      "pr_file_hits": [
+        "#1214"
+      ],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "claude-history-roles",
+      "terms": "claude history,assistant role,NewAssistantMessage,history role,claude memory,conversation history,claude context,previous messages",
+      "files": [
+        "model/claude.go",
+        "object/message.go"
+      ],
+      "before": null,
+      "matches": [
+        "issue#1076",
+        "pr#2358"
+      ],
+      "pr_file_hits": [
+        "#1214"
+      ],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "claude-no-cache-marks",
+      "terms": "cache_control,prompt caching,prompt cache,cache claude,anthropic cache,cached tokens",
+      "files": [
+        "model/claude.go",
+        "model/util.go"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "tool-loop-last-round-usage",
+      "terms": "token count,tool call tokens,price,billing,balance,usage,tool rounds,MCP tokens,token usage",
+      "files": [
+        "model/mcp.go",
+        "controllers/message_answer.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#1998",
+        "pr#904",
+        "pr#32",
+        "pr#734",
+        "pr#735",
+        "pr#736",
+        "pr#746",
+        "pr#749",
+        "pr#748",
+        "pr#737"
+      ],
+      "pr_file_hits": [
+        "#1214"
+      ],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "claude-stop-sequence",
+      "terms": "stop sequence,StopSequences,code fence,code block,truncated,stop_reason,answer cut",
+      "files": [
+        "model/claude.go",
+        "controllers/message_answer.go",
+        "carrier/suggestion.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#776",
+        "pr#583",
+        "pr#1638",
+        "pr#2271"
+      ],
+      "pr_file_hits": [
+        "#1214"
+      ],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "claude-history-roles",
+      "terms": "claude history,assistant role,history role,user role,claude conversation,anthropic messages",
+      "files": [
+        "model/claude.go",
+        "object/message.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2141",
+        "pr#2145",
+        "pr#2060",
+        "pr#1667"
+      ],
+      "pr_file_hits": [
+        "#1214"
+      ],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "tool-loop-last-round-usage",
+      "terms": "tool rounds token count,tool call price,billing tool,mcp tokens,total token,token usage tool,agent rounds usage",
+      "files": [
+        "model/mcp.go",
+        "controllers/message_answer.go",
+        "object/transaction.go",
+        "object/message_tool.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2419"
+      ],
+      "pr_file_hits": [
+        "#1214"
+      ],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    },
+    {
+      "finding": "claude-no-cache-marks",
+      "terms": "cache_control,prompt caching,anthropic cache,claude cache",
+      "files": [
+        "model/claude.go",
+        "model/util.go"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [],
+      "coverage": "issues 481, prs 1500, discussions 13, commits 300, capped=True"
+    }
+  ]
+}

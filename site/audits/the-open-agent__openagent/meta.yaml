@@ -1,0 +1,19 @@
+repo: https://github.com/the-open-agent/openagent
+visibility: public
+commit: b90a738b1999d7861648fc94c08bc5f522f033b3
+leanprompt: 0.1.0-dev.17
+date: 2026-12-10
+status: notified
+maintainer:
+  issue: https://github.com/the-open-agent/openagent/issues/2503
+headline: "Claude replies stop at the first bare code fence and save as complete"
+subtitle: "A Go AI chat platform with about 20 provider adapters; its OpenAI Responses path already reads provider usage counts."
+kind: Cut-off answer
+figure:
+  label: not estimated, the share of replies with a bare fence is not in the code
+  unit: calls
+diagram:
+  app: "Claude chat answer"
+  cap: "Stop sequence: a bare code fence"
+  then: "Cut reply saved and shown as complete"
+  wrong: "stop_reason is never read on message_delta"

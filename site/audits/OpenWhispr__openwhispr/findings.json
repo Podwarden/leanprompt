@@ -1,0 +1,724 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 3750,
+  "output_tokens": 700
+ },
+ "findings": [
+  {
+   "id": "f-agent-cutoff",
+   "rule": "LP-GE-03",
+   "file": "src/services/ReasoningService.ts",
+   "line": 1366,
+   "saves": "generation",
+   "severity": "medium",
+   "share": 0.01,
+   "status": "frequency-unknown",
+   "confirm": "how often an assistant chat step on a reasoning model ends with finish reason length (OpenAI, Gemini or Groq on BYOK), from the AI SDK finish part",
+   "reach": "BYOK assistant chat on a reasoning or thinking model (OpenAI, Gemini, Groq, OpenRouter, custom)",
+   "tokens_per_1k": {
+    "output": 41000
+   },
+   "quote": "maxOutputTokens: config.maxTokens || 4096,",
+   "problem": "Every BYOK assistant chat step is sent with maxOutputTokens 4096, because the chat engine passes no maxTokens. For a reasoning or thinking model the hidden reasoning counts against that cap, which the app already knows: dictation cleanup gives OpenAI reasoning models at least 25,000 (chatRequestBody.ts:190), note formatting retries with 25,000 (actionProcessingStore.ts:310), and the Gemini cleanup path sends no cap at all because thinking starved it (gemini.ts:81, issue 1341). The chat loop gets neither treatment.",
+   "change": "Give the assistant chat the same output room as the other paths for models the registry marks as reasoning (or send no cap on Gemini), and read the finish part so a length stop is shown as a cut-off reply (see the linked note).",
+   "why": "When thinking uses the 4096 allowance, the step ends with no text or half a reply. The provider bills those output tokens and the user has to ask again.",
+   "estimate": "about 41,000 output tokens per 1,000 assistant steps (estimate), only if 1 step in 100 hits the cap",
+   "assumptions": "1 in 100 assistant steps on a reasoning model ends at the cap, each spending the full 4,096 tokens; how often is not known from the code. Share is of the app's output tokens, assumed to be mostly assistant replies for this user group.",
+   "verify": "Ask the assistant a multi-part question on a reasoning model at high effort and log the finish part of each step: with the cap at 4096 a length finish shows up; with the larger allowance it should not."
+  },
+  {
+   "id": "f-anthropic-cache",
+   "rule": "LP-PC-01",
+   "file": "src/services/ReasoningService.ts",
+   "line": 1290,
+   "saves": "prefill",
+   "severity": "high",
+   "share": 0.4,
+   "reach": "users who run the assistant chat on Anthropic (direct key, or Anthropic through a Bedrock or Vertex relay)",
+   "tokens_per_1k": {
+    "uncached": 1600000,
+    "cache_write": 400000
+   },
+   "quote": "const providerOptions = {",
+   "problem": "The assistant chat on Anthropic sends no cache mark anywhere. providerOptions here carries entries for groq, google and openai only, createAnthropic in providers.ts:63 is built with no cache option, and a search for cache_control or cacheControl over src finds nothing. The chat code already keeps the volatile parts at the end of the message so that the prompt, tools and earlier turns stay cacheable (prompts.ts:328), but Anthropic only caches at marks.",
+   "change": "Mark the stable head (system message and tools) and the last message of each step with the Anthropic cache option, re-applied inside prepareStep, so the up to 20 steps of a tool loop and the next turn read the prefix from the cache.",
+   "why": "Every step of a tool loop resends the whole system prompt, tool instructions and tool definitions, plus history. Without a mark Anthropic bills all of it as fresh input each time; a mark makes later steps read it at a tenth of the input price.",
+   "estimate": "about 1.6M prompt tokens per 1,000 calls of the whole app not served from cache (estimate)",
+   "assumptions": "the stable head is about 4,000 tokens (the tool-instruction text alone is about 7,300 characters, plus the agent head, rules and tool schemas), half of the app's calls are assistant steps and half are short cleanups, and 80 percent of assistant steps would be cache reads inside the 5-minute lifetime. The cleanup path is left out: its prompt is short and may be under the minimum. Minimums: 1,024 tokens for Sonnet 5, Sonnet 4.6 and Opus 4.8, 2,048 for Opus 4.7, 4,096 for Haiku 4.5, Opus 4.6 and Opus 4.5 (checked on 2026-12-10).",
+   "verify": "Send two assistant steps a few seconds apart on Sonnet 5 and read the usage: cache_creation_input_tokens is about the prefix on the first and cache_read_input_tokens on the second."
+  }
+ ],
+ "notes": [
+  {
+   "title": "A reply cut off at the output cap is saved as a complete assistant turn",
+   "rule": "LP-GE-12",
+   "severity": "medium",
+   "finding": "f-agent-cutoff",
+   "file": "src/components/chat/chatTurnEngine.ts",
+   "line": 1666,
+   "quote": "status: stepLimitReached ? \"step_limit\" : \"complete\",",
+   "problem": "The chat engine stores the stream's finish reason (chatTurnEngine.ts:1632) and then marks the turn complete unless the step limit was reached. A length stop is never shown: a half reply reads as finished, and an empty one shows the generic empty-response text. The only use of the reason is to keep a cut-off answer from being typed into another app (onlyRead needs finish reason stop), which is correct but silent.",
+   "change": "When the finish reason is length, mark the turn as cut off (a notice or a Continue action) instead of complete, and treat a length stop with no text as the cap being too small.",
+   "why": "The user cannot tell a reply that ended because of the cap from one the model finished.",
+   "verify": "Mock one stream part with finishReason length and check that the turn is not reported as complete."
+  },
+  {
+   "title": "A failed screenshot command is rerun text-only after every kind of error",
+   "rule": "LP-GE-16",
+   "severity": "medium",
+   "file": "src/helpers/audioManager.js",
+   "line": 3439,
+   "quote": "if (config?.screenContext) {",
+   "problem": "processWithReasoningModel catches any error from the first request and, when a screenshot was attached, sends the command again without it. The catch does not look at the error: a timeout (30 s), a missing or wrong key, an exhausted quota, a truncation or an outage all trigger the rerun, and the rerun goes through processText with its own retry loop (up to 4 attempts on 429 and 5xx). A timed-out first request is billed before the second one starts.",
+   "change": "Rerun text-only only for errors the image can cause (a 400 or 422 that names the image, an unsupported-content error); let timeouts, key, quota and outage errors surface as they are.",
+   "why": "The image is not the cause of those errors, so the second request fails the same way, costs the user a second wait, and the toast then shows the second error instead of the first.",
+   "verify": "Use a bad key with a screenshot attached and count the requests: today two legs are sent; after the change one."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "OpenAI-compatible chat completions helper (Groq, LAN, Corti, and custom via LAN)",
+   "file": "src/services/ReasoningService.ts",
+   "line": 427,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/services/ReasoningService.ts:447",
+    "note": "Chat Completions body has no cache option; the hosts are Groq, a self-hosted server and Corti, which are not in the fact store (stated unverified)"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/services/ReasoningService.ts:610",
+    "note": "the app keeps no token or cost counter for provider calls; usage is only logged (total_tokens in a log line)",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/services/ReasoningService.ts:610",
+    "note": "no counter to receive a cached share"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/services/ReasoningService.ts:585",
+    "note": "read; acted on only when requireCompleteOutput (dictation cleanup, selection edit, Prompt Studio); note formatting keeps a clipped first summary by design (builtinActions.js:473)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/services/ReasoningService.ts:484",
+    "note": "withRetry with createApiRetryStrategy: 408, 429, 5xx and network errors, MAX_RETRIES 3 (constants.ts:182); timeout and quota excluded; a 400 or 422 strips shaped params once or twice, which changes the request"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/services/ReasoningService.ts:454",
+    "note": "config.maxTokens or max(4096, calculated), written through applyChatCompletionsParams"
+   }
+  },
+  {
+   "binding": "OpenAI provider: Responses and Chat Completions (OpenAI, OpenRouter, custom endpoints)",
+   "file": "src/services/ai/inferenceProviders/openai.ts",
+   "line": 171,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/services/ai/inferenceProviders/openai.ts:317",
+    "note": "OpenAI host: implicit caching, no marker needed (fact openai-prompt-caching line 932). OpenRouter default model is anthropic/claude-haiku-5.5 (openRouterModels.ts:5) and no marker is sent; the cleanup prompt is short and one-shot, so no finding is raised, and OpenRouter's cache rules are not in the fact store"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/services/ai/inferenceProviders/openai.ts:524",
+    "note": "the app keeps no token or cost counter for provider calls; usage is only logged",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/services/ai/inferenceProviders/openai.ts:466",
+    "note": "usage object is logged whole, nothing is counted"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/services/ai/inferenceProviders/openai.ts:452",
+    "note": "incomplete status and length finish read; refused only with requireCompleteOutput, otherwise the partial text is returned; empty-with-incomplete raises the cut-off error"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/services/ai/inferenceProviders/openai.ts:436",
+    "note": "withRetry (max 3 retries); inside it a /responses failure of any kind falls through to /chat/completions (line 421), so a bad key sends two requests; the endpoint-preference part is known (issues 2041, PR 2095)"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/services/ai/inferenceProviders/openai.ts:310",
+    "note": "requested cap raised to 25,000 for registry reasoning models on OpenAI's own host"
+   }
+  },
+  {
+   "binding": "Anthropic one-shot via main-process /v1/messages (dictation cleanup, selection edit)",
+   "file": "src/helpers/ipcHandlers.js",
+   "line": 8817,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/helpers/ipcHandlers.js:8812",
+    "note": "no cache_control in the request body; cleanup prompt is short and one-shot per dictation, so below several minimums and not raised as a finding (fact anthropic-prompt-caching line 368 to 370)"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/helpers/ipcHandlers.js:8849",
+    "note": "data.usage is never read, so there is no counter to be wrong",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/helpers/ipcHandlers.js:8849",
+    "note": "no usage is recorded"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/helpers/ipcHandlers.js:8850",
+    "note": "read; throws with requireCompleteOutput, and an answer-less max_tokens reply raises OUTPUT_LIMIT_BEFORE_ANSWER"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/helpers/ipcHandlers.js:8817",
+    "note": "single request, no retry loop on 429 or 529"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/helpers/ipcHandlers.js:8812",
+    "note": "4096 default reaches the request body"
+   }
+  },
+  {
+   "binding": "Gemini generateContent (dictation cleanup, selection edit)",
+   "file": "src/services/ai/inferenceProviders/gemini.ts",
+   "line": 131,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/services/ai/inferenceProviders/gemini.ts:108",
+    "note": "Gemini 2.5 and newer cache implicitly with no marker (fact fetch:791361d8 line 113; the stored gemini capture is NOT PROOF, so this page was fetched separately)"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/services/ai/inferenceProviders/gemini.ts:203",
+    "note": "the app keeps no token or cost counter for provider calls; usage is only logged",
+    "fact": "fetch:791361d8"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/services/ai/inferenceProviders/gemini.ts:162",
+    "note": "usageMetadata is logged whole, nothing is counted"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/services/ai/inferenceProviders/gemini.ts:183",
+    "note": "MAX_TOKENS always throws, any other non-STOP reason throws"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/services/ai/inferenceProviders/gemini.ts:175",
+    "note": "withRetry, same strategy as the chat helper; cut-offs are thrown outside the retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/services/ai/inferenceProviders/gemini.ts:81",
+    "note": "no cap is sent on purpose (thinking is billed against it, issues 2091 and 2142); the request deadline bounds the reply"
+   }
+  },
+  {
+   "binding": "Tinfoil SDK chat.completions (dictation cleanup)",
+   "file": "src/services/ai/inferenceProviders/tinfoil.ts",
+   "line": 57,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/services/ai/inferenceProviders/tinfoil.ts:50",
+    "note": "Chat Completions body with no cache option; Tinfoil is not in the fact store (stated unverified)"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/services/ai/inferenceProviders/tinfoil.ts:90",
+    "note": "the app keeps no token or cost counter for provider calls; usage is only logged",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/services/ai/inferenceProviders/tinfoil.ts:90",
+    "note": "no counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/services/ai/inferenceProviders/tinfoil.ts:83",
+    "note": "read; refused only with requireCompleteOutput"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/services/ai/inferenceProviders/tinfoil.ts:72",
+    "note": "withRetry with SDK retries off (maxRetries 0), so one retry layer"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/services/ai/inferenceProviders/tinfoil.ts:51",
+    "note": "cap reaches the body as max_tokens"
+   }
+  },
+  {
+   "binding": "Built-in llama-server inference (local models: cleanup, notes, parts)",
+   "file": "src/helpers/llamaServer.js",
+   "line": 1276,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "src/helpers/llamaServer.js:1278",
+    "note": "cache_prompt true on every request, and the cleanup prompt is pre-warmed while the user speaks"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/helpers/llamaServer.js:1277",
+    "note": "local engine, no billing; usage not read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/helpers/llamaServer.js:1277",
+    "note": "no counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/helpers/llamaServer.js:1334",
+    "note": "read; rejected when requireCompleteOutput or the reply has no content, otherwise warned and kept (by design for note summaries)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/helpers/llamaServer.js:1308",
+    "note": "one request, 300 s socket timeout, no retry loop"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/helpers/llamaServer.js:1276",
+    "note": "caller value, trimmed by the context preflight in modelManagerBridge.js"
+   }
+  },
+  {
+   "binding": "llama-server prompt pre-warm request",
+   "file": "src/helpers/llamaServer.js",
+   "line": 1444,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "src/helpers/llamaServer.js:1446",
+    "note": "warms the KV cache with the cleanup system prompt"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/helpers/llamaServer.js:1444",
+    "note": "local engine, no billing"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/helpers/llamaServer.js:1444",
+    "note": "no counter"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "src/helpers/llamaServer.js:1444",
+    "note": "one-token request whose output is discarded"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/helpers/llamaServer.js:1444",
+    "note": "single request, skipped when the same prompt is already warm (warmedPromptKey)"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/helpers/llamaServer.js:1444",
+    "note": "1 token, intended"
+   }
+  },
+  {
+   "binding": "Enterprise one-shot via AI SDK generateText (Bedrock, Azure, Vertex, Anthropic relay)",
+   "file": "src/helpers/ipcHandlers.js",
+   "line": 8195,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/helpers/ipcHandlers.js:8197",
+    "note": "no providerOptions with a cache option; one-shot cleanup with a short prompt, so no finding (Bedrock needs explicit cache checkpoints, fact bedrock-prompt-caching)"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/helpers/ipcHandlers.js:8249",
+    "note": "usage is not read",
+    "fact": "bedrock-converse-usage"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/helpers/ipcHandlers.js:8249",
+    "note": "no counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/helpers/ipcHandlers.js:8253",
+    "note": "read; throws with requireCompleteOutput"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/helpers/ipcHandlers.js:8224",
+    "note": "SDK default retries stay on for Azure and Vertex, off for Anthropic and Bedrock cleanup; all inside one request deadline"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/helpers/ipcHandlers.js:8215",
+    "note": "4096 default reaches the request"
+   }
+  },
+  {
+   "binding": "Enterprise assistant chat stream via proxied doStream (streamText)",
+   "file": "src/services/ReasoningService.ts",
+   "line": 798,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/services/ReasoningService.ts:804",
+    "note": "no cache option for the Anthropic or Bedrock relay; same family as f-anthropic-cache, covered by that finding",
+    "finding": "f-anthropic-cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/services/ReasoningService.ts:810",
+    "note": "usage parts are not read",
+    "fact": "bedrock-converse-usage"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/services/ReasoningService.ts:810",
+    "note": "no counter"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/services/ReasoningService.ts:817",
+    "note": "only text-delta and error parts are used; the finish part is dropped",
+    "note_ref": "A reply cut off at the output cap is saved as a complete assistant turn"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/services/ReasoningService.ts:808",
+    "note": "SDK retries off"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/services/ReasoningService.ts:807",
+    "note": "callers pass no maxTokens, so the field is undefined and the provider or SDK default applies"
+   }
+  },
+  {
+   "binding": "Assistant chat tool loop via AI SDK streamText (OpenAI, Anthropic, Gemini, Groq, OpenRouter, custom, Tinfoil, Corti, local)",
+   "file": "src/services/ReasoningService.ts",
+   "line": 1355,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/services/ReasoningService.ts:1290",
+    "note": "no cache option for Anthropic (OpenAI caches implicitly, fact openai-prompt-caching line 932; Gemini implicitly, fact fetch:791361d8)",
+    "finding": "f-anthropic-cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/services/ReasoningService.ts:1398",
+    "note": "the app keeps no token or cost counter for provider calls; usage is only logged; finish-step usage is not read",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/services/ReasoningService.ts:1398",
+    "note": "no counter"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/services/ReasoningService.ts:1490",
+    "note": "only stop and tool-calls are acted on; a length finish is passed up and ignored",
+    "finding": "f-agent-cutoff",
+    "note_ref": "A reply cut off at the output cap is saved as a complete assistant turn"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/services/ReasoningService.ts:1393",
+    "note": "AI SDK default retries (maxRetries not set); one deliberate rerun after an unbacked claim, with a changed prompt"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/services/ReasoningService.ts:1366",
+    "note": "4096 on every step; ignores reasoning budget",
+    "finding": "f-agent-cutoff"
+   }
+  },
+  {
+   "binding": "Assistant chat raw SSE chat completions (local and LAN servers, no tools)",
+   "file": "src/services/ReasoningService.ts",
+   "line": 933,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/services/ReasoningService.ts:925",
+    "note": "llama-style local or LAN server; the body carries no marker and none exists in this shape"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/services/ReasoningService.ts:925",
+    "note": "self-hosted engine, no billing"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/services/ReasoningService.ts:925",
+    "note": "no counter"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/services/ReasoningService.ts:1087",
+    "note": "read and passed up, then ignored by the chat engine",
+    "note_ref": "A reply cut off at the output cap is saved as a complete assistant turn"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/services/ReasoningService.ts:925",
+    "note": "single streaming request, idle timeout only"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/services/ReasoningService.ts:933",
+    "note": "4096 reaches the body on a local server, where the cap is not a reasoning budget problem"
+   }
+  },
+  {
+   "binding": "Mobile app: chat completions for text and chat (ProviderExecution.requestChat)",
+   "file": "openwhispr-mobile/src/services/providers/ProviderExecution.ts",
+   "line": 437,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "openwhispr-mobile/src/services/providers/ProviderExecution.ts:443",
+    "note": "plain Chat Completions body; no marker exists in this shape and the provider is whatever the user configures"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "openwhispr-mobile/src/services/providers/ProviderExecution.ts:453",
+    "note": "usage is not read",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "openwhispr-mobile/src/services/providers/ProviderExecution.ts:453",
+    "note": "no counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "openwhispr-mobile/src/services/providers/ProviderExecution.ts:363",
+    "note": "length always throws PROVIDER_RESPONSE_TRUNCATED"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "openwhispr-mobile/src/services/providers/ProviderExecution.ts:425",
+    "note": "one request, no retry loop in this function"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "openwhispr-mobile/src/services/providers/ProviderExecution.ts:447",
+    "note": "sent only when the caller sets maxTokens; the caller-side budget lives in chatBudget.ts"
+   }
+  },
+  {
+   "binding": "OpenWhispr Cloud cleanup and agent (cloudReason IPC, processTextStreamingCloud)",
+   "file": "src/services/ai/inferenceProviders/openwhispr.ts",
+   "line": 34,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "the prompt, model route and provider request are built on OpenWhispr's server, not in this repository, so cache, cap and retry behaviour cannot be read here"
+  },
+  {
+   "binding": "OpenWhispr Cloud agent stream",
+   "file": "src/services/ReasoningService.ts",
+   "line": 1696,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "relays to OpenWhispr's server, which builds the provider request; nothing provider-facing is in this repository"
+  },
+  {
+   "binding": "Apple Foundation Models on-device generation (mobile)",
+   "file": "openwhispr-mobile/modules/apple-llm/ios/AppleLLMModule.swift",
+   "line": 119,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "runs on the device with no provider billing, so cache, usage and retry checks do not apply"
+  },
+  {
+   "binding": "Enterprise connection test (Say hello in one word)",
+   "file": "src/helpers/ipcHandlers.js",
+   "line": 8103,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "a fixed connectivity probe with a tiny output cap and no retries; carries no user prompt"
+  },
+  {
+   "binding": "Provider connection tests and model listing (GET /models, Tinfoil key check)",
+   "file": "src/helpers/providerConnectionTest.js",
+   "line": 37,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "key and model-list probes, not prompt or completion requests"
+  },
+  {
+   "binding": "Speech-to-text providers (Gemini audio transcription and the other STT clients)",
+   "file": "src/helpers/geminiTranscription.js",
+   "line": 82,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "audio transcription is not a token-metered prompt and completion, so cache markers, stop reasons and output caps do not apply; streaming gateway cleanup (orukeetStreaming.js) is built server-side"
+  },
+  {
+   "binding": "Local ONNX or llama embeddings for note search",
+   "file": "src/helpers/database.js",
+   "line": 2250,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "embeddings run on the device with local models; no provider request is made"
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "f-anthropic-cache",
+   "terms": "cache_control,prompt caching,anthropic cache,cacheControl,cache hit",
+   "files": [
+    "src/services/ReasoningService.ts",
+    "src/services/ai/providers.ts",
+    "src/helpers/ipcHandlers.js"
+   ],
+   "before": null,
+   "matches": [
+    "pr#3628"
+   ],
+   "pr_file_hits": [
+    "#3737",
+    "#3732",
+    "#3735",
+    "#3719",
+    "#3710",
+    "#3727",
+    "#2257",
+    "#3624",
+    "#3722",
+    "#3672",
+    "#3716",
+    "#3718",
+    "#3425",
+    "#3687",
+    "#3688",
+    "#3697",
+    "#3558",
+    "#3696",
+    "#3668",
+    "#3704",
+    "#3701",
+    "#3185",
+    "#3124",
+    "#3627",
+    "#3585",
+    "#2607",
+    "#3533",
+    "#3201",
+    "#3125",
+    "#3122",
+    "#3665",
+    "#3666",
+    "#3510",
+    "#3664",
+    "#2084",
+    "#3658",
+    "#3504",
+    "#3617",
+    "#3616",
+    "#3612",
+    "#3609",
+    "#3613",
+    "#3129",
+    "#3608",
+    "#3606",
+    "#3503",
+    "#3604",
+    "#3576",
+    "#3575"
+   ],
+   "coverage": "issues 466, prs 1500, discussions 29, commits 300, capped=True"
+  },
+  {
+   "finding": "f-fallback-any-error",
+   "terms": "text-only retry,screen context retry,responses fallback chat completions,endpoint preference,retry,fallback",
+   "files": [
+    "src/helpers/audioManager.js",
+    "src/services/ai/inferenceProviders/openai.ts"
+   ],
+   "before": null,
+   "matches": [
+    "pr#2095",
+    "issue#3232",
+    "pr#3566",
+    "pr#2043",
+    "pr#2335",
+    "pr#2566",
+    "pr#1045",
+    "issue#2554",
+    "pr#2744",
+    "issue#1761"
+   ],
+   "pr_file_hits": [
+    "#3672",
+    "#3696",
+    "#3701",
+    "#3185",
+    "#3585",
+    "#2607",
+    "#3598",
+    "#3122",
+    "#3510",
+    "#3504",
+    "#3617",
+    "#3615",
+    "#3609",
+    "#3613",
+    "#3608",
+    "#3604",
+    "#3576"
+   ],
+   "coverage": "issues 466, prs 1500, discussions 29, commits 300, capped=True"
+  },
+  {
+   "finding": "f-agent-cutoff",
+   "terms": "agent reply cut off,truncated chat reply,max_tokens 4096 agent,length finish reason chat,empty response agent,thinking budget output cap",
+   "files": [
+    "src/services/ReasoningService.ts",
+    "src/components/chat/chatTurnEngine.ts"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#3697",
+    "#3585",
+    "#3658",
+    "#3616",
+    "#3576"
+   ],
+   "coverage": "issues 466, prs 1500, discussions 29, commits 300, capped=True"
+  }
+ ]
+}

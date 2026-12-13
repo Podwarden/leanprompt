@@ -1,0 +1,20 @@
+repo: https://github.com/OpenWhispr/openwhispr
+visibility: public
+commit: c0134c4beda47f93882048d2fac36b4bf0b4e1ab
+leanprompt: 0.1.0-dev.17
+date: 2026-12-10
+status: notified
+maintainer:
+  issue: https://github.com/OpenWhispr/openwhispr/issues/3757
+headline: "Assistant chat on Anthropic sends no cache mark on any step"
+subtitle: "A dictation and voice assistant app; its chat already keeps the changing text out of the shared prompt head so a cache could serve it."
+kind: Cache never hits
+figure:
+  finding: f-anthropic-cache
+  label: prompt tokens per 1,000 calls billed as fresh input, on assumed sizes
+diagram:
+  app: "Assistant chat on Anthropic"
+  prompt: "System prompt, tool text and history, no cache mark"
+  cache: "No cache_control or cacheControl anywhere in src"
+  bill: "about 1.6M prompt tokens per 1,000 app calls, uncached"
+  wrong: "providerOptions lists groq, google and openai only"

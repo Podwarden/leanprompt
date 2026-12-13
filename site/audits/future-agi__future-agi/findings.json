@@ -1,0 +1,1640 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 8000,
+  "output_tokens": 600
+ },
+ "findings": [
+  {
+   "id": "gw-anthropic-drops-cache-marks",
+   "rule": "LP-PC-01",
+   "file": "agentcc-gateway/internal/providers/anthropic/translate.go",
+   "line": 324,
+   "quote": "blocks := []anthropicContentBlock{{Type: \"text\", Text: text}}",
+   "saves": "prefill",
+   "severity": "medium",
+   "scope": "proxied",
+   "status": "frequency-unknown",
+   "confirm": "How many /v1/chat/completions requests routed to the Anthropic provider carry cache_control on a content part, from the gateway's request logs.",
+   "share": 0.12,
+   "tokens_per_1k": {
+    "uncached": 1000000,
+    "cache_write": 100000
+   },
+   "problem": "On /v1/chat/completions the gateway's Anthropic provider rebuilds every message as plain text blocks (translate.go:324, :383) and joins the system messages into one string (:172). Its request types have no cache_control field, so a mark a caller puts on a content part never reaches Anthropic and nothing on this route is cached. The README lists Anthropic prompt caching (README.md:199, :959) and the translation layer keeps the marks.",
+   "change": "Carry cache_control through translateMessage and translateRequest: keep it on text blocks, send system as an array of text blocks when any part is marked, and keep it on the rebuilt vision-path text parts. Add a provider test that a marked part reaches the request body.",
+   "why": "Anthropic caches only when the request opts in with cache_control (lp-facts anthropic-prompt-caching, checked 2026-12-10), so an unmarked prompt pays the full input price every call. Cache reads cost 0.1x the base input price on most models, with per-model exceptions.",
+   "estimate": "about 1M prompt tokens per 1,000 gateway calls billed at the full input price instead of the cached price (estimate)",
+   "assumptions": "Assumption, not measured: 10% of the gateway's calls are Anthropic chat-completions calls whose caller marks a stable 10,000-token prefix that is read again within 5 minutes; an average gateway call of 8,000 prompt tokens; one in ten marked calls writes the cache. The real share depends on gateway traffic and is unknown.",
+   "verify": "Send the same marked request twice within a minute to a Claude model on /v1/chat/completions. Today the second response shows no cache reads. After the fix it shows the marked prefix as cache_read_input_tokens (dev already counts those tokens since #7453)."
+  }
+ ],
+ "notes": [
+  {
+   "title": "Falcon compaction stores a summary cut off at 2048 tokens as complete",
+   "rule": "LP-GE-12",
+   "severity": "medium",
+   "scope": "own",
+   "file": "futureagi/ee/falcon_ai/llm_client.py",
+   "line": 1047,
+   "quote": "max_tokens=2048,",
+   "problem": "generate_summary (llm_client.py:1027) asks for a thorough summary of up to 30,000 characters of history with max_tokens=2048. _call_llm_simple (llm_client.py:900) returns the text on every branch (:929, :958, :985) without reading stop_reason or finish_reason. compact_if_needed (context_manager.py:183-209) stores whatever comes back as context_summary and keeps only the last 8 messages, so a cut-off summary replaces the history it was meant to carry.",
+   "change": "Return the stop reason from _call_llm_simple. When the summary stopped at max_tokens, retry once with a larger cap or keep the uncompacted history instead of saving it.",
+   "why": "The end of a summary carries the most recent of the old messages. When it is cut, Falcon loses those decisions for the rest of the conversation, and nothing marks the summary as partial. How often a summary reaches 2048 tokens is not known from the code.",
+   "verify": "Compact a long conversation whose summary needs more than 2048 tokens: today the stored context_summary ends mid-sentence; after the fix the call is retried or the history is kept."
+  },
+  {
+   "title": "Eval LLM falls back to two other providers after any error, including ones a switch cannot fix",
+   "rule": "LP-GE-16",
+   "severity": "medium",
+   "scope": "own",
+   "file": "futureagi/agentic_eval/core/llm/llm.py",
+   "line": 949,
+   "quote": "return self._handle_final_fallback(messages, payload)",
+   "problem": "_get_completion_content retries any exception 3 times, 5 seconds apart (llm.py:88-89, :948), including 400, 401 and 403, which a retry cannot fix. After the third failure it calls _handle_final_fallback (llm.py:1870), which sends the prompt to Vertex Gemini 3.7 Flash and then OpenAI GPT-5.1 with the platform's keys. _update_cost then prices the answer with calculate_total_cost(self.model_name, ...) (llm.py:703), the chosen model's rate.",
+   "change": "Do not retry or fall back on 400/401/403/413/422 or a spend-cap error; raise with the cause. Fall back only on overload, a rate limit that clears, provider down or model not served. When the fallback answers, price it at the model that answered.",
+   "why": "A bad key waits about 10 seconds, then two more providers are tried with the same request, and the failure is reported as FAILED_TO_PROCESS_EVALUATION; a score from another judge model is priced as the chosen one.",
+   "verify": "Force a 400 or 401 from the primary model: today three attempts, then Vertex, then OpenAI; after the fix the error is raised at once with its cause."
+  },
+  {
+   "title": "Gateway meter leaves Anthropic cache tokens out on main (fixed on dev by #7453)",
+   "rule": "LP-GE-11",
+   "severity": "high",
+   "scope": "proxied",
+   "file": "agentcc-gateway/internal/anthropicfmt/format.go",
+   "line": 79,
+   "quote": "return m.Usage.InputTokens, m.Usage.OutputTokens",
+   "problem": "At the audited SHA on main, the native /v1/messages relay (ExtractUsage, applyAnthropicUsage at handlers_anthropic.go:399) and the Anthropic provider (translate.go:630, stream.go:290) read input_tokens and output_tokens only, and the cost plugin prices all prompt tokens at the full input rate (cost.go:274). Cache reads and writes are left out of cost, budgets and credits.",
+   "change": "Already made on the dev branch by merged PR #7453; nothing to propose.",
+   "why": "Anthropic's input_tokens excludes cache reads and writes, so on cached traffic (Claude Code through the native relay) cost, budgets and credits undercount.",
+   "verify": "On dev, a cached /v1/messages request now reports and prices cache_read_input_tokens.",
+   "known": {
+    "kind": "in-progress",
+    "url": "https://github.com/future-agi/future-agi/pull/7453",
+    "note": "Merged to dev on 2026-12-09 (closes #7450): counts and prices Anthropic cache reads and writes on the chat, native, streaming and Bedrock Claude paths. Not yet on main at the audited SHA."
+   }
+  },
+  {
+   "title": "Gateway Bedrock provider sends no cache marks and drops Bedrock cache counts on Converse",
+   "rule": "LP-GE-11",
+   "severity": "low",
+   "scope": "proxied",
+   "file": "agentcc-gateway/internal/providers/bedrock/converse.go",
+   "line": 139,
+   "quote": "type converseUsage struct {",
+   "problem": "The Bedrock provider's InvokeModel body sends system as a plain string (translate.go:39) and the Converse body sends no cachePoint, so caller marks are dropped; converseUsage reads only inputTokens, outputTokens and totalTokens, so cacheReadInputTokens and cacheWriteInputTokens are lost on Converse. #7453 on dev covers the Bedrock Claude usage path, not Converse.",
+   "change": "Read cacheReadInputTokens and cacheWriteInputTokens in converseUsage, and carry caller cache marks as cache_control (InvokeModel) or cachePoint blocks (Converse).",
+   "why": "Bedrock reports cache reads and writes separately from inputTokens on Converse; marks are how Claude on Bedrock opts in to explicit caching.",
+   "verify": "A marked Converse request to a Claude model on Bedrock reports cacheReadInputTokens on the second call and the gateway records them."
+  },
+  {
+   "title": "Eval cost helper reads a cache key the LLM wrapper never writes",
+   "rule": "LP-GE-11",
+   "severity": "low",
+   "scope": "own",
+   "file": "futureagi/agentic_eval/core_evals/fi_utils/token_count_helper.py",
+   "line": 265,
+   "quote": "max(token_usage.get(\"cached_input_tokens\") or 0, 0), prompt_tokens",
+   "problem": "LLM._update_token_usage (llm.py:686-696) stores cache_read_input_tokens and cache_creation_input_tokens, but calculate_total_cost reads only cached_input_tokens (token_count_helper.py:264-265), which nothing on this path writes, so a cache discount can never apply on the litellm path.",
+   "change": "Write cached_input_tokens from cache_read_input_tokens in _update_token_usage, or read the Anthropic keys in calculate_total_cost, and price cache writes at their own rate.",
+   "why": "Whether the total is too high or too low depends on whether litellm's prompt_tokens already includes the cache counts for each provider; that was not checked.",
+   "verify": "One cached Bedrock Claude judge turn: token_usage shows cache_read_input_tokens > 0, and after the fix the cost drops by the cached share."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "agentic_eval LLM._get_completion_content (sync: gateway, litellm, xai, vllm, protect)",
+   "file": "futureagi/agentic_eval/core/llm/llm.py",
+   "line": 740,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:1499",
+    "note": "_prepare_completion_payload builds messages/temperature/max_tokens/model with no cache_control; the judge and simulator callers add cache_control themselves (judge.py:358, llm_client.py:76), but the shared payload does not"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:687",
+    "fact": "anthropic-prompt-caching",
+    "note": "_update_token_usage reads cache_creation_input_tokens and cache_read_input_tokens into token_usage, but calculate_total_cost reads a different key (cached_input_tokens), so the cache fields never reach the cost; see note 'Eval cost helper reads a cache key the LLM wrapper never writes'"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:687",
+    "note": "the counter has a place for cache reads/writes but the cost helper does not forward them"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:737",
+    "note": "_set_last_finish_reason_from_response reads choices[0].finish_reason on the sync path; the async xai path (line 1149) skips it (see note)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:791",
+    "note": "Any exception, including 400/401/403, is retried MAX_RETRIES=3 times with RETRY_DELAY=5 (llm.py:88-89, 949); then _handle_final_fallback (llm.py:1870) answers with Vertex Gemini 3.7 Flash, then OpenAI GPT-5.1, with platform keys. See note 'Eval LLM answers with another provider's model after any error, and prices it as the chosen model'.",
+    "note_ref": "Eval LLM falls back to two other providers after any error, including ones a switch cannot fix"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:1496",
+    "note": "_prepare_completion_payload caps max_tokens against ModelConfigs/litellm max_output; vertex branch sends max_output_tokens instead (line 1517)"
+   }
+  },
+  {
+   "binding": "agentic_eval LLM._get_completion_with_tools (tool loop)",
+   "file": "futureagi/agentic_eval/core/llm/llm.py",
+   "line": 955,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:985",
+    "note": "payload from _prepare_completion_payload, no cache_control; callers (judge, simulator) add it to messages"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:1035",
+    "fact": "anthropic-prompt-caching",
+    "note": "same _update_token_usage / calculate_total_cost key mismatch as the sync path"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:1035",
+    "note": "counter records cache fields, cost does not use them"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:1034",
+    "note": "reads finish_reason via _set_last_finish_reason_from_response; judge.py acts on it (breaks on stop/end_turn)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:1008",
+    "note": "MAX_RETRIES=3, optional shared deadline; no fallback to another model on the tool path (raises on last attempt)"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:985",
+    "note": "max_tokens from _prepare_completion_payload cap"
+   }
+  },
+  {
+   "binding": "agentic_eval LLM._get_completion_content_async (async: gateway, litellm, xai)",
+   "file": "futureagi/agentic_eval/core/llm/llm.py",
+   "line": 1078,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:1116",
+    "note": "same payload as sync, no cache_control"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:1156",
+    "fact": "anthropic-prompt-caching",
+    "note": "same key mismatch; stream path (line 1346) calls _update_token_usage(chunk) on the last chunk only"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:1346",
+    "note": "stream usage from last chunk, counter records but cost does not forward"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:1149",
+    "note": "The async path never sets last_finish_reason (no call to _set_last_finish_reason_from_response after line 1078). No production code reads last_finish_reason (only tests), so this has no effect today; no note kept."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:1125",
+    "note": "MAX_RETRIES=3; final fallback to Vertex then OpenAI (_handle_final_fallback_async, line 1386)"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:1116",
+    "note": "max_tokens cap as sync"
+   }
+  },
+  {
+   "binding": "agentic_eval gateway client (_try_gateway_completion / _try_gateway_completion_async)",
+   "file": "futureagi/agentic_eval/core/llm/llm.py",
+   "line": 491,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:591",
+    "note": "_build_gateway_request_kwargs forwards model/messages/temperature/max_tokens/response_format/stream/tool_choice; no cache_control"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:837",
+    "fact": "anthropic-prompt-caching",
+    "note": "gateway response usage parsed by _update_token_usage; same key mismatch on the cost side"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:837",
+    "note": "counter records cache fields, cost does not forward"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:835",
+    "note": "reads finish_reason from gateway response"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:526",
+    "note": "GATEWAY_MAX_ATTEMPTS=3 with backoff (0.5,1,2); each attempt resends the identical payload"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core/llm/llm.py:600",
+    "note": "max_tokens from payload; gateway normalizes for OpenAI/Azure reasoning models"
+   }
+  },
+  {
+   "binding": "agentic_eval OpenRouter.basic_request (dspy LM)",
+   "file": "futureagi/agentic_eval/core/llm/openrouter.py",
+   "line": 60,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/openrouter.py:62",
+    "note": "single user message, no system prompt, no cache_control"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/openrouter.py:62",
+    "fact": "openai-prompt-caching",
+    "note": "returns choices[0].message.content; usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "futureagi/agentic_eval/core/llm/openrouter.py:62",
+    "note": "no usage read at all"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/openrouter.py:67",
+    "note": "finish_reason never read; a cut-off answer is returned as content"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core/llm/openrouter.py:62",
+    "note": "no retry loop; one attempt"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core/llm/openrouter.py:66",
+    "note": "max_tokens from kwargs (default 8196); sent on the request"
+   }
+  },
+  {
+   "binding": "falcon_ai FalconLLMClient.stream_completion (managed / bedrock / anthropic / openai)",
+   "file": "futureagi/ee/falcon_ai/llm_client.py",
+   "line": 167,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/ee/falcon_ai/llm_client.py:184",
+    "note": "_stream_managed payload has no cache_control; messages come from the agent loop"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "futureagi/ee/falcon_ai/llm_client.py:726",
+    "fact": "openai-prompt-caching",
+    "note": "_stream_openai parses usage.prompt_tokens/completion_tokens only; cached_tokens in prompt_tokens_details is dropped; agent.py accumulates prompt_tokens per chunk"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "futureagi/ee/falcon_ai/llm_client.py:726",
+    "note": "no place for the cached share in the normalised usage"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "futureagi/ee/falcon_ai/llm_client.py:221",
+    "note": "_stream_managed maps finish_reason length->max_tokens; agent.py reads finish_reason and breaks on stop/end_turn/max_tokens"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "futureagi/ee/falcon_ai/llm_client.py:760",
+    "note": "stream_with_retry max_retries=3 with exponential backoff + jitter; retries only on retryable status / empty stream / connection errors, not on truncation"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/ee/falcon_ai/llm_client.py:188",
+    "note": "max_tokens from FALCON_AI_MAX_TOKENS (default 16384); sent on every stream payload"
+   }
+  },
+  {
+   "binding": "falcon_ai _call_llm_simple (non-streaming: title, summary)",
+   "file": "futureagi/ee/falcon_ai/llm_client.py",
+   "line": 900,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/ee/falcon_ai/llm_client.py:915",
+    "note": "single user message, no cache_control"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "futureagi/ee/falcon_ai/llm_client.py:985",
+    "fact": "anthropic-prompt-caching",
+    "note": "returns content[0].text; usage is never read on any branch (anthropic, bedrock, openai)"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "futureagi/ee/falcon_ai/llm_client.py:985",
+    "note": "no usage read at all"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "futureagi/ee/falcon_ai/llm_client.py:985",
+    "note": "stop_reason/finish_reason never read; a truncated summary or title is returned as complete (see note 'Falcon context compaction')",
+    "note_ref": "Falcon compaction stores a summary cut off at 2048 tokens as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "futureagi/ee/falcon_ai/llm_client.py:900",
+    "note": "no retry loop; one attempt per call"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/ee/falcon_ai/llm_client.py:1046",
+    "note": "generate_summary passes max_tokens=2048; generate_title passes 30; both sent on the request but never checked against stop_reason"
+   }
+  },
+  {
+   "binding": "falcon_ai agent loop (usage accumulation + finish_reason)",
+   "file": "futureagi/ee/falcon_ai/agent.py",
+   "line": 405,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/ee/falcon_ai/agent.py:354",
+    "note": "system prompt injected per turn with no cache_control; token-budget nudge appended as a system message"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "futureagi/ee/falcon_ai/agent.py:413",
+    "fact": "openai-prompt-caching",
+    "note": "accumulates usage.get('prompt_tokens') per chunk; no cached_tokens read (cached share dropped)"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "futureagi/ee/falcon_ai/agent.py:413",
+    "note": "no place for the cached share"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "futureagi/ee/falcon_ai/agent.py:419",
+    "note": "reads finish_reason and breaks on stop/end_turn/max_tokens (line 467)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "futureagi/ee/falcon_ai/agent.py:405",
+    "note": "delegates to stream_with_retry (max_retries=3); MAX_ITERATIONS bounds the tool loop"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/ee/falcon_ai/agent.py:405",
+    "note": "max_tokens from the client (FALCON_AI_MAX_TOKENS, default 16384)"
+   }
+  },
+  {
+   "binding": "cluster_rca agent (gateway call_llm_raw, tool loop, cost ceiling)",
+   "file": "futureagi/ee/agenthub/cluster_rca/agent.py",
+   "line": 883,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/ee/agenthub/cluster_rca/agent.py:1153",
+    "note": "_initial_messages builds system+user with no cache_control; the comment at 1153 says Vertex caching is transparent and cache_control is Anthropic-only"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "futureagi/ee/agenthub/cluster_rca/agent.py:884",
+    "fact": "openai-prompt-caching",
+    "note": "Adds the x-agentcc-cost header per turn into total_cost_usd and stops at CLUSTER_RCA_COST_CEILING_USD (agent.py:828). The default model is vertex_ai/gemini-3.6-flash (agent.py:92), so the Anthropic cache gap does not apply by default; at the audited SHA the gateway prices Gemini's cached tokens at the full input rate (cost.go:274), a small overcount, fixed on dev by #7453."
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "futureagi/ee/agenthub/cluster_rca/agent.py:884",
+    "note": "The header carries one cost figure, no cached share; the agent has no place for one."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "futureagi/ee/agenthub/cluster_rca/agent.py:906",
+    "note": "reads choice.finish_reason and breaks on stop/end_turn; also breaks on no tool calls"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "futureagi/ee/agenthub/cluster_rca/agent.py:883",
+    "note": "no retry loop in the agent; the gateway's own retryer (routing/retry.go) may retry the upstream call on 429/5xx"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/ee/agenthub/cluster_rca/agent.py:873",
+    "note": "max_tokens from self.max_tokens; sent on every turn"
+   }
+  },
+  {
+   "binding": "traceerroragent JudgeAgent (Bedrock Anthropic, tool loop, cache_control)",
+   "file": "futureagi/ee/agenthub/traceerroragent/judge.py",
+   "line": 376,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "futureagi/ee/agenthub/traceerroragent/judge.py:358",
+    "note": "system prompt and initial user prompt each carry cache_control ephemeral, so Bedrock caches the static prefix across the tool loop"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "futureagi/ee/agenthub/traceerroragent/judge.py:465",
+    "fact": "anthropic-prompt-caching",
+    "note": "returns self.llm.token_usage which records cache_creation_input_tokens/cache_read_input_tokens, but the cost helper never reads them (key mismatch, see note 'Eval cost helper reads a cache key the LLM wrapper never writes')"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "futureagi/ee/agenthub/traceerroragent/judge.py:465",
+    "note": "counter has the fields, cost does not forward them"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "futureagi/ee/agenthub/traceerroragent/judge.py:389",
+    "note": "breaks on finish_reason stop/end_turn"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "futureagi/ee/agenthub/traceerroragent/judge.py:376",
+    "note": "delegates to LLM._get_completion_with_tools (MAX_RETRIES=3); the judge loop itself has max_turns"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/ee/agenthub/traceerroragent/judge.py:317",
+    "note": "max_tokens=16000"
+   }
+  },
+  {
+   "binding": "simulator futureagi_chat.generate_simulator_response (Bedrock Anthropic, cache_control, tool loop)",
+   "file": "futureagi/simulate/services/futureagi_chat/llm_client.py",
+   "line": 67,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "futureagi/simulate/services/futureagi_chat/llm_client.py:76",
+    "note": "system prompt content block carries cache_control ephemeral so Bedrock caches it across turns"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "futureagi/simulate/services/futureagi_chat/llm_client.py:128",
+    "fact": "anthropic-prompt-caching",
+    "note": "builds LLMUsage(input_tokens=prompt_tokens, output_tokens=completion_tokens, total=total); no cache fields; the LLMUsage model (chat.py:147) has no cache fields"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "futureagi/simulate/services/futureagi_chat/llm_client.py:128",
+    "note": "LLMUsage has no place for the cached share"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "futureagi/simulate/services/futureagi_chat/llm_client.py:118",
+    "note": "reads choice.message.content and tool_calls; finish_reason not read; a cut-off simulator turn is used as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "futureagi/simulate/services/futureagi_chat/llm_client.py:108",
+    "note": "delegates to LLM._get_completion_with_tools (MAX_RETRIES=3)"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/simulate/services/futureagi_chat/llm_client.py:108",
+    "note": "max_tokens from the caller"
+   }
+  },
+  {
+   "binding": "agentcc-gateway Anthropic provider (non-stream + stream)",
+   "file": "agentcc-gateway/internal/providers/anthropic/translate.go",
+   "line": 630,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "agentcc-gateway/internal/providers/anthropic/translate.go:324",
+    "note": "On /v1/chat/completions the provider rebuilds every message as plain text blocks and the system prompt as one string (translate.go:153, 172, 324); anthropicContentBlock (translate.go:44) has no cache_control field and the request has no top-level one, so a caller's cache_control never reaches Anthropic. The translation layer keeps the marks on purpose (to_openai.go:176) and the README advertises them (README.md:199). See finding gw-anthropic-drops-cache-marks.",
+    "finding": "gw-anthropic-drops-cache-marks"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "agentcc-gateway/internal/providers/anthropic/translate.go:630",
+    "fact": "anthropic-prompt-caching",
+    "note": "At the audited SHA anthropicUsage parses only input_tokens/output_tokens (translate.go:87, 630; stream.go:290). Fixed on the dev branch by merged PR #7453 (counts cache reads and writes and prices them). On this route the counts stay zero anyway, because the marks are dropped (finding gw-anthropic-drops-cache-marks).",
+    "note_ref": "Gateway meter leaves Anthropic cache tokens out on main (fixed on dev by #7453)"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "agentcc-gateway/internal/providers/anthropic/translate.go:630",
+    "note": "Not populated at the audited SHA; dev (#7453) fills PromptTokensDetails from cache_read_input_tokens."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/anthropic/translate.go:626",
+    "note": "mapStopReason maps end_turn->stop, max_tokens->length, tool_use->tool_calls; stream.go reads delta.StopReason"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/routing/retry.go:88",
+    "note": "Retryer.Execute retries the same request on 429/500/502/503/504 with exponential backoff + full jitter, MaxRetries default 2; bounded"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/anthropic/translate.go:128",
+    "note": "sets ar.MaxTokens from req.MaxTokens or MaxCompletionTokens, default 4096 when neither is set"
+   }
+  },
+  {
+   "binding": "agentcc-gateway OpenAI provider (chat + responses)",
+   "file": "agentcc-gateway/internal/providers/openai/openai.go",
+   "line": 407,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/providers/openai/openai.go:407",
+    "note": "OpenAI caches without a marker; the doc says the cached count is usage.input_tokens_details.cached_tokens (lp-facts openai-prompt-caching, checked 2026-12-10)"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/openai/responses_chat.go:888",
+    "fact": "openai-prompt-caching",
+    "note": "responses path reads input_tokens_details.cached_tokens into PromptTokensDetails; the chat path relies on the provider's usage chunk which the stream scanner relays"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/openai/responses_chat.go:888",
+    "note": "PromptTokensDetails carries cached_tokens; the cost plugin could read it but currently prices all prompt tokens at the input rate (cost.go:274 prices all prompt tokens at the input rate on main; see the meter note)"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/openai/responses_chat.go:862",
+    "note": "finishReason maps incomplete/max_output_tokens->length, content_filter->content_filter"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/routing/retry.go:88",
+    "note": "same gateway Retryer; OpenAI SDK client also retries by default (max_retries=2 in gateway_llm_client.py)"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/openai/openai.go:138",
+    "note": "normalizeMaxTokens rewrites max_tokens to max_completion_tokens for OpenAI reasoning models"
+   }
+  },
+  {
+   "binding": "agentcc-gateway Gemini provider (generateContent + streamGenerateContent)",
+   "file": "agentcc-gateway/internal/providers/gemini/gemini.go",
+   "line": 310,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/providers/gemini/gemini.go:310",
+    "note": "implicit caching is on by default on Gemini 2.5 and newer, no marker needed (lp-facts fetch:791361d8, checked 2026-12-10); explicit cachedContent is not used here"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/gemini/translate.go:1255",
+    "fact": "fetch:9e562c38",
+    "note": "usageFromMetadata keeps promptTokenCount whole and reads cachedContentTokenCount into prompt_tokens_details.cached_tokens (translate.go:1252-1255); the field is listed in the generate-content reference (lp-facts fetch:9e562c38, checked 2026-12-11)"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/gemini/translate.go:1255",
+    "note": "PromptTokensDetails carries cached_tokens; cost plugin does not apply the cache-read price (cost.go:274 prices all prompt tokens at the input rate on main; see the meter note)"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/gemini/translate.go:988",
+    "note": "mapGeminiFinishReason maps STOP->stop, MAX_TOKENS->length, SAFETY->content_filter"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/routing/retry.go:88",
+    "note": "same gateway Retryer on 429/5xx"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/gemini/gemini.go:310",
+    "note": "max_tokens mapped into generationConfig; Gemini has no separate output cap field here"
+   }
+  },
+  {
+   "binding": "agentcc-gateway Bedrock provider (converse + invoke stream)",
+   "file": "agentcc-gateway/internal/providers/bedrock/converse.go",
+   "line": 430,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "agentcc-gateway/internal/providers/bedrock/translate.go:39",
+    "note": "Neither the InvokeModel body (system is a plain string, translate.go:39) nor the Converse body (converse.go:174) carries cache_control or a cachePoint. Bedrock documents explicit caching through cache controls or checkpoints, and implicit caching only for some models (fact bedrock-prompt-caching); whether Claude on Bedrock caches without marks is not stated for each model in the capture, so this is recorded in the note, not as a finding.",
+    "note_ref": "Gateway Bedrock provider sends no cache marks and drops Bedrock cache counts on Converse"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "agentcc-gateway/internal/providers/bedrock/converse.go:431",
+    "fact": "bedrock-converse-usage",
+    "note": "converseUsage parses only inputTokens/outputTokens; cacheReadInputTokens and cacheWriteInputTokens (which Bedrock Converse reports) are dropped",
+    "note_ref": "Gateway Bedrock provider sends no cache marks and drops Bedrock cache counts on Converse"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "agentcc-gateway/internal/providers/bedrock/converse.go:431",
+    "note": "no place for the cached share"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/bedrock/converse.go:131",
+    "note": "StopReason field parsed; mapped in the response"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/routing/retry.go:88",
+    "note": "same gateway Retryer"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/bedrock/converse.go:430",
+    "note": "maxTokens in inferenceConfig from req.MaxTokens"
+   }
+  },
+  {
+   "binding": "agentcc-gateway Azure provider (chat + embeddings + image + speech + transcription)",
+   "file": "agentcc-gateway/internal/providers/azure/azure.go",
+   "line": 164,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "agentcc-gateway/internal/providers/azure/azure.go:164",
+    "note": "no marker sent; Azure OpenAI caching is not covered by the facts store, so not judged further"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/azure/azure.go:249",
+    "fact": "openai-prompt-caching",
+    "note": "stream sets StreamOptions.IncludeUsage; Azure returns OpenAI-shaped usage with input_tokens_details.cached_tokens, relayed by the scanner"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "agentcc-gateway/internal/providers/azure/azure.go:249",
+    "note": "usage relayed but the cost plugin does not apply the cached price"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/azure/azure.go:164",
+    "note": "OpenAI-shaped finish_reason relayed from the stream"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/routing/retry.go:88",
+    "note": "same gateway Retryer"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/azure/azure.go:145",
+    "note": "normalizeMaxTokens rewrites max_tokens to max_completion_tokens on api-versions that require it"
+   }
+  },
+  {
+   "binding": "agentcc-gateway Cohere provider (chat + embed + rerank)",
+   "file": "agentcc-gateway/internal/providers/cohere/cohere.go",
+   "line": 111,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/providers/cohere/translate.go:104",
+    "note": "Cohere caching is not covered by the facts store, so not judged; the request carries no cache field"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/providers/cohere/translate.go:219",
+    "note": "Cohere caching is not covered by the facts store, so not judged; the code reads input and output tokens only (translate.go:219-228)"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/providers/cohere/translate.go:219",
+    "note": "Cohere caching is not covered by the facts store, so not judged; no cached field is parsed"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/cohere/translate.go:214",
+    "note": "mapCohereFinishReason maps Cohere's finish_reason"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/routing/retry.go:88",
+    "note": "same gateway Retryer"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/providers/cohere/translate.go:104",
+    "note": "max_tokens or max_completion_tokens copied into the request"
+   }
+  },
+  {
+   "binding": "agentcc-gateway response cache plugin (exact + semantic + conditional)",
+   "file": "agentcc-gateway/internal/plugins/cache/plugin.go",
+   "line": 113,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/plugins/cache/plugin.go:113",
+    "note": "this is the gateway's own response cache, not a provider prompt cache; BuildCacheKey hashes the request"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/plugins/cache/plugin.go:113",
+    "note": "a cache hit serves the stored response with its original usage; no new provider call"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/plugins/cache/plugin.go:113",
+    "note": "response cache, not provider cache"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/plugins/cache/plugin.go:113",
+    "note": "stored response carries its original finish_reason"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/plugins/cache/plugin.go:113",
+    "note": "no provider call on a hit"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/plugins/cache/plugin.go:113",
+    "note": "no provider call on a hit"
+   }
+  },
+  {
+   "binding": "agentcc-gateway cost plugin (catalogue + reported cost)",
+   "file": "agentcc-gateway/internal/plugins/cost/cost.go",
+   "line": 273,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/plugins/cost/cost.go:273",
+    "note": "prices a response, does not send a request"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "agentcc-gateway/internal/plugins/cost/cost.go:183",
+    "fact": "anthropic-prompt-caching",
+    "note": "CostOptions.Cached is set only on a gateway response-cache hit, not on a provider prompt-cache hit; CachedInputPerToken is in the catalogue (litellm.json) but never applied to provider cache reads (cost.go:274 prices all prompt tokens at the input rate on main; see the meter note)"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "agentcc-gateway/internal/plugins/cost/cost.go:183",
+    "note": "no breakdown of cached vs uncached in the priced cost"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/plugins/cost/cost.go:273",
+    "note": "does not read finish_reason"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/plugins/cost/cost.go:273",
+    "note": "does not retry"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/plugins/cost/cost.go:273",
+    "note": "does not set output caps"
+   }
+  },
+  {
+   "binding": "agentcc-gateway routing retryer (failover + retry on 429/5xx)",
+   "file": "agentcc-gateway/internal/routing/retry.go",
+   "line": 88,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/routing/retry.go:88",
+    "note": "retries the same request; does not add a cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/routing/retry.go:88",
+    "note": "retries do not read usage"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/routing/retry.go:88",
+    "note": "the retryer does not read or record usage at all"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/routing/retry.go:88",
+    "note": "does not read finish_reason"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/routing/retry.go:94",
+    "note": "retries the identical request on 429/500/502/503/504, MaxRetries default 2, exponential backoff with full jitter; bounded"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/routing/retry.go:88",
+    "note": "does not set output caps"
+   }
+  },
+  {
+   "binding": "agentcc-gateway localizer transport (error_localizer -> agentcc /v1/messages)",
+   "file": "futureagi/ee/evals/localizer/agentcc_transport.py",
+   "line": 276,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/ee/evals/localizer/agentcc_transport.py:196",
+    "note": "forwards the SDK's payload (which may carry cache_control from Claude Code) unchanged; no marker added by the transport"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "futureagi/ee/evals/localizer/agentcc_transport.py:276",
+    "fact": "anthropic-prompt-caching",
+    "note": "accumulates prompt_tokens += input_tokens + cache_read_input_tokens from message_start/message_delta; this is the one place that adds the cache read to the prompt count correctly"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "futureagi/ee/evals/localizer/agentcc_transport.py:276",
+    "note": "adds cache_read into prompt_tokens but does not record the cached share separately; cache_creation_input_tokens is not added"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "futureagi/ee/evals/localizer/agentcc_transport.py:240",
+    "note": "relays the stream to the SDK; does not read stop_reason itself (the SDK does)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "futureagi/ee/evals/localizer/agentcc_transport.py:189",
+    "note": "no retry in the transport; the SDK retries"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "futureagi/ee/evals/localizer/agentcc_transport.py:196",
+    "note": "forwards the payload's max_tokens unchanged"
+   }
+  },
+  {
+   "binding": "agentic_eval embeddings serving_client (self-hosted model serving)",
+   "file": "futureagi/agentic_eval/core/embeddings/serving_client.py",
+   "line": 118,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "futureagi/agentic_eval/core/embeddings/serving_client.py:118",
+    "note": "calls a self-hosted model-serving service, not a hosted provider; no cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "futureagi/agentic_eval/core/embeddings/serving_client.py:118",
+    "note": "embedding responses carry no token usage"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "futureagi/agentic_eval/core/embeddings/serving_client.py:118",
+    "note": "embedding responses carry no token usage, so no cached share to break down"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "futureagi/agentic_eval/core/embeddings/serving_client.py:118",
+    "note": "embeddings have no stop reason"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core/embeddings/serving_client.py:97",
+    "note": "requests.Session with HTTPAdapter max_retries (built-in urllib3 retry); bounded"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "futureagi/agentic_eval/core/embeddings/serving_client.py:118",
+    "note": "embeddings have no output cap"
+   }
+  },
+  {
+   "binding": "experiments/src/agent + playground (dead code, OpenRouter direct)",
+   "file": "futureagi/ee/experiments/src/agent/agent.py",
+   "line": 27,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "ee/experiments/src is not imported by Django (no import ee.experiments anywhere outside the folder); AgentTask and QualitativeEvaluator construct OpenAI clients with hardcoded retired models (anthropic/claude-3.5-sonnet:beta, anthropic/claude-3-opus) but are never reached from a request path"
+  },
+  {
+   "binding": "fi-collector pricing (span cost from OTLP attributes)",
+   "file": "fi-collector/pkg/pricing/table.go",
+   "line": 192,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "fi-collector/pkg/pricing/table.go:192",
+    "note": "prices spans from OTLP attributes; does not send provider requests"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "fi-collector/pkg/pricing/table.go:31",
+    "fact": "anthropic-prompt-caching",
+    "note": "modelPrice has only InputCostPerToken/OutputCostPerToken (+128k tiers); the comment at line 11 says cache-read/cache-creation costs were never applied by either implementation"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "fi-collector/pkg/pricing/table.go:31",
+    "note": "no cached field in the price struct"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "fi-collector/pkg/pricing/table.go:192",
+    "note": "does not read finish_reason"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "fi-collector/pkg/pricing/table.go:192",
+    "note": "does not retry"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "fi-collector/pkg/pricing/table.go:192",
+    "note": "does not set output caps"
+   }
+  },
+  {
+   "binding": "tracer otel cost (calculate_cost_from_tokens, cache-aware refusal)",
+   "file": "futureagi/tracer/utils/otel.py",
+   "line": 1779,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "futureagi/tracer/utils/otel.py:1779",
+    "note": "prices a span from attributes; does not send provider requests"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "futureagi/tracer/utils/otel.py:1779",
+    "fact": "anthropic-prompt-caching",
+    "note": "when cache_read_tokens/cache_write_tokens attributes are present and no billed cost is given, the tracer marks fi.cost.kind=unknown and returns 0 rather than manufacturing a two-count estimate; this is the correct refusal"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "futureagi/tracer/utils/otel.py:1779",
+    "note": "keeps the cache read/write attributes on the span; cost is left unknown rather than mispriced"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "futureagi/tracer/utils/otel.py:1779",
+    "note": "does not read finish_reason"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "futureagi/tracer/utils/otel.py:1779",
+    "note": "does not retry"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "futureagi/tracer/utils/otel.py:1779",
+    "note": "does not set output caps"
+   }
+  },
+  {
+   "binding": "tracer trace_investigation (reads cached_tokens from stored usage)",
+   "file": "futureagi/tracer/services/trace_investigation.py",
+   "line": 1073,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "futureagi/tracer/services/trace_investigation.py:1073",
+    "note": "reads stored span usage, does not send provider requests"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "futureagi/tracer/services/trace_investigation.py:1073",
+    "fact": "openai-prompt-caching",
+    "note": "reads prompt_tokens_details.cached_tokens into cached_input_tokens on the investigation model; this is a read of stored data, correct"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "futureagi/tracer/services/trace_investigation.py:1073",
+    "note": "stores the cached count separately"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "futureagi/tracer/services/trace_investigation.py:1073",
+    "note": "reads stored span usage, does not read a finish reason"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "futureagi/tracer/services/trace_investigation.py:1073",
+    "note": "reads stored data, does not send or retry a request"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "futureagi/tracer/services/trace_investigation.py:1073",
+    "note": "reads stored data, does not set an output cap"
+   }
+  },
+  {
+   "binding": "agentic_eval llm_services OpenAiService.chat_completion (reached from ee/evals/llm/llm_evaluator.py:191 and fi_evals functions.py:1763)",
+   "file": "futureagi/agentic_eval/core_evals/llm_services/openai_api.py",
+   "line": 52,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "futureagi/agentic_eval/core_evals/llm_services/openai_api.py:60",
+    "note": "OpenAI prompt caching is automatic; no cache marker is sent"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core_evals/llm_services/openai_api.py:68",
+    "note": "metadata usage records only completion, prompt and total tokens; the cost helper gets dict(response.usage), so no cached count reaches the cost",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core_evals/llm_services/openai_api.py:72",
+    "note": "no cached share is stored or priced on this path"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core_evals/llm_services/openai_api.py:75",
+    "note": "require_choice (completion_result.py:6) only checks that content or tool calls exist; finish_reason is read only for tool_calls, so a length cut-off is not detected"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core_evals/llm_services/openai_api.py:51",
+    "note": "bounded: retry_chat re-sends the identical request up to 3 times, 2 s apart; it retries every exception except EmptyCompletionError, so a 400 or 401 is also sent 3 times"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "futureagi/agentic_eval/core_evals/llm_services/openai_api.py:52",
+    "note": "max_tokens is caller-supplied through kwargs; this path sets no default"
+   }
+  },
+  {
+   "binding": "agentcc-gateway native /v1/messages relay (Anthropic pass-through, stream and non-stream)",
+   "file": "agentcc-gateway/internal/server/handlers_anthropic.go",
+   "line": 352,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/server/handlers_anthropic.go:160",
+    "note": "The caller's body is forwarded unchanged to the Anthropic provider (fast path for AnthropicNativeProvider), so cache_control blocks reach Anthropic."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "agentcc-gateway/internal/anthropicfmt/format.go:79",
+    "note": "At the audited SHA ExtractUsage returns input_tokens and output_tokens only, and applyAnthropicUsage (handlers_anthropic.go:399) prices those; cache reads and writes are left out. Fixed on dev by merged PR #7453.",
+    "fact": "anthropic-prompt-caching",
+    "note_ref": "Gateway meter leaves Anthropic cache tokens out on main (fixed on dev by #7453)"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "agentcc-gateway/internal/server/handlers_anthropic.go:399",
+    "note": "No cached share at the audited SHA; dev (#7453) carries it."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/server/handlers_anthropic.go:352",
+    "note": "The relay passes stop_reason to the caller unchanged; the caller acts on it."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "agentcc-gateway/internal/server/handlers_anthropic.go:352",
+    "note": "One upstream attempt per relay; the native fast path does not go through the routing retryer."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/server/handlers_anthropic.go:61",
+    "note": "max_tokens is required from the caller (handlers_anthropic.go:61) and forwarded unchanged."
+   }
+  },
+  {
+   "binding": "agentcc-gateway native GenAI relay (generateContent / streamGenerateContent)",
+   "file": "agentcc-gateway/internal/server/handlers_genai.go",
+   "line": 440,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/server/handlers_genai.go:440",
+    "note": "Body forwarded unchanged; Gemini caches implicitly on supported models and explicit cachedContent is the caller's choice."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "agentcc-gateway/internal/genaifmt/format.go:119",
+    "note": "ExtractUsageMetadata reads promptTokenCount, which includes cached tokens on Gemini, so totals are complete; the gemini fact capture is NOT PROOF, so this rests on the code and the OpenAI-shaped Gemini provider path that reads cachedContentTokenCount separately.",
+    "fact": "gemini-context-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "agentcc-gateway/internal/server/handlers_genai.go:440",
+    "note": "Only prompt and completion counts are lifted; the cached share is not recorded on this route."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/server/handlers_genai.go:440",
+    "note": "Relayed to the caller unchanged."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "agentcc-gateway/internal/server/handlers_genai.go:440",
+    "note": "Single upstream attempt on the native route."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "agentcc-gateway/internal/server/handlers_genai.go:440",
+    "note": "generationConfig.maxOutputTokens forwarded as sent by the caller."
+   }
+  },
+  {
+   "binding": "ee.usage gateway_llm_client.call_llm / call_llm_raw (shared gateway transport, litellm fallback)",
+   "file": "futureagi/ee/usage/services/gateway_llm_client.py",
+   "line": 139,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/ee/usage/services/gateway_llm_client.py:150",
+    "note": "Plain messages; no cache_control added. Default models used through it are Gemini/OpenAI (implicit caching), so no finding."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "futureagi/ee/usage/services/gateway_llm_client.py:127",
+    "note": "call_llm returns content only; call_llm_raw returns the gateway's x-agentcc-cost header, priced by the gateway cost plugin (see the cost plugin row)."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "futureagi/ee/usage/services/gateway_llm_client.py:127",
+    "note": "No usage counter of its own."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "futureagi/ee/usage/services/gateway_llm_client.py:157",
+    "note": "call_llm returns choices[0].message.content without reading finish_reason; callers (ee/agenthub/insights/llm.py:350) parse JSON from it, so a cut-off reply fails at parse time rather than being stored silently."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "futureagi/ee/usage/services/gateway_llm_client.py:187",
+    "note": "litellm fallback uses num_retries=3 when the gateway call fails outside ee mode."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/ee/usage/services/gateway_llm_client.py:143",
+    "note": "max_tokens default 8100, sent on both paths."
+   }
+  },
+  {
+   "binding": "agentic_eval LiteLLMService.chat_completion",
+   "file": "futureagi/agentic_eval/core_evals/llm_services/litellm_api.py",
+   "line": 29,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core_evals/llm_services/litellm_api.py:34",
+    "note": "Messages passed through from the caller; no marks added here."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "futureagi/agentic_eval/core_evals/llm_services/litellm_api.py:34",
+    "note": "Returns content only; no usage read."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "futureagi/agentic_eval/core_evals/llm_services/litellm_api.py:34",
+    "note": "No usage read."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core_evals/llm_services/litellm_api.py:37",
+    "note": "finish_reason not read; content returned."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core_evals/llm_services/litellm_api.py:42",
+    "note": "json_completion is wrapped in @retry(stop_max_attempt_number=3, wait_fixed=2000)."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "futureagi/agentic_eval/core_evals/llm_services/litellm_api.py:34",
+    "note": "Output cap comes from caller kwargs."
+   }
+  },
+  {
+   "binding": "agent_opt LiteLLMGenerator.generate (prompt optimizer candidates)",
+   "file": "futureagi/ee/agent_opt/generators/litellm_generator.py",
+   "line": 30,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/ee/agent_opt/generators/litellm_generator.py:65",
+    "note": "Single prompt from a template; no marks. One-shot generation, so a mark would rarely pay back."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "futureagi/ee/agent_opt/generators/litellm_generator.py:65",
+    "note": "Returns content only; no usage read."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "futureagi/ee/agent_opt/generators/litellm_generator.py:65",
+    "note": "No usage read."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "futureagi/ee/agent_opt/generators/litellm_generator.py:72",
+    "note": "finish_reason not read; content returned to the optimizer, which scores it."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "futureagi/ee/agent_opt/generators/litellm_generator.py:65",
+    "note": "No retry loop."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "futureagi/ee/agent_opt/generators/litellm_generator.py:65",
+    "note": "Output cap from caller kwargs."
+   }
+  },
+  {
+   "binding": "skills_hub complete_skill_turn (skill test runs via litellm)",
+   "file": "futureagi/model_hub/services/skills_hub/v11/model_calls.py",
+   "line": 265,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/model_hub/services/skills_hub/v11/model_calls.py:328",
+    "note": "Messages from the skill test; no marks added."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "futureagi/model_hub/services/skills_hub/v11/model_calls.py:389",
+    "note": "Reads prompt_tokens and completion_tokens and prices them at the connection's input/output price; no cached share. Low impact: test runs.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "futureagi/model_hub/services/skills_hub/v11/model_calls.py:389",
+    "note": "No place for the cached share."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "futureagi/model_hub/services/skills_hub/v11/model_calls.py:407",
+    "note": "finish_reason returned in CompletionResult to the caller."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "futureagi/model_hub/services/skills_hub/v11/model_calls.py:328",
+    "note": "One attempt."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/model_hub/services/skills_hub/v11/model_calls.py:305",
+    "note": "max_tokens from parameters['max_output_tokens']."
+   }
+  },
+  {
+   "binding": "run_prompt LiteLLMResponse (playground and dataset run-prompt, non-stream and stream)",
+   "file": "futureagi/agentic_eval/core_evals/run_prompt/litellm_response.py",
+   "line": 1472,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core_evals/run_prompt/litellm_response.py:1472",
+    "note": "no cache_control anywhere under run_prompt/; the user's prompt goes to litellm as written"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core_evals/run_prompt/litellm_response.py:1497",
+    "note": "reads prompt_tokens, completion_tokens and total_tokens only; cache counts are not recorded",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core_evals/run_prompt/litellm_response.py:1497",
+    "note": "no cached share is kept"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core_evals/run_prompt/litellm_response.py:1472",
+    "note": "finish_reason is not read anywhere under run_prompt/ or llm_handler.py; a reply cut at the user's max_tokens is stored as the answer. Not raised as a note: the cap is the user's own setting and the text is shown to them"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core_evals/run_prompt/litellm_response.py:215",
+    "note": "retry helper repeats the same call up to 10 times on timeouts only (backoff 1 to 10 seconds)"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core_evals/run_prompt/litellm_response.py:1753",
+    "note": "user max_tokens, clamped to the model's maximum"
+   }
+  },
+  {
+   "binding": "run_prompt llm_handler (litellm.completion / acompletion, 4 call sites)",
+   "file": "futureagi/agentic_eval/core_evals/run_prompt/runprompt_handlers/handlers/llm_handler.py",
+   "line": 145,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core_evals/run_prompt/runprompt_handlers/handlers/llm_handler.py:145",
+    "note": "payload built by payload_builder with no cache_control"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core_evals/run_prompt/runprompt_handlers/handlers/llm_handler.py:145",
+    "note": "usage counts are not read in the handler itself; the shared LiteLLMResponse row above is where tokens are read",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core_evals/run_prompt/runprompt_handlers/handlers/llm_handler.py:145",
+    "note": "no cached share is kept"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core_evals/run_prompt/runprompt_handlers/handlers/llm_handler.py:145",
+    "note": "finish_reason is not read"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "futureagi/agentic_eval/core_evals/run_prompt/runprompt_handlers/handlers/llm_handler.py:145",
+    "note": "one call, errors mapped by litellm_try_except"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/agentic_eval/core_evals/run_prompt/runprompt_handlers/utils/payload_builder.py:125",
+    "note": "payload builder sets max_tokens from the user setting (int(context.max_tokens))"
+   }
+  },
+  {
+   "binding": "fix_your_agent DirectEvaluator._call_llm_async (litellm.acompletion)",
+   "file": "futureagi/ee/agenthub/fix_your_agent/direct_evaluator.py",
+   "line": 394,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/ee/agenthub/fix_your_agent/direct_evaluator.py:394",
+    "note": "one user message, no cache_control; each prompt is different"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "futureagi/ee/agenthub/fix_your_agent/direct_evaluator.py:394",
+    "note": "no usage is read here, so there is no counter to judge"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "futureagi/ee/agenthub/fix_your_agent/direct_evaluator.py:394",
+    "note": "no usage is read here"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "futureagi/ee/agenthub/fix_your_agent/direct_evaluator.py:400",
+    "note": "reads choices[0].message.content only; on any exception it returns the string \"Error: ...\" (line 408), which the caller passes to the evals as the model output (lines 216-248). Not verified end to end, not raised"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "futureagi/ee/agenthub/fix_your_agent/direct_evaluator.py:394",
+    "note": "single call"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "futureagi/ee/agenthub/fix_your_agent/direct_evaluator.py:394",
+    "note": "no max_tokens is sent, the model default applies"
+   }
+  },
+  {
+   "binding": "agent_opt GEPA reflection LM (litellm.completion)",
+   "file": "futureagi/ee/agent_opt/optimizers/gepa.py",
+   "line": 104,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/ee/agent_opt/optimizers/gepa.py:104",
+    "note": "no cache_control"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "futureagi/ee/agent_opt/optimizers/gepa.py:104",
+    "note": "no usage is read here"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "futureagi/ee/agent_opt/optimizers/gepa.py:104",
+    "note": "no usage is read here"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "futureagi/ee/agent_opt/optimizers/gepa.py:109",
+    "note": "returns message.content without the finish reason"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "futureagi/ee/agent_opt/optimizers/gepa.py:104",
+    "note": "single call; the GEPA library drives the loop"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "futureagi/ee/agent_opt/optimizers/gepa.py:104",
+    "note": "no max_tokens in the reflection call (the probe at :65 sends max_tokens=1)"
+   }
+  },
+  {
+   "binding": "agent_opt random_search teacher call (litellm.completion, JSON mode)",
+   "file": "futureagi/ee/agent_opt/optimizers/random_search.py",
+   "line": 332,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/ee/agent_opt/optimizers/random_search.py:332",
+    "note": "no cache_control"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "futureagi/ee/agent_opt/optimizers/random_search.py:332",
+    "note": "no usage is read here"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "futureagi/ee/agent_opt/optimizers/random_search.py:332",
+    "note": "no usage is read here"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "futureagi/ee/agent_opt/optimizers/random_search.py:339",
+    "note": "finish_reason is not read, but a cut-off JSON reply fails PromptVariations validation and raises RuntimeError (line 350), so it is not silent"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "futureagi/ee/agent_opt/optimizers/random_search.py:332",
+    "note": "single call"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/ee/agent_opt/optimizers/random_search.py:327",
+    "note": "max_tokens set to the model's maximum output (_get_max_output_tokens)"
+   }
+  },
+  {
+   "binding": "tracer explore_trace sub-flow summary (litellm.completion, Bedrock Haiku ARN)",
+   "file": "futureagi/ai_tools/tools/tracing/explore_trace.py",
+   "line": 379,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "futureagi/ai_tools/tools/tracing/explore_trace.py:379",
+    "note": "no cache_control; one-shot call"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "futureagi/ai_tools/tools/tracing/explore_trace.py:379",
+    "note": "no usage is read here"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "futureagi/ai_tools/tools/tracing/explore_trace.py:379",
+    "note": "no usage is read here"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "futureagi/ai_tools/tools/tracing/explore_trace.py:388",
+    "note": "finish_reason is not read; a cut or unparsable reply returns empty sub_flows (line 409)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "futureagi/ai_tools/tools/tracing/explore_trace.py:379",
+    "note": "single call"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "futureagi/ai_tools/tools/tracing/explore_trace.py:385",
+    "note": "max_tokens=16000"
+   }
+  },
+  {
+   "binding": "kb_seed_instruction_agent (through the shared LLM wrapper)",
+   "file": "futureagi/ee/agenthub/synthetic_data_agent/kb_seed_instruction_agent.py",
+   "line": 130,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "calls LLM._get_completion_content (lines 130, 311), covered by the agentic_eval LLM rows"
+  },
+  {
+   "binding": "traceerror.py litellm framework label",
+   "file": "futureagi/ee/agenthub/traceerroragent/traceerror.py",
+   "line": 334,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "names the framework for tracing and builds no request; the calls run in judge.py (own row)"
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "gw-anthropic-drops-cache-marks",
+   "terms": "cache_control,prompt caching,anthropic cache marks,cache_control dropped chat completions",
+   "files": [
+    "agentcc-gateway/internal/providers/anthropic/translate.go",
+    "agentcc-gateway/internal/providers/anthropic/anthropic.go"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1122"
+   ],
+   "pr_file_hits": [
+    "#8546",
+    "#8757",
+    "#7913"
+   ],
+   "coverage": "issues 766, prs 1500, discussions 10, commits 300, capped=True"
+  },
+  {
+   "finding": "falcon-compaction-truncated-summary",
+   "terms": "compaction,context_summary,generate_summary,summary truncated,max_tokens,stop_reason,falcon summary",
+   "files": [
+    "futureagi/ee/falcon_ai/context_manager.py",
+    "futureagi/ee/falcon_ai/llm_client.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#8727",
+    "pr#7061",
+    "issue#8336",
+    "pr#8343",
+    "pr#5485",
+    "pr#7209",
+    "pr#8184",
+    "issue#8177",
+    "pr#8215"
+   ],
+   "pr_file_hits": [
+    "#8742"
+   ],
+   "coverage": "issues 766, prs 1500, discussions 10, commits 300, capped=True"
+  },
+  {
+   "finding": "eval-final-fallback",
+   "terms": "_handle_final_fallback,final fallback,fallback model,FAILED_TO_PROCESS_EVALUATION,fallback vertex openai,retry 401",
+   "files": [
+    "futureagi/agentic_eval/core/llm/llm.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#6414",
+    "issue#6127",
+    "issue#8685",
+    "pr#7237",
+    "pr#7270",
+    "pr#6676",
+    "pr#6327",
+    "pr#7867",
+    "issue#7865",
+    "pr#8542"
+   ],
+   "pr_file_hits": [
+    "#8029"
+   ],
+   "coverage": "issues 766, prs 1500, discussions 10, commits 300, capped=True"
+  }
+ ],
+ "gateway": true
+}
