@@ -49,7 +49,7 @@ With no flag, `score` uses `.leanprompt/usage.jsonl` when it exists and `.leanpr
 - **Per run.** A finding in a CLI or batch tool can give its figure per run (`"unit": "run"`, with `tokens_per_run` and a top-level `run` saying what one run is) instead of per 1,000 calls. Its `share` is still a share of the app's tokens, so the score is the same whichever unit the figure uses. The page and the Markdown report keep one total per unit and never add them.
 - **Counted.** A figure counted from the app's own committed output (`"evidence": "counted"`, with `counted_from`) is labelled "counted" instead of "estimate". It is scored like any other.
 - **Private.** A finding or note marked `"private": true` (security, privacy, legal) is left out of the score and of every public output, and listed only in `.leanprompt/private.md`. `score.json` does not mention it.
-- **Correctness rules.** LP-GE-12, LP-GE-13, LP-GE-15, LP-GE-16 and LP-GE-17 are correctness rules like LP-GE-11: recorded as notes, never scored. LP-GE-14 (a cache or change key that never hits) is a waste rule and is scored.
+- **Correctness rules.** LP-GE-12, LP-GE-13, LP-GE-15, LP-GE-16, LP-GE-17 and LP-GE-18 are correctness rules like LP-GE-11: recorded as notes, never scored. LP-GE-14 (a cache or change key that never hits) is a waste rule and is scored.
 
 No score change: a findings file valid in 0.1.0-dev.14 scores the same.
 

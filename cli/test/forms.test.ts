@@ -18,6 +18,26 @@ function relLinks(text: string): string[] {
     .filter((t) => !/^[a-z][a-z0-9+.-]*:/i.test(t) && !t.startsWith("#") && !t.startsWith("<"));
 }
 
+describe("plugin size (Anthropic plugin directory)", () => {
+  // The directory refuses a plugin from an organization that is not Verified
+  // when its folder holds more than 500 KiB of text, or any one file more than
+  // 256 KiB (refusal of 0.1.0-dev.17, 2026-12). Counted on the built plugin/ text.
+  const KIB = 1024;
+  const files = [...built.entries()].filter(([k]) => k.startsWith("plugin/"));
+  const size = (v: string) => Buffer.byteLength(v, "utf8");
+
+  it("no plugin file is over 256 KiB", () => {
+    for (const [k, v] of files) expect(size(v), k).toBeLessThanOrEqual(256 * KIB);
+  });
+
+  // Known over the limit: about 630 KiB. This test passes while the plugin is too
+  // big and fails once it fits; then drop `.fails` so it guards the limit.
+  it.fails("plugin text is at most 500 KiB", () => {
+    const total = files.reduce((n, [, v]) => n + size(v), 0);
+    expect(total, `${Math.round(total / KIB)} KiB`).toBeLessThanOrEqual(500 * KIB);
+  });
+});
+
 describe("buildForms", () => {
   it("is deterministic and sorted", () => {
     const again = buildForms(ROOT);

@@ -27,7 +27,7 @@ Python:
 rg -n '(title|label|classif|tag|summary|is_|should_)\w*\(' -g '*.py'
 rg -n 'model\s*=\s*(MODEL|settings\.\w*model|DEFAULT_MODEL)' -g '*.py'
 ```
-Shapes: `generate_title(history)` calling the main model with the whole history; `is_spam(text)` or `classify(text, LABELS)` using the same `MODEL` constant as the agent; a reasoning model at high effort for a yes/no question.
+Shapes: `generate_title(history)` calling the main model with the whole history; `is_spam(text)` or `classify(text, LABELS)` using the same `MODEL` constant as the agent; a reasoning model at high effort for a yes/no question. A title or label call that sends the whole message and the whole reply with no length cut while a sibling helper in the same repo already cuts its input (cherry-studio at fbe6567: the note-title call cuts to 2,000 characters, the chat-title call sends everything): report the uncut one and point at the sibling's cut as the fix the repo already uses.
 
 TS/JS:
 ```

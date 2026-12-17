@@ -49,6 +49,8 @@ The owner:
 7. Review and submit: keep **GitHub push webhook**, then **Submit for review**; set up push updates if you have admin access to the repository.
 8. When the version passes, select **Publish**. Later releases: bump the version, push to `main`; the directory picks the commit up.
 
+Size limit. For an organization that is not Verified, the directory refuses a plugin whose folder holds more than 500 KiB of text; no single file may be over 256 KiB. 0.1.0-dev.17 was refused for this (about 630 KiB, every file Markdown). `cli/test/forms.test.ts` measures the built `plugin/` text against both limits; the 500 KiB check is marked as a known failure until the plugin fits. Organization Verified status is requested in the portal under **Submissions**, **Help and appeals**, **Request verified** (a paid plan and a proven domain; a person decides). A refused version can be appealed from its **Review** tab; pushing a new version closes the open appeal, so do not push to `main` while one is open.
+
 ## Cursor marketplace
 
 Cursor plugins are git repositories with a `.cursor-plugin/plugin.json` manifest; every plugin must be open source and every update is reviewed. Sources: [cursor.com/docs/plugins](https://cursor.com/docs/plugins), [plugins reference](https://cursor.com/docs/reference/plugins), the manifest schema in [cursor/plugins](https://github.com/cursor/plugins/blob/main/schemas/plugin.schema.json).

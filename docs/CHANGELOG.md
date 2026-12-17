@@ -11,7 +11,7 @@ The first release.
 - `leanprompt`: the entry point; `/leanprompt` lists the commands (init, audit, fix, measure, score, report, lesson) and routes each to the skill that does the work.
 - `llm-call-audit`: finds every LLM call in an app, checks it against the rules, ranks the findings and writes `leanprompt-report.md` and `.leanprompt/findings.json`; asks before editing code, installing a package or running billed requests.
 - `prefill-cache`: rules LP-PC-01 to LP-PC-12 for prompts a provider's prefix cache can reuse.
-- `generation-economy`: rules LP-GE-01 to LP-GE-10 and LP-GE-14 for calls and output that are not wasted, and six correctness rules recorded as notes: LP-GE-11 (spend meters), LP-GE-12 (cut-off answers), LP-GE-13 (retired default models), LP-GE-15 (timeouts), LP-GE-16 (fallbacks) and LP-GE-17 (output caps that do nothing).
+- `generation-economy`: rules LP-GE-01 to LP-GE-10 and LP-GE-14 for calls and output that are not wasted, and seven correctness rules recorded as notes: LP-GE-11 (spend meters), LP-GE-12 (cut-off answers), LP-GE-13 (retired default models), LP-GE-15 (timeouts), LP-GE-16 (fallbacks), LP-GE-17 (output caps that do nothing) and LP-GE-18 (tool calls replayed as text).
 - `prompt-diet`: rules LP-PD-01 to LP-PD-06 for dead weight in what each call sends; every trim carries an answer check.
 - `measure-loop`: the usage logger, the stable-head CI test (vitest and pytest templates on kvsig ids), replay before and after, and the score.
 - `lmwarden`: rules LP-LW-01 to LP-LW-03 for self-hosted engines, and reading engine facts from LM Warden. Prompt Lens is described as planned.
@@ -40,6 +40,17 @@ The first release.
 - Per-assistant forms generated from one source and checked in CI; a Claude Code plugin marketplace in `.claude-plugin/` that installs the small `plugin/` folder, and a Cursor manifest in `.cursor-plugin/`.
 - `npm run check:numbers`: every number with a unit in the README, the public docs and the skills cites an evidence row or a measured result.
 - Apache-2.0 for code, CC BY 4.0 for the skills and docs; README, CONTRIBUTING, GOVERNANCE and SECURITY (the last three under `.github/`).
+
+## Unreleased
+
+### Score change
+
+None. LP-GE-18 is a correctness rule, recorded as a note.
+
+### Added
+
+- **LP-GE-18, replay earlier tool calls as tool calls, not as text.** An agent that appends a digest of old tool results to its own replayed messages teaches the model to write such lines instead of calling tools, with invented results. Found in a production chat agent that reported a repair it never made.
+- The plugin's README has four example prompts.
 
 ## 0.1.0-dev.17 – 2026-12-01
 

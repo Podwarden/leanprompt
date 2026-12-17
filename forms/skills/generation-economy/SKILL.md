@@ -6,9 +6,9 @@ license: CC-BY-4.0
 
 # generation-economy
 
-Stops paying to generate, or to prefill again, what one call could have produced. Seventeen rules, `LP-GE-01` to `LP-GE-17`, each in its own file under `rules/`, each with a way to detect it in code, the smallest fix, what the fix must not break, and how to verify it.
+Stops paying to generate, or to prefill again, what one call could have produced. Eighteen rules, `LP-GE-01` to `LP-GE-18`, each in its own file under `rules/`, each with a way to detect it in code, the smallest fix, what the fix must not break, and how to verify it.
 
-Six of them are correctness rules (`saves: none`): LP-GE-11 (meter every billed token), LP-GE-12 (read the finish reason before using an answer), LP-GE-13 (default to a model the provider still serves), LP-GE-15 (give each timeout one meaning), LP-GE-16 (fall back only on errors another model can fix) and LP-GE-17 (send the output cap the owner set). They waste no tokens of their own, so they have no token share; the audit records a match as a note that names the rule and its severity. Each says which waste rule takes the token side when there is one (a cut-off answer resent unchanged is also LP-GE-05; a timeout that cuts off generation is also LP-GE-04). LP-GE-14 (both sides of a cache or change key built the same way) is a waste rule: a key that never hits repeats every call.
+Seven of them are correctness rules (`saves: none`): LP-GE-11 (meter every billed token), LP-GE-12 (read the finish reason before using an answer), LP-GE-13 (default to a model the provider still serves), LP-GE-15 (give each timeout one meaning), LP-GE-16 (fall back only on errors another model can fix), LP-GE-17 (send the output cap the owner set) and LP-GE-18 (replay earlier tool calls as tool calls, not as text). They waste no tokens of their own, so they have no token share; the audit records a match as a note that names the rule and its severity. Each says which waste rule takes the token side when there is one (a cut-off answer resent unchanged is also LP-GE-05; a timeout that cuts off generation is also LP-GE-04). LP-GE-14 (both sides of a cache or change key built the same way) is a waste rule: a key that never hits repeats every call.
 
 The `prefill-cache` skill makes each prompt cheaper to read. This skill is about the calls themselves: how many there are, how much each one generates, and how many of them are thrown away (repeated, retried after a truncation or a timeout, or discarded after a parse failure).
 
@@ -84,6 +84,7 @@ Prices change: the tables record what each provider documents and when it was ch
 | [LP-GE-15](rules/LP-GE-15.md) | Give each timeout one meaning, and set one | medium (a note, not scored) | provider docs |
 | [LP-GE-16](rules/LP-GE-16.md) | Fall back to another model only on errors it can fix | medium (a note, not scored) | provider docs |
 | [LP-GE-17](rules/LP-GE-17.md) | Send the output cap the owner set, on every path | medium (a note, not scored) | provider docs |
+| [LP-GE-18](rules/LP-GE-18.md) | Replay earlier tool calls as tool calls, not as text | high (a note, not scored) | provider docs |
 
 ## Reading the usage record
 
