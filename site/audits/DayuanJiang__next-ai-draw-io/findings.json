@@ -1,0 +1,636 @@
+{
+ "v": 1,
+ "unattended": true,
+ "findings": [],
+ "notes": [
+  {
+   "title": "Anthropic setup example names a model Anthropic has retired",
+   "rule": "LP-GE-13",
+   "severity": "medium",
+   "file": "docs/en/ai-providers.md",
+   "line": 33,
+   "problem": "Docs only. The Anthropic setup sets AI_MODEL=claude-sonnet-4-5-20250929 (lines 33 and 40, same lines in docs/cn, ja, tw). Anthropic's model deprecations page lists it as Retired on November 30, 2026 and says requests to retired models fail (checked 2026-12-29). lib/ai-providers.ts:1271 shows the short name in its error message.",
+   "change": "Use claude-sonnet-5-6, the replacement the same page names, in the four Anthropic sections and in the error message.",
+   "why": "Someone who copies the documented Anthropic setup gets a failing first request.",
+   "verify": "Set AI_MODEL to the new id with an Anthropic key and send one chat message.",
+   "quote": "AI_MODEL=claude-sonnet-4-5-20250929"
+  },
+  {
+   "title": "Screenshot check caps output at 1,024 tokens, thinking included",
+   "file": "app/api/validate-diagram/route.ts",
+   "line": 149,
+   "problem": "The screenshot check sends maxOutputTokens 1024 and drops the provider options getAIModel returns, so thinking stays at the model default. Anthropic counts thinking toward max_tokens, and OpenAI can spend the whole cap on reasoning before any visible text. A cut reply ends as the 503 check-failed answer, and its tokens are not added to the quota. How often this happens was not measured.",
+   "change": "Raise the cap well above the reply size (the cap costs nothing unless used), and log the finish reason and usage when the check fails.",
+   "why": "On a thinking model the check can be billed and return nothing.",
+   "verify": "Point VALIDATION_MODEL at a thinking model, check a large diagram, and read the logged finish reason.",
+   "quote": "maxOutputTokens: 1024,"
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "chat: Anthropic API",
+   "file": "lib/ai-providers.ts",
+   "line": 1106,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:559",
+    "note": "cacheControl on system and last history assistant message"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "lib/chat-helpers.ts:117",
+    "note": "AI SDK totals input_tokens plus both cache fields; quota and cost read them",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/chat-message.ts:63",
+    "note": "cache reads kept per reply; cache writes priced in lib/model-catalog.ts:116 but not listed"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "components/chat/chat-engine.tsx:682",
+    "note": "browser reads finishReason length and tool-calls, shows notice or continues"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:569",
+    "note": "no maxRetries set, AI SDK default of 2 applies to retryable errors; one changed-params retry in the two middlewares"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:577",
+    "note": "64000 default (lib/output-token-limit.ts:16), lowered once on a ceiling rejection"
+   }
+  },
+  {
+   "binding": "chat: Bedrock Converse",
+   "file": "lib/ai-providers.ts",
+   "line": 1340,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:544",
+    "note": "cachePoint on system and last history assistant message, Claude ids only"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "lib/chat-helpers.ts:117",
+    "note": "SDK convert-bedrock-usage adds cacheRead and cacheWrite to inputTokens",
+    "fact": "bedrock-usage-total-input"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/chat-message.ts:63",
+    "note": "cache reads kept per reply; cache writes priced in lib/model-catalog.ts:116 but not listed"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "components/chat/chat-engine.tsx:682",
+    "note": "browser reads finishReason length and tool-calls, shows notice or continues"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:569",
+    "note": "no maxRetries set, AI SDK default of 2 applies to retryable errors; one changed-params retry in the two middlewares"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:577",
+    "note": "64000 default (lib/output-token-limit.ts:16), lowered once on a ceiling rejection"
+   }
+  },
+  {
+   "binding": "chat: OpenAI (Responses and Chat Completions)",
+   "file": "lib/ai-providers.ts",
+   "line": 1085,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/ai-providers.ts:1510",
+    "note": "caching is implicit on OpenAI (openai-prompt-caching); no marker needed"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "lib/chat-helpers.ts:117",
+    "note": "cached_tokens reported inside input tokens; read as cacheRead",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/chat-message.ts:63",
+    "note": "cache reads kept per reply; cache writes priced in lib/model-catalog.ts:116 but not listed"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "components/chat/chat-engine.tsx:682",
+    "note": "browser reads finishReason length and tool-calls, shows notice or continues"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:569",
+    "note": "no maxRetries set, AI SDK default of 2 applies to retryable errors; one changed-params retry in the two middlewares"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:577",
+    "note": "64000 default (lib/output-token-limit.ts:16), lowered once on a ceiling rejection"
+   }
+  },
+  {
+   "binding": "chat: Azure OpenAI",
+   "file": "lib/ai-providers.ts",
+   "line": 1128,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/ai-providers.ts:1510",
+    "note": "OpenAI-family automatic caching; no Azure fact captured, no claim"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/chat-helpers.ts:117",
+    "note": "no Azure fact captured; app reads the same normalized SDK usage fields"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/chat-message.ts:63",
+    "note": "cache reads kept per reply; cache writes priced in lib/model-catalog.ts:116 but not listed"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "components/chat/chat-engine.tsx:682",
+    "note": "browser reads finishReason length and tool-calls, shows notice or continues"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:569",
+    "note": "no maxRetries set, AI SDK default of 2 applies to retryable errors; one changed-params retry in the two middlewares"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:577",
+    "note": "64000 default (lib/output-token-limit.ts:16), lowered once on a ceiling rejection"
+   }
+  },
+  {
+   "binding": "chat: openai-compatible family (incl. Doubao, GLM, Qwen)",
+   "file": "lib/ai-providers.ts",
+   "line": 1181,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/ai-providers.ts:1510",
+    "note": "no marker for these hosts; no captured facts, no claim"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/chat-helpers.ts:117",
+    "note": "includeUsage true; SDK normalized usage read; no host facts"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/chat-message.ts:63",
+    "note": "cache reads kept per reply; cache writes priced in lib/model-catalog.ts:116 but not listed"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "components/chat/chat-engine.tsx:682",
+    "note": "browser reads finishReason length and tool-calls, shows notice or continues"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:569",
+    "note": "no maxRetries set, AI SDK default of 2 applies to retryable errors; one changed-params retry in the two middlewares"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:577",
+    "note": "64000 default (lib/output-token-limit.ts:16), lowered once on a ceiling rejection"
+   }
+  },
+  {
+   "binding": "chat: DeepSeek SDK (DeepSeek, Kimi, MiMo)",
+   "file": "lib/ai-providers.ts",
+   "line": 1140,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/ai-providers.ts:1510",
+    "note": "no captured fact, no claim"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/chat-helpers.ts:117",
+    "note": "SDK normalized usage read; no host fact"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/chat-message.ts:63",
+    "note": "cache reads kept per reply; cache writes priced in lib/model-catalog.ts:116 but not listed"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "components/chat/chat-engine.tsx:682",
+    "note": "browser reads finishReason length and tool-calls, shows notice or continues"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:569",
+    "note": "no maxRetries set, AI SDK default of 2 applies to retryable errors; one changed-params retry in the two middlewares"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:577",
+    "note": "64000 default (lib/output-token-limit.ts:16), lowered once on a ceiling rejection"
+   }
+  },
+  {
+   "binding": "chat: Google AI and Vertex AI",
+   "file": "lib/ai-providers.ts",
+   "line": 1116,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/ai-providers.ts:1510",
+    "note": "Gemini captures are not usable proof; no claim"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/chat-helpers.ts:117",
+    "note": "no Gemini claim made"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/chat-message.ts:63",
+    "note": "cache reads kept per reply; cache writes priced in lib/model-catalog.ts:116 but not listed"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "components/chat/chat-engine.tsx:682",
+    "note": "browser reads finishReason length and tool-calls, shows notice or continues"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:569",
+    "note": "no maxRetries set, AI SDK default of 2 applies to retryable errors; one changed-params retry in the two middlewares"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:577",
+    "note": "64000 default (lib/output-token-limit.ts:16), lowered once on a ceiling rejection"
+   }
+  },
+  {
+   "binding": "chat: OpenRouter",
+   "file": "lib/ai-providers.ts",
+   "line": 1135,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "lib/ai-providers.ts:1501",
+    "note": "anthropic cacheControl sent for Claude ids; code comment says OpenRouter reads it"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/chat-helpers.ts:117",
+    "note": "no OpenRouter fact captured; SDK normalized usage read"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/chat-message.ts:63",
+    "note": "cache reads kept per reply; cache writes priced in lib/model-catalog.ts:116 but not listed"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "components/chat/chat-engine.tsx:682",
+    "note": "browser reads finishReason length and tool-calls, shows notice or continues"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:569",
+    "note": "no maxRetries set, AI SDK default of 2 applies to retryable errors; one changed-params retry in the two middlewares"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:577",
+    "note": "64000 default (lib/output-token-limit.ts:16), lowered once on a ceiling rejection"
+   }
+  },
+  {
+   "binding": "chat: Vercel AI Gateway",
+   "file": "lib/ai-providers.ts",
+   "line": 1137,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "lib/ai-providers.ts:1501",
+    "note": "providerOptions for anthropic/bedrock sent for Claude ids"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/chat-helpers.ts:117",
+    "note": "no gateway fact captured"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/chat-message.ts:63",
+    "note": "cache reads kept per reply; cache writes priced in lib/model-catalog.ts:116 but not listed"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "components/chat/chat-engine.tsx:682",
+    "note": "browser reads finishReason length and tool-calls, shows notice or continues"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:569",
+    "note": "no maxRetries set, AI SDK default of 2 applies to retryable errors; one changed-params retry in the two middlewares"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:577",
+    "note": "64000 default (lib/output-token-limit.ts:16), lowered once on a ceiling rejection"
+   }
+  },
+  {
+   "binding": "chat: Ollama",
+   "file": "lib/ai-providers.ts",
+   "line": 1173,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/ai-providers.ts:1510",
+    "note": "local prefix cache, no marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/chat-helpers.ts:117",
+    "note": "no cache counts for this binding; none claimed"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/chat-message.ts:63",
+    "note": "cache reads kept per reply; cache writes priced in lib/model-catalog.ts:116 but not listed"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "components/chat/chat-engine.tsx:682",
+    "note": "browser reads finishReason length and tool-calls, shows notice or continues"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:569",
+    "note": "no maxRetries set, AI SDK default of 2 applies to retryable errors; one changed-params retry in the two middlewares"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:577",
+    "note": "64000 default (lib/output-token-limit.ts:16), lowered once on a ceiling rejection"
+   }
+  },
+  {
+   "binding": "chat: MiniMax and AIHubMix (Anthropic or compatible endpoint)",
+   "file": "lib/ai-providers.ts",
+   "line": 1158,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/ai-providers.ts:1510",
+    "note": "marker only for Claude ids; no captured fact for MiniMax"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/chat-helpers.ts:117",
+    "note": "SDK normalized usage read; no host fact"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "lib/chat-message.ts:63",
+    "note": "cache reads kept per reply; cache writes priced in lib/model-catalog.ts:116 but not listed"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "components/chat/chat-engine.tsx:682",
+    "note": "browser reads finishReason length and tool-calls, shows notice or continues"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:569",
+    "note": "no maxRetries set, AI SDK default of 2 applies to retryable errors; one changed-params retry in the two middlewares"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "app/api/chat/route.ts:577",
+    "note": "64000 default (lib/output-token-limit.ts:16), lowered once on a ceiling rejection"
+   }
+  },
+  {
+   "binding": "validate-diagram (generateText)",
+   "file": "app/api/validate-diagram/route.ts",
+   "line": 130,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "app/api/validate-diagram/route.ts:130",
+    "note": "one-shot with a short system prompt and an image that changes per call; a marker is not worth adding"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "app/api/validate-diagram/route.ts:161",
+    "note": "records totalUsage.totalTokens, which includes cached input; only on success",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/api/validate-diagram/route.ts:161",
+    "note": "no cache marker sent, quota stores a single number"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "app/api/validate-diagram/route.ts:130",
+    "note": "finish reason not read; a cut reply surfaces as the generic 503",
+    "note_ref": "Screenshot check caps output at 1,024 tokens, thinking included"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/api/validate-diagram/route.ts:130",
+    "note": "SDK default retries for retryable errors inside the timeout; a cut reply is not retried"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "app/api/validate-diagram/route.ts:149",
+    "note": "1024, includes thinking",
+    "note_ref": "Screenshot check caps output at 1,024 tokens, thinking included"
+   }
+  },
+  {
+   "binding": "connection test (streamText ping)",
+   "file": "lib/test-model-connection.ts",
+   "line": 266,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "lib/test-model-connection.ts:266",
+    "note": "one tiny prompt"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "lib/test-model-connection.ts:266",
+    "note": "usage not recorded; counts as a quota request only on server endpoints"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "lib/test-model-connection.ts:266",
+    "note": "usage not recorded"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "lib/test-model-connection.ts:298",
+    "note": "length is read and treated as connected"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "lib/test-model-connection.ts:271",
+    "note": "maxRetries 0"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "lib/test-model-connection.ts:266",
+    "note": "1024; a length stop still passes the test"
+   }
+  },
+  {
+   "binding": "EdgeOne edge function (AI.chatCompletions shim)",
+   "file": "edge-functions/api/edgeai/chat/completions.ts",
+   "line": 216,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "edge-functions/api/edgeai/chat/completions.ts:216",
+    "note": "platform binding, no cache option in the code"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "edge-functions/api/edgeai/chat/completions.ts:216",
+    "note": "stream passed through; counted by the chat route"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "edge-functions/api/edgeai/chat/completions.ts:216",
+    "note": "pass-through"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "edge-functions/api/edgeai/chat/completions.ts:216",
+    "note": "pass-through; browser reads finish reason"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "edge-functions/api/edgeai/chat/completions.ts:216",
+    "note": "single call, no retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "edge-functions/api/edgeai/chat/completions.ts:216",
+    "note": "caller's max_tokens passed through in extraParams"
+   }
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "LP-GE-13",
+   "terms": "claude-sonnet-4-5,retired model,deprecated model,sonnet 4.5,ai-providers docs",
+   "files": [
+    "docs/en/ai-providers.md",
+    "docs/cn/ai-providers.md",
+    "lib/ai-providers.ts"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1005",
+    "discussion#691",
+    "pr#154",
+    "issue#476",
+    "issue#414",
+    "pr#666",
+    "pr#863",
+    "pr#899",
+    "pr#833",
+    "pr#1017"
+   ],
+   "pr_file_hits": [
+    "#1136",
+    "#1120",
+    "#1128",
+    "#1080",
+    "#1098",
+    "#1092",
+    "#1070",
+    "#1066",
+    "#1024",
+    "#911",
+    "#1014",
+    "#1013",
+    "#1012",
+    "#988",
+    "#986",
+    "#961",
+    "#957",
+    "#897",
+    "#954"
+   ],
+   "coverage": "issues 366, prs 705, discussions 48, commits 300, capped=False"
+  },
+  {
+   "finding": "LP-GE-12",
+   "terms": "validate-diagram,VALIDATION_MODEL,screenshot check,maxOutputTokens,thinking,VLM validation",
+   "files": [
+    "app/api/validate-diagram/route.ts",
+    "lib/ai-providers.ts"
+   ],
+   "before": null,
+   "matches": [
+    "issue#143",
+    "pr#370",
+    "pr#152",
+    "pr#145",
+    "pr#950",
+    "issue#554",
+    "pr#911",
+    "pr#1066",
+    "pr#602",
+    "commit#4d65569f"
+   ],
+   "pr_file_hits": [
+    "#1136",
+    "#1092",
+    "#1070",
+    "#1066",
+    "#911",
+    "#1012",
+    "#988",
+    "#987",
+    "#986",
+    "#957",
+    "#954"
+   ],
+   "coverage": "issues 366, prs 705, discussions 48, commits 300, capped=False"
+  }
+ ]
+}

@@ -421,7 +421,7 @@ export function loadAudits(root: string, ruleIds: ReadonlySet<string>, noteRuleI
     }
     const fig = meta.figure?.finding;
     const figF = fig !== undefined ? parsed.findings.find((f) => f.id === fig || `${f.file}:${f.line}` === fig) : undefined;
-    if (fig !== undefined && !figF) problems.push(`${at}/meta.yaml: figure.finding ${fig} names no finding in findings.json (use its id or file:line)`);
+    if (fig !== undefined && fig !== NO_FIGURE && !figF) problems.push(`${at}/meta.yaml: figure.finding ${fig} names no finding in findings.json (use its id or file:line)`);
     if (figF && meta.figure && (unitOf(figF) === "run") !== (meta.figure.unit === "runs"))
       problems.push(`${at}/meta.yaml: figure.unit ${meta.figure.unit} does not match finding ${fig}, whose figure is ${unitOf(figF) === "run" ? "per run" : "per 1,000 calls"}`);
     out.push({
@@ -447,9 +447,13 @@ export function findingTokens(f: Finding): number {
   return (t.uncached ?? 0) + (t.prompt ?? 0) + (t.output ?? 0);
 }
 
-/** The finding the big number is taken from: the one meta.figure names, else the largest open one. */
+/** `figure.finding: none`: the page shows no big number (its headline is not about the finding that has one). */
+export const NO_FIGURE = "none";
+
+/** The finding the big number is taken from: the one meta.figure names (none: no finding), else the largest open one. */
 export function leadFinding(a: Audit): Finding | undefined {
   const name = a.meta.figure?.finding;
+  if (name === NO_FIGURE) return undefined;
   if (name !== undefined) return a.findings.find((f) => f.id === name || `${f.file}:${f.line}` === name);
   if (a.meta.figure?.count !== undefined) return undefined;
   const open = a.findings.filter((f) => !f.fixed && !isKnownFinding(f) && !isServerFinding(f));

@@ -219,6 +219,15 @@ describe("the audits index", () => {
     }
   });
 
+  it("shows no big number when figure.finding is none, and the largest open finding otherwise", () => {
+    const a = audits().find((x) => x.folder === "clusterzx__paperless-ai")!;
+    expect(a.meta.figure?.finding).toBe("none");
+    expect(bigNumberOf(a)).toBeUndefined();
+    expect(badgeOf(a)).toBe("reported");
+    const { finding: _none, ...rest } = a.meta.figure!;
+    expect(bigNumberOf({ ...a, meta: { ...a.meta, figure: rest } })).toMatchObject({ kind: "tokens", value: 750000 });
+  });
+
   it("labels every big number: an estimate for tokens, counted for a count", () => {
     const h = index();
     const bigs = [...h.matchAll(/<p class="big[^"]*">([\s\S]*?)<\/p>/g)].map((m) => m[1]!);

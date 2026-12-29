@@ -1,0 +1,1056 @@
+{
+ "v": 1,
+ "unattended": true,
+ "findings": [
+  {
+   "id": "retry-forever",
+   "rule": "LP-GE-05",
+   "file": "pdf2zh/converter.py",
+   "line": 354,
+   "quote": "@retry(wait=wait_fixed(1))",
+   "saves": "both",
+   "severity": "high",
+   "tokens_per_1k": {},
+   "problem": "The paragraph worker retries every exception each second with no stop, including errors that cannot succeed.",
+   "change": "Bound the retries and fall back to the source text.",
+   "why": "A permanent error repeats the call until the user kills the run.",
+   "estimate": "not estimated",
+   "assumptions": "already reported by open PRs 1146 and 1204",
+   "verify": "A backend that always errors ends the run.",
+   "known": {
+    "kind": "reported",
+    "url": "https://github.com/PDFMathTranslate/PDFMathTranslate/pull/1146",
+    "note": "open PRs 1146 and 1204 bound these retries"
+   }
+  }
+ ],
+ "notes": [
+  {
+   "title": "Cut-off and empty translations are cached as complete",
+   "file": "pdf2zh/translator.py",
+   "line": 475,
+   "quote": "content = \"\".join(collected).strip()",
+   "problem": "No path reads finish_reason or done_reason. A reply stopped at an output limit is returned as a normal translation and translate() writes it to the on-disk cache, so later runs serve it without a call. Ollama always sends num_predict (2000 or 5 per source character) and an empty content is cached too.",
+   "change": "Read the finish reason on every LLM path. On a length stop, do not cache: keep the source paragraph and log a warning, or retry once with a larger limit. Do not just raise, because the paragraph worker retries every error without limit.",
+   "rule": "LP-GE-12",
+   "severity": "high",
+   "verify": "Set OPENAI_MAX_TOKENS=16 and translate a page: no row for a cut-off paragraph appears in cache.v1.db and a warning names it."
+  },
+  {
+   "title": "The Groq and DeepSeek default models are past their shutdown date",
+   "file": "pdf2zh/translator.py",
+   "line": 970,
+   "quote": "\"GROQ_MODEL\": \"llama-3-3-70b-versatile\",",
+   "problem": "GROQ_MODEL defaults to llama-3-3-70b-versatile, spelled with a dash where Groq's id has a dot; Groq's deprecations page gives the dotted model the shutdown date 08/16/26 for free and developer tiers. DEEPSEEK_MODEL defaults to deepseek-chat, which DeepSeek announced would be discontinued on 2026-07-24. Pages read 2026-12-29.",
+   "change": "Change both defaults and docs/ADVANCED.md to ids the provider lists today (Groq suggests openai/gpt-oss-120b; DeepSeek lists deepseek-v4-flash).",
+   "rule": "LP-GE-13",
+   "severity": "high",
+   "verify": "Run one page with each backend and no model set."
+  },
+  {
+   "title": "Ollama cache key leaves out the custom prompt; Qwen-MT leaves out ALI_DOMAINS",
+   "file": "pdf2zh/translator.py",
+   "line": 315,
+   "quote": "self.prompt_template = prompt",
+   "problem": "OllamaTranslator stores the custom prompt in prompt_template and registers only temperature in the cache key, so a changed --prompt returns translations made with the old one. Open PR 1193 fixes the other prompt backends but not Ollama. QwenMtTranslator sends ALI_DOMAINS, which is not in the key either.",
+   "change": "In OllamaTranslator add self.add_cache_impact_parameters for the rendered prompt; in QwenMtTranslator do the same for ALI_DOMAINS.",
+   "verify": "Translate with -s ollama, change the prompt file, translate again: new calls are made."
+  },
+  {
+   "title": "Custom prompt is missing from the cache key on most LLM backends",
+   "file": "pdf2zh/translator.py",
+   "line": 990,
+   "quote": "self.prompttext = prompt",
+   "problem": "Subclasses assign prompttext after the parent constructor has registered the default prompt in the cache key.",
+   "change": "See open PR 1193.",
+   "known": {
+    "kind": "reported",
+    "url": "https://github.com/PDFMathTranslate/PDFMathTranslate/pull/1193",
+    "note": "open PR makes --prompt part of the cache key"
+   }
+  },
+  {
+   "title": "Zhipu BadRequest handler reads a variable that was never assigned",
+   "file": "pdf2zh/translator.py",
+   "line": 617,
+   "quote": "json.loads(response.choices[0].message.content.strip())[\"error\"][\"code\"]",
+   "problem": "The except block reads response, which is unbound when create raised, so the handler raises UnboundLocalError.",
+   "change": "See open PRs 1200 and 1211.",
+   "known": {
+    "kind": "reported",
+    "url": "https://github.com/PDFMathTranslate/PDFMathTranslate/pull/1211",
+    "note": "open PR fixes the handler"
+   }
+  },
+  {
+   "title": "Xinference translator indexes a second prompt message that does not exist",
+   "file": "pdf2zh/translator.py",
+   "line": 372,
+   "quote": "+ xf_prompt[1][\"content\"],",
+   "problem": "prompt() returns one message and this reads index 1, so every Xinference call fails with IndexError and ends in All models failed.",
+   "change": "Use xf_prompt[0] only.",
+   "known": {
+    "kind": "reported",
+    "url": "https://github.com/PDFMathTranslate/PDFMathTranslate/issues/882",
+    "note": "closed as solved in 2.0; the line is unchanged on main"
+   }
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "openai (SDK, base class)",
+   "file": "pdf2zh/translator.py",
+   "line": 464,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:464",
+    "note": "no marker is sent; the fixed prompt prefix is well under the minimum cacheable size, so none would help"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:464",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:464",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:464",
+    "note": "finish_reason never read, streaming by default",
+    "note_ref": "Cut-off and empty translations are cached as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "pdf2zh/translator.py:464",
+    "note": "OPENAI_MAX_TOKENS, sent only when above 0, off by default"
+   }
+  },
+  {
+   "binding": "modelscope (inherits OpenAI do_translate)",
+   "file": "pdf2zh/translator.py",
+   "line": 544,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:544",
+    "note": "no marker is sent; the fixed prompt prefix is well under the minimum cacheable size, so none would help"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:544",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:544",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:544",
+    "note": "inherited code, finish_reason never read",
+    "note_ref": "Cut-off and empty translations are cached as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:544",
+    "note": "its envs have no MAX_TOKENS key, so no cap is sent"
+   }
+  },
+  {
+   "binding": "silicon (inherits OpenAI do_translate)",
+   "file": "pdf2zh/translator.py",
+   "line": 627,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:627",
+    "note": "no marker is sent; the fixed prompt prefix is well under the minimum cacheable size, so none would help"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:627",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:627",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:627",
+    "note": "inherited code, finish_reason never read",
+    "note_ref": "Cut-off and empty translations are cached as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:627",
+    "note": "its envs have no MAX_TOKENS key, so no cap is sent"
+   }
+  },
+  {
+   "binding": "302ai (inherits OpenAI do_translate)",
+   "file": "pdf2zh/translator.py",
+   "line": 656,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:656",
+    "note": "no marker is sent; the fixed prompt prefix is well under the minimum cacheable size, so none would help"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:656",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:656",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:656",
+    "note": "inherited code, finish_reason never read",
+    "note_ref": "Cut-off and empty translations are cached as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:656",
+    "note": "its envs have no MAX_TOKENS key, so no cap is sent"
+   }
+  },
+  {
+   "binding": "gemini (inherits OpenAI do_translate)",
+   "file": "pdf2zh/translator.py",
+   "line": 685,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:685",
+    "note": "no marker is sent; the fixed prompt prefix is well under the minimum cacheable size, so none would help"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:685",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:685",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:685",
+    "note": "inherited code, finish_reason never read",
+    "note_ref": "Cut-off and empty translations are cached as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:685",
+    "note": "its envs have no MAX_TOKENS key, so no cap is sent"
+   }
+  },
+  {
+   "binding": "grok (inherits OpenAI do_translate)",
+   "file": "pdf2zh/translator.py",
+   "line": 935,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:935",
+    "note": "no marker is sent; the fixed prompt prefix is well under the minimum cacheable size, so none would help"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:935",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:935",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:935",
+    "note": "inherited code, finish_reason never read",
+    "note_ref": "Cut-off and empty translations are cached as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:935",
+    "note": "its envs have no MAX_TOKENS key, so no cap is sent"
+   }
+  },
+  {
+   "binding": "groq (inherits OpenAI do_translate)",
+   "file": "pdf2zh/translator.py",
+   "line": 967,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:967",
+    "note": "no marker is sent; the fixed prompt prefix is well under the minimum cacheable size, so none would help"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:967",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:967",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:967",
+    "note": "inherited code, finish_reason never read",
+    "note_ref": "Cut-off and empty translations are cached as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:967",
+    "note": "its envs have no MAX_TOKENS key, so no cap is sent"
+   }
+  },
+  {
+   "binding": "deepseek (inherits OpenAI do_translate)",
+   "file": "pdf2zh/translator.py",
+   "line": 994,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:994",
+    "note": "no marker is sent; the fixed prompt prefix is well under the minimum cacheable size, so none would help"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:994",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:994",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:994",
+    "note": "inherited code, finish_reason never read",
+    "note_ref": "Cut-off and empty translations are cached as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:994",
+    "note": "its envs have no MAX_TOKENS key, so no cap is sent"
+   }
+  },
+  {
+   "binding": "minimax (inherits OpenAI do_translate)",
+   "file": "pdf2zh/translator.py",
+   "line": 1022,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:1022",
+    "note": "no marker is sent; the fixed prompt prefix is well under the minimum cacheable size, so none would help"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:1022",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:1022",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:1022",
+    "note": "inherited code, finish_reason never read",
+    "note_ref": "Cut-off and empty translations are cached as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:1022",
+    "note": "MiniMax replaces self.options with temperature only"
+   }
+  },
+  {
+   "binding": "openailiked (own do_translate)",
+   "file": "pdf2zh/translator.py",
+   "line": 1095,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:1095",
+    "note": "no marker is sent; the fixed prompt prefix is well under the minimum cacheable size, so none would help"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:1095",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:1095",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:1095",
+    "note": "finish_reason never read",
+    "note_ref": "Cut-off and empty translations are cached as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "pdf2zh/translator.py:1095",
+    "note": "OPENAILIKED_MAX_TOKENS, off by default"
+   }
+  },
+  {
+   "binding": "azure-openai",
+   "file": "pdf2zh/translator.py",
+   "line": 535,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:535",
+    "note": "no marker is sent; the fixed prompt prefix is well under the minimum cacheable size, so none would help"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:535",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:535",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:535",
+    "note": "finish_reason never read",
+    "note_ref": "Cut-off and empty translations are cached as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:535",
+    "note": "no max_tokens sent and no setting for it"
+   }
+  },
+  {
+   "binding": "zhipu (own do_translate)",
+   "file": "pdf2zh/translator.py",
+   "line": 610,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:610",
+    "note": "no marker is sent; the fixed prompt prefix is well under the minimum cacheable size, so none would help"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:610",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:610",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:610",
+    "note": "finish_reason never read",
+    "note_ref": "Cut-off and empty translations are cached as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:610",
+    "note": "no cap configured"
+   }
+  },
+  {
+   "binding": "qwen-mt (own do_translate)",
+   "file": "pdf2zh/translator.py",
+   "line": 1183,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:1183",
+    "note": "source text only, nothing shared to cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:1183",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:1183",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:1183",
+    "note": "finish_reason never read",
+    "note_ref": "Cut-off and empty translations are cached as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:1183",
+    "note": "no cap configured"
+   }
+  },
+  {
+   "binding": "ollama",
+   "file": "pdf2zh/translator.py",
+   "line": 322,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:322",
+    "note": "local server, no cache marker exists in the request"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:322",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:322",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:322",
+    "note": "done_reason never read",
+    "note_ref": "Cut-off and empty translations are cached as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "pdf2zh/translator.py:322",
+    "note": "num_predict = max(2000, 5 per char), mutated on the shared options and never lowered"
+   }
+  },
+  {
+   "binding": "xinference",
+   "file": "pdf2zh/translator.py",
+   "line": 375,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:375",
+    "note": "local server, no cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:375",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:375",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:375",
+    "note": "request is never reached (IndexError above); no finish_reason read",
+    "note_ref": "Cut-off and empty translations are cached as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "pdf2zh/translator.py:375",
+    "note": "no max_tokens in generate_config"
+   }
+  },
+  {
+   "binding": "dify (workflow or app over HTTP)",
+   "file": "pdf2zh/translator.py",
+   "line": 871,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:871",
+    "note": "the app behind the endpoint decides; not visible in this request"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:871",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:871",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:871",
+    "note": "the app behind the endpoint decides; not visible in this request"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:871",
+    "note": "the app behind the endpoint decides; not visible in this request"
+   }
+  },
+  {
+   "binding": "anythingllm (chat API over HTTP)",
+   "file": "pdf2zh/translator.py",
+   "line": 829,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:829",
+    "note": "the app behind the endpoint decides; not visible in this request"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:829",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:829",
+    "note": "the app keeps no token or cost counters; response.usage is never read"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:829",
+    "note": "the app behind the endpoint decides; not visible in this request"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "pdf2zh/converter.py:354",
+    "note": "worker retries any error every second with no stop (OCR path pdf2zh/ocr.py:115 too)",
+    "finding": "retry-forever"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "pdf2zh/translator.py:829",
+    "note": "the app behind the endpoint decides; not visible in this request"
+   }
+  },
+  {
+   "binding": "google",
+   "file": "pdf2zh/translator.py",
+   "line": 170,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "web translation endpoint, not an LLM"
+  },
+  {
+   "binding": "bing",
+   "file": "pdf2zh/translator.py",
+   "line": 189,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "web translation endpoint, not an LLM"
+  },
+  {
+   "binding": "deepl",
+   "file": "pdf2zh/translator.py",
+   "line": 231,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "machine translation API, not an LLM request"
+  },
+  {
+   "binding": "deeplx",
+   "file": "pdf2zh/translator.py",
+   "line": 254,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "machine translation proxy, not an LLM request"
+  },
+  {
+   "binding": "azure translator",
+   "file": "pdf2zh/translator.py",
+   "line": 714,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "machine translation API, not an LLM request"
+  },
+  {
+   "binding": "tencent",
+   "file": "pdf2zh/translator.py",
+   "line": 748,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "machine translation API, not an LLM request"
+  },
+  {
+   "binding": "argos",
+   "file": "pdf2zh/translator.py",
+   "line": 882,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "local machine translation library"
+  },
+  {
+   "binding": "precise kernel (BabelDOC v2 bridge)",
+   "file": "pdf2zh/kernel/v2_bridge.py",
+   "line": 123,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "builds CLI arguments only; the requests are made by the PDFMathTranslate-next submodule, a separate repository"
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "retry-forever",
+   "terms": "infinite retry,retry forever,wait_fixed,stuck translating,endless retry,tenacity",
+   "files": [
+    "pdf2zh/converter.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1135",
+    "pr#1146",
+    "pr#1182",
+    "pr#1204",
+    "issue#29",
+    "pr#291",
+    "issue#755",
+    "pr#1111"
+   ],
+   "pr_file_hits": [
+    "#1216",
+    "#1204",
+    "#1208",
+    "#1190",
+    "#1146",
+    "#1135",
+    "#1124"
+   ],
+   "coverage": "issues 889, prs 303, discussions 0, commits 300, capped=False"
+  },
+  {
+   "finding": "cache-prompt",
+   "terms": "custom prompt cache,prompt not working,ignore-cache prompt,cache key prompt,prompt ignored",
+   "files": [
+    "pdf2zh/translator.py",
+    "pdf2zh/cache.py"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#1223",
+    "#1222",
+    "#1216",
+    "#1217",
+    "#1214",
+    "#1204",
+    "#1171",
+    "#1211",
+    "#1209",
+    "#1208",
+    "#1200",
+    "#1193",
+    "#1191",
+    "#1187",
+    "#1190",
+    "#1182",
+    "#1178",
+    "#1153",
+    "#1146",
+    "#1135",
+    "#1143",
+    "#1138",
+    "#1128",
+    "#1124",
+    "#1120"
+   ],
+   "coverage": "issues 889, prs 303, discussions 0, commits 300, capped=False"
+  },
+  {
+   "finding": "cutoff",
+   "terms": "finish_reason,truncated translation,num_predict,max_tokens cut off,incomplete translation",
+   "files": [
+    "pdf2zh/translator.py"
+   ],
+   "before": null,
+   "matches": [
+    "issue#773"
+   ],
+   "pr_file_hits": [
+    "#1223",
+    "#1222",
+    "#1216",
+    "#1217",
+    "#1214",
+    "#1204",
+    "#1171",
+    "#1211",
+    "#1209",
+    "#1208",
+    "#1200",
+    "#1193",
+    "#1191",
+    "#1187",
+    "#1190",
+    "#1182",
+    "#1178",
+    "#1153",
+    "#1146",
+    "#1135",
+    "#1143",
+    "#1138",
+    "#1128",
+    "#1124",
+    "#1120"
+   ],
+   "coverage": "issues 889, prs 303, discussions 0, commits 300, capped=False"
+  },
+  {
+   "finding": "defaults",
+   "terms": "llama-3-3-70b-versatile,grok-2-1212,gemini-1.5-flash,deepseek-chat deprecated,model_not_found groq",
+   "files": [
+    "pdf2zh/translator.py",
+    "docs/ADVANCED.md"
+   ],
+   "before": null,
+   "matches": [
+    "pr#418",
+    "issue#698",
+    "pr#746",
+    "pr#1098"
+   ],
+   "pr_file_hits": [
+    "#1223",
+    "#1222",
+    "#1216",
+    "#1217",
+    "#1214",
+    "#1204",
+    "#1171",
+    "#1211",
+    "#1209",
+    "#1208",
+    "#1200",
+    "#1193",
+    "#1191",
+    "#1187",
+    "#1190",
+    "#1182",
+    "#1178",
+    "#1153",
+    "#1146",
+    "#1135",
+    "#1143",
+    "#1138",
+    "#1128",
+    "#1124",
+    "#1120"
+   ],
+   "coverage": "issues 889, prs 303, discussions 0, commits 300, capped=False"
+  },
+  {
+   "finding": "ollama-prompt",
+   "terms": "ollama prompt cache,prompt_template cache,ALI_DOMAINS cache,qwen-mt domains cache",
+   "files": [
+    "pdf2zh/translator.py"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#1223",
+    "#1222",
+    "#1216",
+    "#1217",
+    "#1214",
+    "#1204",
+    "#1171",
+    "#1211",
+    "#1209",
+    "#1208",
+    "#1200",
+    "#1193",
+    "#1191",
+    "#1187",
+    "#1190",
+    "#1182",
+    "#1178",
+    "#1153",
+    "#1146",
+    "#1135",
+    "#1143",
+    "#1138",
+    "#1128",
+    "#1124",
+    "#1120"
+   ],
+   "coverage": "issues 889, prs 303, discussions 0, commits 300, capped=False"
+  },
+  {
+   "finding": "xinference",
+   "terms": "xinference index out of range,xf_prompt,All models failed",
+   "files": [
+    "pdf2zh/translator.py"
+   ],
+   "before": null,
+   "matches": [
+    "issue#882",
+    "issue#636",
+    "issue#535",
+    "issue#617",
+    "issue#621"
+   ],
+   "pr_file_hits": [
+    "#1223",
+    "#1222",
+    "#1216",
+    "#1217",
+    "#1214",
+    "#1204",
+    "#1171",
+    "#1211",
+    "#1209",
+    "#1208",
+    "#1200",
+    "#1193",
+    "#1191",
+    "#1187",
+    "#1190",
+    "#1182",
+    "#1178",
+    "#1153",
+    "#1146",
+    "#1135",
+    "#1143",
+    "#1138",
+    "#1128",
+    "#1124",
+    "#1120"
+   ],
+   "coverage": "issues 889, prs 303, discussions 0, commits 300, capped=False"
+  }
+ ]
+}

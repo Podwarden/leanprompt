@@ -1,0 +1,18 @@
+repo: https://github.com/PDFMathTranslate/PDFMathTranslate
+visibility: public
+commit: 5587c0a1db52ea69f861a5c285135386d76dea62
+leanprompt: 0.1.0-dev.17
+date: 2026-12-29
+status: notified
+maintainer:
+  issue: https://github.com/PDFMathTranslate/PDFMathTranslate/issues/1232
+headline: "A cut-off translation is stored in the cache as the finished one"
+subtitle: "A PDF translator for scientific papers that keeps formulas and layout; its on-disk cache spares repeat calls for text it has already translated."
+kind: Cut-off answer
+figure:
+  label: not estimated, how often a paragraph reaches the limit is not in the code
+diagram:
+  app: "Paragraph translation"
+  cap: "num_predict on Ollama, OPENAI_MAX_TOKENS if set"
+  then: "Written to the on-disk cache, served on later runs"
+  wrong: "No path reads finish_reason or done_reason"

@@ -1,0 +1,605 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 4800,
+  "output_tokens": 300
+ },
+ "findings": [
+  {
+   "id": "cache-order",
+   "rule": "LP-PC-04",
+   "file": "src/server/processing/analyzer.ts",
+   "line": 36,
+   "saves": "prefill",
+   "severity": "medium",
+   "share": 0.15,
+   "status": "frequency-unknown",
+   "confirm": "How often the tag, correspondent or type order differs between two analyses made within the cache lifetime, with useExistingData or a restriction on.",
+   "tokens_per_1k": {
+    "uncached": 750000
+   },
+   "problem": "With existing names offered or restrictions on, the name lists in the system prompt are ordered by how many documents use each name. Processing documents raises those counts and can reorder the lists, so the cached prefix no longer matches.",
+   "change": "Keep usage order for choosing which names fit the token budget, then write the chosen names (and the schema enums) in alphabetical order.",
+   "why": "The provider can only reuse the prompt up to the first name that moved. On Anthropic the marked system prompt is then written again.",
+   "estimate": "about 750k prompt tokens per 1,000 analyses not served from cache",
+   "assumptions": "useExistingData or a restriction is on (off by default); about 1,500 tokens follow the first moved name; half of analyses follow a reorder; 4,800 prompt tokens per analysis; all calls are analyses",
+   "verify": "Analyse two documents with different correspondents a minute apart: the system prompt is byte-identical and the second response reports cached input tokens.",
+   "quote": "[...items].sort((a, b) => (b.document_count ?? 0) - (a.document_count ?? 0) || a.name.localeCompare(b.name)).map((i) => i.name);"
+  }
+ ],
+ "notes": [
+  {
+   "title": "Cut-off chat answers are shown as complete",
+   "rule": "LP-GE-12",
+   "severity": "high",
+   "file": "src/server/ai/openai.ts",
+   "line": 305,
+   "problem": "All three streaming clients report a length stop only when no text was produced. A partial chat answer ends with a normal usage event, so document chat, Ask, the legacy ask endpoint and the MCP tool present it as complete.",
+   "change": "Carry a truncated flag on the usage chunk and the done event, and say in the answer that it was cut off.",
+   "why": "The fix for issue 1001 covered the analysis, not the streamed chat.",
+   "verify": "Mock a stream ending with finish_reason length after some text: the done event is marked truncated.",
+   "quote": "finish = json.choices?.[0]?.finish_reason ?? finish;"
+  },
+  {
+   "title": "Workflow AI extraction repairs and caches a cut-off reply",
+   "rule": "LP-GE-12",
+   "severity": "low",
+   "file": "src/server/workflows/evaluate.ts",
+   "line": 352,
+   "problem": "The workflow condition and extract calls ignore the truncated flag. A reply cut at 300 tokens is closed by the JSON repair and cached for that document version.",
+   "change": "Throw when res.truncated is true, before parsing and caching.",
+   "verify": "Mock a length-stopped reply cut inside value: the step fails and nothing is cached.",
+   "quote": "const parsed = extractJsonObject<T>(res.text);"
+  },
+  {
+   "title": "Token statistics leave out vision OCR and failed analyses",
+   "rule": "LP-GE-11",
+   "severity": "medium",
+   "file": "src/server/ocr/vision.ts",
+   "line": 241,
+   "problem": "Vision OCR requests send page images to Ollama or an OpenAI-compatible API and drop the usage block, so no record is written. Analyses that end cut off or unparseable also throw before recordUsage, and the engine tries a failed document again up to maxAttempts.",
+   "change": "Return usage from readPageImage and record it (feature ocr); record the summed usage of an analysis before throwing.",
+   "why": "The dashboard Token usage and AI request totals are lower than what the provider bills.",
+   "verify": "OCR one two-page document with a vision model: the request count rises by two and the token total by the reported usage.",
+   "quote": "res = await request(endpoint, {"
+  },
+  {
+   "title": "A cut-off vision OCR page is only logged",
+   "rule": "LP-GE-12",
+   "severity": "low",
+   "file": "src/server/ocr/vision.ts",
+   "line": 276,
+   "problem": "A page stopped at the output limit is returned as its text with a log warning, and goes on to the quality check that may replace the Paperless text.",
+   "change": "Mark the run as incomplete and do not replace the existing text.",
+   "known": {
+    "kind": "reported",
+    "url": "https://github.com/clusterzx/paperless-ai/issues/1158",
+    "note": "Closed: the limit became configurable and a cut-off page is logged with the setting to raise."
+   },
+   "quote": "if (res?.choices?.[0]?.finish_reason === 'length') log.warn(cutOff(v));"
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "OpenAI-compatible and Azure complete",
+   "file": "src/server/ai/openai.ts",
+   "line": 232,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/server/ai/openai.ts:232",
+    "note": "OpenAI caches automatically (fact openai-prompt-caching); compatible hosts vary"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/server/ai/openai.ts:451",
+    "note": "prompt_tokens read as the whole input, cached part included",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "src/server/ai/openai.ts:449",
+    "note": "cached_tokens not read; Usage has no field for it"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/server/ai/openai.ts:257",
+    "note": "finish_reason read into truncated; analyzer acts, workflows do not",
+    "note_ref": "Workflow AI extraction repairs and caches a cut-off reply"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/server/ai/openai.ts:237",
+    "note": "request helper retries 429/5xx twice; 400s adapted; own timeouts not retried; bounded"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/server/ai/openai.ts:136",
+    "note": "configured answer tokens plus reasoning reserve"
+   }
+  },
+  {
+   "binding": "OpenAI-compatible and Azure stream",
+   "file": "src/server/ai/openai.ts",
+   "line": 273,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/server/ai/openai.ts:273",
+    "note": "OpenAI caches automatically (fact openai-prompt-caching); compatible hosts vary"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/server/ai/openai.ts:304",
+    "note": "stream_options include_usage, prompt_tokens",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "src/server/ai/openai.ts:449",
+    "note": "cached_tokens not read"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/server/ai/openai.ts:319",
+    "note": "length acted on only when no text was produced",
+    "note_ref": "Cut-off chat answers are shown as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/server/ai/openai.ts:278",
+    "note": "one retry in request helper; bounded"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/server/ai/openai.ts:136",
+    "note": "same buildBody"
+   }
+  },
+  {
+   "binding": "Anthropic Messages complete",
+   "file": "src/server/ai/anthropic.ts",
+   "line": 138,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "src/server/ai/anthropic.ts:96",
+    "note": "cache_control ephemeral on the system block",
+    "finding": "cache-order"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/server/ai/anthropic.ts:233",
+    "note": "input plus cache creation plus cache read",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "src/server/ai/anthropic.ts:230",
+    "note": "cache fields summed, share not kept"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/server/ai/anthropic.ts:161",
+    "note": "max_tokens and context window stop set truncated"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/server/ai/anthropic.ts:60",
+    "note": "SDK maxRetries 2; bounded"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/server/ai/anthropic.ts:92",
+    "note": "answer tokens plus thinking reserve"
+   }
+  },
+  {
+   "binding": "Anthropic Messages stream",
+   "file": "src/server/ai/anthropic.ts",
+   "line": 170,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "src/server/ai/anthropic.ts:96",
+    "note": "same params()"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/server/ai/anthropic.ts:233",
+    "note": "same toUsage",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "src/server/ai/anthropic.ts:230",
+    "note": "cache share not kept"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/server/ai/anthropic.ts:180",
+    "note": "stop_reason read only when nothing was produced",
+    "note_ref": "Cut-off chat answers are shown as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/server/ai/anthropic.ts:60",
+    "note": "SDK maxRetries 2"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/server/ai/anthropic.ts:92",
+    "note": "same params()"
+   }
+  },
+  {
+   "binding": "Ollama chat complete",
+   "file": "src/server/ai/ollama.ts",
+   "line": 166,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/server/ai/ollama.ts:166",
+    "note": "local Ollama server, no billed cache or cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/server/ai/ollama.ts:338",
+    "note": "local Ollama server, no billed cache or cache marker"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/server/ai/ollama.ts:338",
+    "note": "local Ollama server, no billed cache or cache marker"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/server/ai/ollama.ts:160",
+    "note": "done_reason read into truncated"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/server/ai/ollama.ts:205",
+    "note": "one retry; one rerun with thinking room; bounded"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/server/ai/ollama.ts:101",
+    "note": "num_predict"
+   }
+  },
+  {
+   "binding": "Ollama chat stream",
+   "file": "src/server/ai/ollama.ts",
+   "line": 220,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/server/ai/ollama.ts:220",
+    "note": "local Ollama server, no billed cache or cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/server/ai/ollama.ts:338",
+    "note": "local Ollama server, no billed cache or cache marker"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/server/ai/ollama.ts:338",
+    "note": "local Ollama server, no billed cache or cache marker"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/server/ai/ollama.ts:251",
+    "note": "length acted on only when nothing was produced",
+    "note_ref": "Cut-off chat answers are shown as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/server/ai/ollama.ts:220",
+    "note": "no retries on the stream request"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/server/ai/ollama.ts:101",
+    "note": "num_predict"
+   }
+  },
+  {
+   "binding": "Vision OCR Ollama",
+   "file": "src/server/ocr/vision.ts",
+   "line": 215,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/server/ocr/vision.ts:215",
+    "note": "local Ollama server, no billed cache or cache marker"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/server/ocr/vision.ts:231",
+    "note": "local Ollama server, no billed cache or cache marker"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/server/ocr/vision.ts:231",
+    "note": "local Ollama server, no billed cache or cache marker"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/server/ocr/vision.ts:231",
+    "note": "length logged only",
+    "note_ref": "A cut-off vision OCR page is only logged"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/server/ocr/vision.ts:321",
+    "note": "5 retries with backoff on retryable errors; bounded"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/server/ocr/vision.ts:223",
+    "note": "num_predict from settings"
+   }
+  },
+  {
+   "binding": "Vision OCR OpenAI-compatible",
+   "file": "src/server/ocr/vision.ts",
+   "line": 241,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/server/ocr/vision.ts:241",
+    "note": "OpenAI caches automatically (fact openai-prompt-caching); compatible hosts vary"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "src/server/ocr/vision.ts:276",
+    "note": "usage is not in the response type and nothing is recorded",
+    "fact": "openai-prompt-caching",
+    "note_ref": "Token statistics leave out vision OCR and failed analyses"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "src/server/ocr/vision.ts:276",
+    "note": "no usage read"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/server/ocr/vision.ts:276",
+    "note": "length logged only",
+    "note_ref": "A cut-off vision OCR page is only logged"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/server/ocr/vision.ts:321",
+    "note": "adapted parameters up to 4 times, service errors 5 times; bounded"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/server/ocr/vision.ts:247",
+    "note": "max_tokens or max_completion_tokens"
+   }
+  },
+  {
+   "binding": "OpenAI-compatible embeddings",
+   "file": "src/server/ai/openai.ts",
+   "line": 388,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/server/ai/openai.ts:388",
+    "note": "embeddings have no prompt cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/server/ai/openai.ts:388",
+    "note": "embeddings have no prompt cache"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/server/ai/openai.ts:388",
+    "note": "embeddings have no prompt cache"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "src/server/ai/openai.ts:388",
+    "note": "embeddings have no stop reason"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/server/ai/openai.ts:393",
+    "note": "3 retries in request helper; bounded"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/server/ai/openai.ts:388",
+    "note": "no generated output"
+   }
+  },
+  {
+   "binding": "Ollama embeddings",
+   "file": "src/server/ai/ollama.ts",
+   "line": 299,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/server/ai/ollama.ts:299",
+    "note": "embeddings have no prompt cache"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/server/ai/ollama.ts:299",
+    "note": "embeddings have no prompt cache"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/server/ai/ollama.ts:299",
+    "note": "embeddings have no prompt cache"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "src/server/ai/ollama.ts:299",
+    "note": "embeddings have no stop reason"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/server/ai/ollama.ts:304",
+    "note": "2 retries; bounded"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/server/ai/ollama.ts:299",
+    "note": "no generated output"
+   }
+  },
+  {
+   "binding": "Ollama unload /api/generate",
+   "file": "src/server/ai/ollama.ts",
+   "line": 186,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "sends keep_alive 0 with no prompt, generates nothing"
+  },
+  {
+   "binding": "Local embedding worker",
+   "file": "src/server/ai/factory.ts",
+   "line": 210,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "embeddings run inside the app process, no provider request"
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "cache-order",
+   "terms": "prompt cache,cache_control,document_count,cached tokens,prompt caching",
+   "files": [
+    "src/server/processing/prompt.ts",
+    "src/server/processing/analyzer.ts",
+    "src/server/ai/anthropic.ts"
+   ],
+   "before": null,
+   "matches": [
+    "issue#53"
+   ],
+   "pr_file_hits": [
+    "#1099",
+    "#985",
+    "#1009",
+    "#1022",
+    "#1004",
+    "#998"
+   ],
+   "coverage": "issues 640, prs 274, discussions 240, commits 300, capped=False"
+  },
+  {
+   "finding": "chat-cutoff",
+   "terms": "cut off,truncated,finish_reason,answer incomplete,max_tokens chat",
+   "files": [
+    "src/server/ai/openai.ts",
+    "src/server/ai/ollama.ts",
+    "src/server/ai/anthropic.ts",
+    "src/server/rag/service.ts",
+    "src/server/rag/documentChat.ts"
+   ],
+   "before": null,
+   "matches": [
+    "issue#1001",
+    "issue#899",
+    "pr#900",
+    "issue#745",
+    "pr#1004",
+    "issue#1120",
+    "issue#1186",
+    "issue#56",
+    "issue#224",
+    "issue#287"
+   ],
+   "pr_file_hits": [
+    "#1192",
+    "#1162",
+    "#1147",
+    "#1119",
+    "#1099",
+    "#1089",
+    "#1073",
+    "#1078",
+    "#1071",
+    "#1058",
+    "#985",
+    "#1017",
+    "#1004",
+    "#998",
+    "#996"
+   ],
+   "coverage": "issues 640, prs 274, discussions 240, commits 300, capped=False"
+  },
+  {
+   "finding": "usage-meter",
+   "terms": "token usage,usage statistics,tokens not counted,OCR tokens,vision tokens",
+   "files": [
+    "src/server/ocr/vision.ts",
+    "src/server/processing/analyzer.ts",
+    "src/server/context.ts"
+   ],
+   "before": null,
+   "matches": [
+    "issue#677",
+    "discussion#322",
+    "discussion#422",
+    "discussion#262"
+   ],
+   "pr_file_hits": [
+    "#1162",
+    "#1147",
+    "#1119",
+    "#1106",
+    "#1078",
+    "#1071",
+    "#1066",
+    "#1058",
+    "#985",
+    "#1006",
+    "#1009",
+    "#1014",
+    "#1023",
+    "#1022",
+    "#1024",
+    "#1004",
+    "#999",
+    "#998"
+   ],
+   "coverage": "issues 640, prs 274, discussions 240, commits 300, capped=False"
+  },
+  {
+   "finding": "ocr-cutoff",
+   "terms": "OCR cut off,vision truncated,page was cut off,maxOutputTokens",
+   "files": [
+    "src/server/ocr/vision.ts"
+   ],
+   "before": null,
+   "matches": [],
+   "pr_file_hits": [
+    "#1162",
+    "#1119",
+    "#1106",
+    "#1071",
+    "#1066",
+    "#1058"
+   ],
+   "coverage": "issues 640, prs 274, discussions 240, commits 300, capped=False"
+  }
+ ]
+}

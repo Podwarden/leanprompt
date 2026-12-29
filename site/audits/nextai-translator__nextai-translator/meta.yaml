@@ -1,0 +1,18 @@
+repo: https://github.com/nextai-translator/nextai-translator
+visibility: public
+commit: bced32a5937fed6d5b3d21c32c595e4b14c1d996
+leanprompt: 0.1.0-dev.17
+date: 2026-12-29
+status: notified
+maintainer:
+  issue: https://github.com/nextai-translator/nextai-translator/issues/2040
+headline: "A Claude translation cut off at the limit is saved as finished"
+subtitle: "A translation app for desktop and browser with many provider engines; its Claude engine already sizes the output limit by model."
+kind: Cut-off answer
+figure:
+  label: not estimated, how often a translation reaches the limit is not in the code
+diagram:
+  app: "Claude translation"
+  cap: "max_tokens 4096 on older models, 16000 or more on newer"
+  then: "Shown as finished, cached and saved to history"
+  wrong: "stop_reason is never read, so the finish is always stop"

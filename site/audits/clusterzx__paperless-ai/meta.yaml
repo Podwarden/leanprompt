@@ -1,0 +1,19 @@
+repo: https://github.com/clusterzx/paperless-ai
+visibility: public
+commit: a9f496b6669a1b0bb03a2296970d606b951e3a4a
+leanprompt: 0.1.0-dev.17
+date: 2026-12-29
+status: notified
+maintainer:
+  issue: https://github.com/clusterzx/paperless-ai/issues/1198
+headline: "A chat answer cut off at the output limit is shown as complete"
+subtitle: "An AI companion for Paperless-ngx that tags documents and answers questions about them; its document analysis already handles cut-off replies."
+kind: Cut-off answer
+figure:
+  finding: none
+  label: not estimated, how often a chat answer reaches the limit is not in the code
+diagram:
+  app: "Document chat or Ask"
+  cap: "set on each streamed chat answer"
+  then: "Partial answer ends with a normal usage event"
+  wrong: "A length stop is reported only when no text arrived"

@@ -1,0 +1,967 @@
+{
+ "v": 1,
+ "unattended": true,
+ "findings": [],
+ "notes": [
+  {
+   "title": "Claude answers cut off at max_tokens are reported as complete",
+   "file": "src/common/engines/claude.ts",
+   "line": 129,
+   "quote": "if (type === 'message_stop') {",
+   "problem": "The Claude engine never reads stop_reason (it arrives in message_delta) and reports stop at message_stop. An answer cut at max_tokens (4096, 16000 or more) or a refusal is shown as a finished translation, cached and saved to history.",
+   "change": "Keep delta.stop_reason from message_delta and pass it to onFinished at message_stop (end_turn and max_tokens are already understood by Translator.tsx).",
+   "verify": "Feed the engine a mocked stream with a message_delta whose stop_reason is max_tokens and expect onFinished to receive max_tokens.",
+   "rule": "LP-GE-12",
+   "severity": "high"
+  },
+  {
+   "title": "A Claude stream error ends the request with a normal stop",
+   "file": "src/common/engines/claude.ts",
+   "line": 134,
+   "quote": "if (type === 'error') {",
+   "problem": "On an error event such as overloaded_error the engine calls onError but sets neither hasError nor finished, so after the stream ends it also calls onFinished with stop. The partial text is then cached and saved to history as a finished translation.",
+   "change": "In the error branch set hasError and finished, as the JSON parse branch above it does.",
+   "verify": "Mock a stream with one text delta and then an error event; expect onError once and onFinished not called."
+  },
+  {
+   "title": "Cut-off and failed translations are cached and saved to history",
+   "file": "src/common/components/Translator.tsx",
+   "line": 1678,
+   "quote": "cache.set(cachedKey, result)",
+   "problem": "onFinish writes the result to the in-memory cache and to history whatever the finish reason is (length, max_tokens, error). A later cache hit calls afterTranslate with stop, so the partial text comes back marked as a finished translation with no warning.",
+   "change": "Cache and persist only when reason is stop, eos or end_turn.",
+   "verify": "Finish a request with reason length, change the target language and change it back: a new request is sent instead of the cached partial text.",
+   "rule": "LP-GE-12",
+   "severity": "high"
+  },
+  {
+   "title": "Claude model list offers four retired model ids",
+   "file": "src/common/engines/claude.ts",
+   "line": 33,
+   "quote": "{ id: 'claude-sonnet-4-20250514', name: 'Claude Sonnet 4' },",
+   "problem": "The list offers claude-sonnet-4-20250514, claude-3-7-sonnet-20250219, claude-3-5-sonnet-20241022 and claude-3-5-haiku-20241022, all retired on the Anthropic deprecations page (checked 2026-12-29).",
+   "change": "Remove the four ids.",
+   "verify": "Open the Claude model picker: none of the four is listed.",
+   "rule": "LP-GE-13",
+   "severity": "medium",
+   "known": {
+    "kind": "in-progress",
+    "url": "https://github.com/nextai-translator/nextai-translator/pull/2033",
+    "note": "open PR for issue 2032"
+   }
+  },
+  {
+   "title": "Azure ignores the per-action model override",
+   "file": "src/common/engines/azure.ts",
+   "line": 77,
+   "quote": "async getBaseRequestBody(): Promise<Record<string, any>> {",
+   "problem": "Azure getBaseRequestBody takes no model argument and always builds the body from settings.azureAPIModel.",
+   "change": "Accept the model parameter and use it.",
+   "verify": "Run an action with its own Azure model and read the request body.",
+   "known": {
+    "kind": "in-progress",
+    "url": "https://github.com/nextai-translator/nextai-translator/pull/2009",
+    "note": "open PR"
+   }
+  },
+  {
+   "title": "Responses API cut-offs show as a failure with a raw reason",
+   "file": "src/common/engines/abstract-openai.ts",
+   "line": 320,
+   "quote": "const reason = resp?.response?.incomplete_details?.reason ?? 'incomplete'",
+   "problem": "For response.incomplete the engine forwards incomplete_details.reason (for example max_output_tokens), which Translator.tsx does not treat as a length limit, so it shows a failed finish_reason message. Only reachable where a cap is sent on the Responses path (Azure with a /responses path).",
+   "change": "Map max_output_tokens to length.",
+   "verify": "Mock a response.incomplete event and check the reason passed to onFinished."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "OpenAI-compatible base, chat completions",
+   "file": "src/common/engines/abstract-openai.ts",
+   "line": 187,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:261",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/common/engines/abstract-openai.ts:366",
+    "note": "choices[0].finish_reason and Responses completion events read; caller caches any reason",
+    "note_ref": "Cut-off and failed translations are cached and saved to history"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:129",
+    "note": "no output limit sent"
+   }
+  },
+  {
+   "binding": "Responses API path",
+   "file": "src/common/engines/abstract-openai.ts",
+   "line": 201,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:261",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/common/engines/abstract-openai.ts:319",
+    "note": "choices[0].finish_reason and Responses completion events read; caller caches any reason",
+    "note_ref": "Cut-off and failed translations are cached and saved to history"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:129",
+    "note": "no output limit sent"
+   }
+  },
+  {
+   "binding": "Legacy prompt completions (non-chat Azure path)",
+   "file": "src/common/engines/abstract-openai.ts",
+   "line": 229,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:261",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/common/engines/abstract-openai.ts:366",
+    "note": "choices[0].finish_reason and Responses completion events read; caller caches any reason",
+    "note_ref": "Cut-off and failed translations are cached and saved to history"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/common/engines/azure.ts:90",
+    "note": "max_tokens from azMaxWords"
+   }
+  },
+  {
+   "binding": "OpenAI",
+   "file": "src/common/engines/openai.ts",
+   "line": 6,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:261",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/common/engines/abstract-openai.ts:366",
+    "note": "choices[0].finish_reason and Responses completion events read; caller caches any reason",
+    "note_ref": "Cut-off and failed translations are cached and saved to history"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:129",
+    "note": "no output limit sent"
+   }
+  },
+  {
+   "binding": "Azure",
+   "file": "src/common/engines/azure.ts",
+   "line": 23,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:261",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/common/engines/abstract-openai.ts:366",
+    "note": "choices[0].finish_reason and Responses completion events read; caller caches any reason",
+    "note_ref": "Cut-off and failed translations are cached and saved to history"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/common/engines/azure.ts:84",
+    "note": "azMaxWords, default 1024"
+   }
+  },
+  {
+   "binding": "Ollama",
+   "file": "src/common/engines/ollama.ts",
+   "line": 6,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:261",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/common/engines/abstract-openai.ts:366",
+    "note": "choices[0].finish_reason and Responses completion events read; caller caches any reason",
+    "note_ref": "Cut-off and failed translations are cached and saved to history"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:129",
+    "note": "no output limit sent"
+   }
+  },
+  {
+   "binding": "Groq",
+   "file": "src/common/engines/groq.ts",
+   "line": 9,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:261",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/common/engines/abstract-openai.ts:366",
+    "note": "choices[0].finish_reason and Responses completion events read; caller caches any reason",
+    "note_ref": "Cut-off and failed translations are cached and saved to history"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:129",
+    "note": "no output limit sent"
+   }
+  },
+  {
+   "binding": "DeepSeek",
+   "file": "src/common/engines/deepseek.ts",
+   "line": 6,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:261",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/common/engines/abstract-openai.ts:366",
+    "note": "choices[0].finish_reason and Responses completion events read; caller caches any reason",
+    "note_ref": "Cut-off and failed translations are cached and saved to history"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:129",
+    "note": "no output limit sent"
+   }
+  },
+  {
+   "binding": "MiniMax",
+   "file": "src/common/engines/minimax.ts",
+   "line": 6,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:261",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/common/engines/abstract-openai.ts:366",
+    "note": "choices[0].finish_reason and Responses completion events read; caller caches any reason",
+    "note_ref": "Cut-off and failed translations are cached and saved to history"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:129",
+    "note": "no output limit sent"
+   }
+  },
+  {
+   "binding": "Moonshot",
+   "file": "src/common/engines/moonshot.ts",
+   "line": 6,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:261",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/common/engines/abstract-openai.ts:366",
+    "note": "choices[0].finish_reason and Responses completion events read; caller caches any reason",
+    "note_ref": "Cut-off and failed translations are cached and saved to history"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:129",
+    "note": "no output limit sent"
+   }
+  },
+  {
+   "binding": "Cerebras",
+   "file": "src/common/engines/cerebras.ts",
+   "line": 8,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:261",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/common/engines/abstract-openai.ts:366",
+    "note": "choices[0].finish_reason and Responses completion events read; caller caches any reason",
+    "note_ref": "Cut-off and failed translations are cached and saved to history"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:129",
+    "note": "no output limit sent"
+   }
+  },
+  {
+   "binding": "OpenRouter",
+   "file": "src/common/engines/openrouter.ts",
+   "line": 7,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:261",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/common/engines/abstract-openai.ts:366",
+    "note": "choices[0].finish_reason and Responses completion events read; caller caches any reason",
+    "note_ref": "Cut-off and failed translations are cached and saved to history"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:129",
+    "note": "no output limit sent"
+   }
+  },
+  {
+   "binding": "TeamoRouter",
+   "file": "src/common/engines/teamorouter.ts",
+   "line": 7,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:261",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/common/engines/abstract-openai.ts:366",
+    "note": "choices[0].finish_reason and Responses completion events read; caller caches any reason",
+    "note_ref": "Cut-off and failed translations are cached and saved to history"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:129",
+    "note": "no output limit sent"
+   }
+  },
+  {
+   "binding": "LiteLLM",
+   "file": "src/common/engines/litellm.ts",
+   "line": 11,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:261",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/common/engines/abstract-openai.ts:366",
+    "note": "choices[0].finish_reason and Responses completion events read; caller caches any reason",
+    "note_ref": "Cut-off and failed translations are cached and saved to history"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:283",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/abstract-openai.ts:129",
+    "note": "no output limit sent"
+   }
+  },
+  {
+   "binding": "Claude Messages API",
+   "file": "src/common/engines/claude.ts",
+   "line": 40,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/common/engines/claude.ts:52",
+    "note": "no cache_control; one short one-off prompt, no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/claude.ts:111",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/claude.ts:110",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/common/engines/claude.ts:129",
+    "note": "stop_reason never read",
+    "note_ref": "Claude answers cut off at max_tokens are reported as complete"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/claude.ts:96",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/common/engines/claude.ts:86",
+    "note": "4096, 16000, 32000 or budget based"
+   }
+  },
+  {
+   "binding": "Gemini streamGenerateContent",
+   "file": "src/common/engines/gemini.ts",
+   "line": 179,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/gemini.ts:201",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/gemini.ts:220",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/gemini.ts:220",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/common/engines/gemini.ts:249",
+    "note": "finishReason read and forwarded; no provider claim made",
+    "note_ref": "Cut-off and failed translations are cached and saved to history"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/gemini.ts:220",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/gemini.ts:213",
+    "note": "no maxOutputTokens sent"
+   }
+  },
+  {
+   "binding": "Cohere v1 chat",
+   "file": "src/common/engines/cohere.ts",
+   "line": 47,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/cohere.ts:57",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/cohere.ts:72",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/cohere.ts:72",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/common/engines/cohere.ts:83",
+    "note": "is_finished always reported as stop"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/cohere.ts:65",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/cohere.ts:57",
+    "note": "no limit sent"
+   }
+  },
+  {
+   "binding": "ChatGPT web backend",
+   "file": "src/common/engines/chatgpt.ts",
+   "line": 163,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/chatgpt.ts:216",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/chatgpt.ts:250",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/chatgpt.ts:250",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/common/engines/chatgpt.ts:255",
+    "note": "no stop reason read; web backend"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/chatgpt.ts:246",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/chatgpt.ts:203",
+    "note": "web backend, no limit field"
+   }
+  },
+  {
+   "binding": "ChatGLM web backend",
+   "file": "src/common/engines/chatglm.ts",
+   "line": 69,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/chatglm.ts:154",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/chatglm.ts:190",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/chatglm.ts:190",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/common/engines/chatglm.ts:201",
+    "note": "finish event reported as stop"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/common/engines/chatglm.ts:97",
+    "note": "recurses after a token refresh on 401/422 with no bound"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/chatglm.ts:171",
+    "note": "web backend, no limit field"
+   }
+  },
+  {
+   "binding": "Kimi web backend",
+   "file": "src/common/engines/kimi.ts",
+   "line": 57,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/common/engines/kimi.ts:145",
+    "note": "one short one-off prompt per request, no cache option sent; no finding raised"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/common/engines/kimi.ts:150",
+    "note": "the app reads no usage fields and keeps no token or cost counter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/common/engines/kimi.ts:150",
+    "note": "no usage counter"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/common/engines/kimi.ts:165",
+    "note": "all_done reported as stop"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/common/engines/kimi.ts:140",
+    "note": "no automatic retry; the user presses Retry"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/common/engines/kimi.ts:134",
+    "note": "web backend, no limit field"
+   }
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "claude-stop",
+   "terms": "stop_reason,max_tokens claude,truncated,cut off,Chars Limited,overloaded",
+   "files": [
+    "src/common/engines/claude.ts"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1696",
+    "issue#2034",
+    "pr#2035",
+    "pr#796",
+    "pr#862",
+    "pr#1032",
+    "pr#1041",
+    "pr#1067",
+    "pr#1075",
+    "pr#1150"
+   ],
+   "pr_file_hits": [
+    "#2033",
+    "#2020",
+    "#1941"
+   ],
+   "coverage": "issues 771, prs 838, discussions 246, commits 300, capped=True"
+  },
+  {
+   "finding": "cache-partial",
+   "terms": "cache,cached translation,incomplete translation,history truncated,finish_reason,partial",
+   "files": [
+    "src/common/components/Translator.tsx"
+   ],
+   "before": null,
+   "matches": [
+    "pr#353",
+    "pr#799",
+    "pr#824",
+    "pr#942",
+    "pr#1148",
+    "pr#1452",
+    "pr#1514",
+    "issue#1700",
+    "pr#1922",
+    "pr#1921"
+   ],
+   "pr_file_hits": [
+    "#2024",
+    "#2020",
+    "#2006",
+    "#2003",
+    "#1993",
+    "#1988",
+    "#1985",
+    "#1983",
+    "#1981",
+    "#1980",
+    "#1977",
+    "#1971",
+    "#1959",
+    "#1873",
+    "#1930",
+    "#1942",
+    "#1503"
+   ],
+   "coverage": "issues 771, prs 838, discussions 246, commits 300, capped=True"
+  },
+  {
+   "finding": "claude-retired",
+   "terms": "claude-3-5,claude model list,retired model,not_found_error,claude-sonnet-4",
+   "files": [
+    "src/common/engines/claude.ts"
+   ],
+   "before": null,
+   "matches": [
+    "issue#2032",
+    "pr#2033",
+    "issue#1685",
+    "issue#1801",
+    "pr#1863"
+   ],
+   "pr_file_hits": [
+    "#2033",
+    "#2020",
+    "#1941"
+   ],
+   "coverage": "issues 771, prs 838, discussions 246, commits 300, capped=True"
+  },
+  {
+   "finding": "azure-override",
+   "terms": "azure action model,azure model ignored,action model,azure deployment",
+   "files": [
+    "src/common/engines/azure.ts"
+   ],
+   "before": null,
+   "matches": [
+    "pr#2038",
+    "pr#2009",
+    "pr#1863",
+    "pr#1953",
+    "commit#92cbbdaa",
+    "commit#1dca2a8c",
+    "pr#1956",
+    "pr#1964",
+    "pr#1972"
+   ],
+   "pr_file_hits": [
+    "#2009",
+    "#1989",
+    "#1936",
+    "#1745"
+   ],
+   "coverage": "issues 771, prs 838, discussions 246, commits 300, capped=True"
+  },
+  {
+   "finding": "claude-error-event",
+   "terms": "Claude API response,Overloaded,error event,stream error,partial answer",
+   "files": [
+    "src/common/engines/claude.ts"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1164"
+   ],
+   "pr_file_hits": [
+    "#2033",
+    "#2020",
+    "#1941"
+   ],
+   "coverage": "issues 771, prs 838, discussions 246, commits 300, capped=True"
+  }
+ ]
+}

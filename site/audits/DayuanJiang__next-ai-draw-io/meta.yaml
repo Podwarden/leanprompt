@@ -1,0 +1,18 @@
+repo: https://github.com/DayuanJiang/next-ai-draw-io
+visibility: public
+commit: 274d7d9e19cfe04c9c9ecbba9fc4feed1c2a8e4f
+leanprompt: 0.1.0-dev.17
+date: 2026-12-29
+status: notified
+maintainer:
+  issue: https://github.com/DayuanJiang/next-ai-draw-io/issues/1144
+headline: "The Anthropic setup docs name a model that is already retired"
+subtitle: "An AI diagram editor built on draw.io; its chat path already handles cache marks, cache-aware token counts and cut-off answers with care."
+kind: Retired model
+figure:
+  label: not estimated, this one is a setup example in the docs
+diagram:
+  app: "Anthropic setup example"
+  model: "AI_MODEL=claude-sonnet-4-5-20250929"
+  provider: "Anthropic retired it on November 30, 2026"
+  wrong: "Copying the documented setup asks for a retired model"
