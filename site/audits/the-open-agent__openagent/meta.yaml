@@ -3,9 +3,15 @@ visibility: public
 commit: b90a738b1999d7861648fc94c08bc5f522f033b3
 leanprompt: 0.1.0-dev.17
 date: 2026-12-10
-status: notified
+status: fixed
+summary: >-
+  Fixed upstream on 2026-12-19 in pull request #2508, linked below: the code fence stop sequence, the unread stop reason, the history roles and the tool round accounting.
 maintainer:
   issue: https://github.com/the-open-agent/openagent/issues/2503
+  pr: https://github.com/the-open-agent/openagent/pull/2508
+  response: >-
+    The project merged a fix for the three problems in the issue: the stop sequence is gone and a cut-off Claude reply is now marked as truncated, the user's earlier turns keep their role, and every tool round is counted and charged. The other points on this page, such as Claude prompt caching, were not part of the issue or the fix.
+  response_date: 2026-12-19
 headline: "Claude replies stop at the first bare code fence and save as complete"
 subtitle: "A Go AI chat platform with about 20 provider adapters; its OpenAI Responses path already reads provider usage counts."
 kind: Cut-off answer
