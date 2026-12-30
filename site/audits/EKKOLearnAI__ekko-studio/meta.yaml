@@ -1,0 +1,19 @@
+repo: https://github.com/EKKOLearnAI/ekko-studio
+visibility: public
+commit: cd89f31b8d74bdfeead496f9ef4c4b4676c2d15c
+leanprompt: 0.1.0-dev.17
+date: 2026-12-30
+status: notified
+maintainer:
+  issue: https://github.com/EKKOLearnAI/ekko-studio/issues/4159
+headline: "The model gateway reports cut-off replies as completed"
+subtitle: "A studio for AI agents with its own model gateway; the gateway already adds cache marks and flags announced tool calls that never arrive."
+kind: Cut-off answer
+figure:
+  finding: none
+  label: not estimated, how often a reply reaches the limit is not in the code
+diagram:
+  app: "Studio's model gateway"
+  cap: "2,048 tokens on person runs"
+  then: "Passed on with status completed"
+  wrong: "The stop reason is not carried over to the client"

@@ -1,0 +1,20 @@
+repo: https://github.com/nanocodexyz/nanocode
+visibility: public
+commit: a84e231c27f94a66a0767d4ff950bd230e429864
+leanprompt: 0.1.0-dev.17
+date: 2026-12-30
+status: notified
+maintainer:
+  issue: https://github.com/nanocodexyz/nanocode/issues/1695
+headline: "Compaction summary calls are missing from the usage a turn reports"
+subtitle: "A coding agent with several model harnesses; its Claude and Codex harnesses already count the usage of compaction."
+kind: Blind spend meter
+figure:
+  finding: none
+  label: not estimated per 1,000 calls, it depends on how long sessions run
+diagram:
+  app: "Pi harness"
+  call: "One or two summary calls when history gets long"
+  reports: "Usage comes back with each summary reply"
+  meter: "The turn adds only the main call's usage"
+  wrong: "Summary usage is dropped, only the text is kept"

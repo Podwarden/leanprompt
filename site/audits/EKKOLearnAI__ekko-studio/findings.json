@@ -1,0 +1,1169 @@
+{
+  "v": 1,
+  "unattended": true,
+  "average_call": {
+    "prompt_tokens": 12000,
+    "output_tokens": 800
+  },
+  "findings": [],
+  "notes": [
+    {
+      "title": "Model gateway reports cut-off upstream replies as status completed",
+      "file": "packages/server/src/modules/coding-agents/protocol/adapters/responses-stream.ts",
+      "line": 763,
+      "quote": "        status: 'completed',",
+      "problem": "For Anthropic Messages and Chat Completions upstreams, stream and non-stream conversion to Responses ends as completed whatever stop_reason or finish_reason said (responses-stream.ts:377, :763; responses.ts:1012, :1060). Ekko Agent's own chat, person and compaction calls go through this gateway.",
+      "change": "Return status incomplete (response.incomplete, incomplete_details.reason max_output_tokens) for max_tokens, model_context_window_exceeded and length, and let consumers act on it.",
+      "why": "A reply stopped at the output limit looks successful and is saved; a cut tool call reaches Ekko with empty arguments.",
+      "rule": "LP-GE-12",
+      "severity": "high",
+      "verify": "A gateway test with finish_reason length, and one with stop_reason max_tokens, ends with response.incomplete."
+    },
+    {
+      "title": "Model gateway reports a mid-stream provider error as a completed response",
+      "file": "packages/server/src/modules/coding-agents/protocol/adapters/responses-stream.ts",
+      "line": 757,
+      "quote": "    type: 'response.completed',",
+      "problem": "The Anthropic stream converter has no branch for an error event and the Chat converter skips frames without choices, so after a mid-stream error, or a stream that closes early, both still emit response.completed.",
+      "change": "Emit response.failed on an error frame, and when the stream ends without message_stop or a finish_reason.",
+      "why": "A partial answer is accepted as final and the runtime's retry never runs.",
+      "verify": "A gateway test that sends one text delta and then an error event ends with response.failed."
+    },
+    {
+      "title": "Runtime and summarisers accept a cut-off answer as finished",
+      "file": "packages/ekko-agent/src/runtime/runtime.ts",
+      "line": 638,
+      "quote": "          emit({ type: 'run.completed', runId, output, steps: step, context, contextEstimate })",
+      "problem": "A step without tool calls completes the run whatever finishReason says, including incomplete from a native Responses upstream. The compaction summariser (context-compressor/index.ts:667) and the person checkpoint summariser (person-model-context.ts:38, stored by content hash) do not check it either.",
+      "change": "Treat finishReason incomplete or max_tokens as unfinished: mark or continue the reply, and do not store a cut-off summary.",
+      "why": "Fixing the gateway status alone would not change what is saved.",
+      "rule": "LP-GE-12",
+      "severity": "medium"
+    },
+    {
+      "title": "Direct Anthropic client sends no cache marks",
+      "file": "packages/ekko-agent/src/model/providers/anthropic.ts",
+      "line": 197,
+      "quote": "export function toAnthropicMessagesPayload(config: ModelProviderConfig, request: ModelRequest): AnthropicPayload {",
+      "problem": "This client adds no cache_control. Studio's chat, group chat, person and compaction runs do not use it: they call the gateway with the Responses API (provider-gateway-client.ts:19), where prompt-cache.ts adds the marks. Only direct use of the ekko-agent package with an Anthropic provider is affected.",
+      "change": "Mark the system prompt, tools and last history block as prompt-cache.ts does.",
+      "why": "Without a mark Anthropic caches nothing for a direct caller.",
+      "known": {
+        "kind": "reported",
+        "url": "https://github.com/EKKOLearnAI/ekko-studio/issues/2543",
+        "note": "open issue 2026-08-14 asking for Anthropic cache breakpoints on system, tools and history; written before #3913 marked the gateway path, does not name this client"
+      }
+    },
+    {
+      "title": "Skill reviewer retries every error, including ones that cannot succeed",
+      "file": "packages/ekko-agent/src/skills/review.ts",
+      "line": 164,
+      "quote": "        lastError = error",
+      "problem": "createWithRetries resends on any thrown error, up to 3 more times with no delay, including authentication errors. A reply stopped at the output cap does not throw, so it is not resent.",
+      "change": "Stop when error.retryable is false, as runtime.ts isNonRetryableModelError does.",
+      "why": "Wasted requests after a permanent error."
+    },
+    {
+      "title": "Stream errors carry no retryable flag and are retried without delay",
+      "file": "packages/ekko-agent/src/runtime/runtime.ts",
+      "line": 845,
+      "quote": "            throw new Error(event.error)",
+      "problem": "A provider error event inside a stream is rethrown as a plain Error, so the retry loop resends it up to the retry limit with no pause, permanent errors included.",
+      "change": "Carry the retryable flag through stream error events and add a short backoff.",
+      "why": "Permanent failures are repeated."
+    },
+    {
+      "title": "Retired model ids are still in selectable preset lists",
+      "file": "packages/ekko-agent/src/model/provider-presets.ts",
+      "line": 81,
+      "quote": "      'claude-opus-4-20250514',",
+      "problem": "claude-opus-4-20250514 and claude-sonnet-4-20250514 (retired 2026-06-15) and claude-sonnet-4-5-20250929 (retired 2026-11-30) are selectable, as are retired Gemini preview ids. Also in studio/contracts/providers.ts:109-110. None is a default. Anthropic page checked on 2026-12-30.",
+      "change": "Drop them or map them to their replacements.",
+      "why": "Selecting one gives a provider error.",
+      "rule": "LP-GE-13",
+      "severity": "medium",
+      "known": {
+        "kind": "reported",
+        "url": "https://github.com/EKKOLearnAI/ekko-studio/pull/3195",
+        "note": "open PR refreshing the stale claude-oauth fallback list; same family, different list (see also open issue #3405 for retired DeepSeek ids)"
+      }
+    },
+    {
+      "title": "One 5-minute timeout bounds the whole stream",
+      "file": "packages/ekko-agent/src/config.ts",
+      "line": 27,
+      "quote": "export const DEFAULT_MODEL_REQUEST_TIMEOUT_MS = 5 * 60 * 1_000",
+      "problem": "The value is passed as the fetch AbortSignal (model/http.ts:129), so it bounds headers plus the whole generation.",
+      "change": "Use an idle timeout for streams and a separate total budget.",
+      "why": "A healthy long generation can be cut.",
+      "rule": "LP-GE-15",
+      "severity": "medium"
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "ekko-agent Anthropic Messages client (create + stream; not used by Studio runs, which go through the gateway)",
+      "file": "packages/ekko-agent/src/model/providers/anthropic.ts",
+      "line": 90,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "packages/ekko-agent/src/model/providers/anthropic.ts:197",
+        "note": "no cache_control; only direct package use reaches this client",
+        "note_ref": "Direct Anthropic client sends no cache marks"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/anthropic.ts:367",
+        "fact": "anthropic-prompt-caching",
+        "note": "reads input_tokens (excludes cache), cache_read_input_tokens and cache_creation_input_tokens into separate buckets; studio recorder sums them without double-count"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/anthropic.ts:372",
+        "note": "cacheReadTokens and cacheWriteTokens stored per call"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/anthropic.ts:236",
+        "note": "stop_reason read in both paths; the runtime does not act on it",
+        "note_ref": "Runtime and summarisers accept a cut-off answer as finished"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/runtime/runtime.ts:747",
+        "note": "shared loop; HTTP errors carry retryable from status (model/http.ts:90), stream errors do not (runtime.ts:845)"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/anthropic.ts:205",
+        "note": "max_tokens always sent, defaults to 4096 when unset"
+      }
+    },
+    {
+      "binding": "ekko-agent OpenAI Chat Completions client",
+      "file": "packages/ekko-agent/src/model/providers/openai-compatible.ts",
+      "line": 157,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/ekko-agent/src/model/providers/openai-compatible.ts:483",
+        "note": "OpenAI and DeepSeek cache automatically; the only explicit mark is the qwen-oauth system message at :483"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/openai-compatible.ts:792",
+        "fact": "openai-prompt-caching",
+        "note": "inputTokens subtracts cached_tokens (prompt_tokens includes them), cacheReadTokens kept separately - no double count"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/openai-compatible.ts:788",
+        "note": "cacheReadTokens from prompt_tokens_details.cached_tokens or prompt_cache_hit_tokens"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/openai-compatible.ts:226",
+        "note": "finish_reason read in stream and create; studio output.ts:127 maps length to incomplete"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/runtime/runtime.ts:747",
+        "note": "shared loop; plus one fix-class text-only retry for unsupported images (openai-compatible.ts:287)"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/openai-compatible.ts:410",
+        "note": "max_tokens sent only when the request sets one; provider default applies otherwise"
+      }
+    },
+    {
+      "binding": "ekko-agent OpenAI Responses client (the client all Studio runs use, pointed at the gateway)",
+      "file": "packages/ekko-agent/src/model/providers/openai-responses.ts",
+      "line": 313,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/ekko-agent/src/model/providers/openai-responses.ts:313",
+        "note": "store:false; OpenAI caches automatically; for Anthropic upstreams the gateway adds the marks"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/openai-responses.ts:500",
+        "fact": "openai-prompt-caching",
+        "note": "inputTokens subtracts input_tokens_details.cached_tokens and cache_write_tokens; buckets kept separate"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/openai-responses.ts:508",
+        "note": "cacheReadTokens and cacheWriteTokens stored per call"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/openai-responses.ts:340",
+        "note": "finishReason = response.status; nothing downstream acts on incomplete",
+        "note_ref": "Runtime and summarisers accept a cut-off answer as finished"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/runtime/runtime.ts:747",
+        "note": "shared loop, unchanged resend on thrown errors"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/openai-responses.ts:297",
+        "note": "max_output_tokens sent when set and sampling controls are supported"
+      }
+    },
+    {
+      "binding": "ekko-agent Gemini client",
+      "file": "packages/ekko-agent/src/model/providers/gemini.ts",
+      "line": 95,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/ekko-agent/src/model/providers/gemini.ts:260",
+        "note": "no explicit cache marks; implicit caching above the token minimum applies, cachedContentTokenCount is read back"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/gemini.ts:249",
+        "fact": "gemini-context-caching",
+        "note": "promptTokenCount includes cache; inputTokens subtracts cachedContentTokenCount, cacheReadTokens stored separately"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/gemini.ts:252",
+        "note": "cacheReadTokens = cachedContentTokenCount"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/gemini.ts:122",
+        "note": "finishReason read from candidates in both paths"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/runtime/runtime.ts:747",
+        "note": "shared loop, unchanged resend on thrown errors"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/gemini.ts:151",
+        "note": "maxOutputTokens sent when temperature or maxTokens is set"
+      }
+    },
+    {
+      "binding": "ekko-agent prompt-completion client (legacy)",
+      "file": "packages/ekko-agent/src/model/providers/prompt-completion.ts",
+      "line": 103,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/ekko-agent/src/model/providers/prompt-completion.ts:103",
+        "note": "legacy completions endpoint; automatic caching only"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "packages/ekko-agent/src/model/providers/prompt-completion.ts:119",
+        "fact": "openai-prompt-caching",
+        "note": "normalizeUsage reads prompt_tokens without the cached_tokens detail; legacy endpoint rarely reports it"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "packages/ekko-agent/src/model/providers/prompt-completion.ts:119",
+        "note": "no cache fields read"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/prompt-completion.ts:114",
+        "note": "finishReason = choices[0].finish_reason"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/runtime/runtime.ts:747",
+        "note": "shared loop, unchanged resend on thrown errors"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/prompt-completion.ts:103",
+        "note": "max_tokens always sent from request.maxTokens"
+      }
+    },
+    {
+      "binding": "ekko-agent custom-runtime client (pass-through)",
+      "file": "packages/ekko-agent/src/model/providers/custom-runtime.ts",
+      "line": 41,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/ekko-agent/src/model/providers/custom-runtime.ts:41",
+        "note": "body is passed through to a user-configured endpoint; marks are the endpoint's or the client's own"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/ekko-agent/src/model/providers/custom-runtime.ts:41",
+        "note": "the response is consumed as an already-normalized ModelResponse; no usage mapping in this file"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/ekko-agent/src/model/providers/custom-runtime.ts:41",
+        "note": "same: no usage mapping here"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/ekko-agent/src/model/providers/custom-runtime.ts:41",
+        "note": "whatever finish reason the custom endpoint emits arrives normalized"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/runtime/runtime.ts:747",
+        "note": "shared loop, unchanged resend on thrown errors"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/ekko-agent/src/model/providers/custom-runtime.ts:41",
+        "note": "cap is part of the pass-through body, set by the caller"
+      }
+    },
+    {
+      "binding": "ekko-agent minimax params helper (no call of its own)",
+      "file": "packages/ekko-agent/src/model/providers/minimax.ts",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Parameter helper only (thinking parameters for the anthropic and chat payloads); it makes no network call, its output is covered by the anthropic.ts and openai-compatible.ts rows."
+    },
+    {
+      "binding": "studio model-api gateway (server as OpenAI-compatible endpoint)",
+      "file": "packages/server/src/modules/studio/services/model-api/gateway.ts",
+      "line": 97,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/model-api/gateway.ts:97",
+        "note": "server side of the gateway: it records usage, marking happens in http-transport/prompt-cache on the outbound side (row 9)"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/server/src/modules/studio/services/model-api/gateway.ts:97",
+        "fact": "anthropic-prompt-caching",
+        "note": "normalizeTokenUsage with inputIncludesCache per protocol mode, so cache tokens are neither dropped nor double-counted"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/server/src/modules/studio/services/usage/usage-recorder.ts:75",
+        "note": "normalizeTokenUsage reads all cache dialect fields into separate buckets"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/server/src/modules/studio/services/model-api/output.ts:127",
+        "note": "length/max_tokens/incomplete mapped to response status incomplete"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/model-api/gateway.ts:97",
+        "note": "the gateway does not retry upstream calls itself"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/model-api/output.ts:127",
+        "note": "gateway emits, it does not set the cap; the cap travels in the client request"
+      }
+    },
+    {
+      "binding": "studio provider HTTP transport + prompt-cache translator (outbound)",
+      "file": "packages/server/src/modules/studio/services/providers/http-transport.ts",
+      "line": 33,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "packages/server/src/modules/studio/services/providers/prompt-cache.ts:52",
+        "note": "markAnthropicPrefix marks system, tools and last history block for translated anthropic bodies; native bodies keep the client marks"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/server/src/modules/studio/services/model-api/gateway.ts:97",
+        "fact": "anthropic-prompt-caching",
+        "note": "usage recorded gateway-side per mode, as row 8"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/server/src/modules/studio/services/usage/usage-recorder.ts:75",
+        "note": "separate cache buckets, as row 8"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/providers/http-transport.ts:33",
+        "note": "transport forwards bytes; the adapters decode the reason (rows 10-12)"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/providers/http-transport.ts:33",
+        "note": "transport makes one attempt; retries live in the callers"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/providers/http-transport.ts:33",
+        "note": "body pass-through; caps set by request builders"
+      }
+    },
+    {
+      "binding": "coding-agents protocol adapters, non-stream (chat / Messages replies converted to Responses)",
+      "file": "packages/server/src/modules/coding-agents/protocol/adapters/anthropic.ts",
+      "line": 445,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "packages/server/src/modules/coding-agents/protocol/adapters/anthropic.ts:441",
+        "note": "store:false on translated responses bodies; no cache_control added by the adapters (marking is the transport's job, row 9)"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/server/src/modules/coding-agents/protocol/adapters/responses.ts:948",
+        "fact": "anthropic-prompt-caching",
+        "note": "usageFromAnthropic keeps the original cache fields and recomputes total; chat path uses inputIncludesCache per target (codex/proxy.ts:240)"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/server/src/modules/coding-agents/protocol/adapters/responses.ts:948",
+        "note": "...data?.usage spread keeps cache_read_input_tokens and cache_creation_input_tokens"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/server/src/modules/coding-agents/protocol/adapters/responses.ts:1012",
+        "note": "openAiChatToResponses and anthropicMessageToResponses (:1060) hardcode status completed",
+        "note_ref": "Model gateway reports cut-off upstream replies as status completed"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/coding-agents/protocol/adapters/anthropic.ts:445",
+        "note": "pure translation, no calls"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/server/src/modules/coding-agents/services/codex/proxy.ts:227",
+        "note": "anthropicAdapterTarget fills max_tokens from the model output budget when the Responses client sent none"
+      }
+    },
+    {
+      "binding": "coding-agents codex proxy, streaming (Messages / chat streams re-emitted as Responses events; serves every gateway Responses call)",
+      "file": "packages/server/src/modules/coding-agents/services/codex/proxy.ts",
+      "line": 187,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "packages/server/src/modules/coding-agents/services/codex/proxy.ts:187",
+        "note": "translatedTo anthropic_messages bodies go through prompt-cache marking (http-transport.ts:31)"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/server/src/modules/coding-agents/services/codex/proxy.ts:240",
+        "fact": "anthropic-prompt-caching",
+        "note": "responsesClientUsage normalizes with inputIncludesCache unless the target is anthropic_messages"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/server/src/modules/coding-agents/services/codex/proxy.ts:240",
+        "note": "normalizeTokenUsage keeps cache buckets separate"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/server/src/modules/coding-agents/protocol/adapters/responses-stream.ts:763",
+        "note": "anthropic converter never reads stop_reason; chat converter reads finish_reason only for tool_calls (:249)",
+        "note_ref": "Model gateway reports cut-off upstream replies as status completed"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/coding-agents/services/codex/proxy.ts:187",
+        "note": "proxy translates and forwards; no retry layer of its own"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/server/src/modules/coding-agents/services/codex/proxy.ts:227",
+        "note": "model output budget fills max_tokens for anthropic targets"
+      }
+    },
+    {
+      "binding": "coding-agents antigravity gemini-adapter",
+      "file": "packages/server/src/modules/coding-agents/services/antigravity/gemini-adapter.ts",
+      "line": 129,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/coding-agents/services/antigravity/gemini-adapter.ts:129",
+        "note": "Gemini implicit caching; no explicit cache objects in the adapter"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/server/src/modules/coding-agents/services/antigravity/gemini-adapter.ts:114",
+        "fact": "gemini-context-caching",
+        "note": "usageMetadata passed through in the synthesized SSE; normalizeUsage on the ekko-agent side subtracts cached tokens (gemini.ts:249)"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/gemini.ts:253",
+        "note": "cacheReadTokens = cachedContentTokenCount"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/server/src/modules/coding-agents/services/antigravity/gemini-adapter.ts:129",
+        "note": "failed/incomplete statuses become stream errors; STOP mapped to end"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/coding-agents/services/antigravity/gemini-adapter.ts:129",
+        "note": "translation layer, no retry of its own"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/coding-agents/services/antigravity/gemini-adapter.ts:129",
+        "note": "cap travels in the request generationConfig, set by callers"
+      }
+    },
+    {
+      "binding": "usage recorder (spend meter, studio)",
+      "file": "packages/server/src/modules/studio/services/usage/usage-recorder.ts",
+      "line": 75,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/usage/usage-recorder.ts:75",
+        "note": "meter, not a call site"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/server/src/modules/studio/services/usage/usage-recorder.ts:75",
+        "fact": "anthropic-prompt-caching",
+        "note": "normalizeTokenUsage reads every cache dialect field; inputIncludesCache option strips included cache from input per provider"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/server/src/modules/studio/services/usage/usage-stats.ts:27",
+        "note": "cache_read_tokens and cache_write_tokens summed as separate ledger fields"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/usage/usage-recorder.ts:75",
+        "note": "meter, not a call site"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/usage/usage-recorder.ts:75",
+        "note": "meter, not a call site"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/usage/usage-recorder.ts:75",
+        "note": "meter, not a call site"
+      }
+    },
+    {
+      "binding": "ekko-agent skills/review.ts (skill review helper calls)",
+      "file": "packages/ekko-agent/src/skills/review.ts",
+      "line": 142,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "packages/ekko-agent/src/skills/review.ts:95",
+        "note": "goes through the shared model client; no marks added here (the anthropic client itself adds none - F1)"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/skills/review.ts:95",
+        "fact": "anthropic-prompt-caching",
+        "note": "usage reported per call through the client; no separate meter here"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/ekko-agent/src/skills/review.ts:95",
+        "note": "no usage handling in this file; the client normalizes"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/ekko-agent/src/skills/review.ts:115",
+        "note": "finish reason not inspected; a cut-off reply does not throw and is not resent, its tool calls run as parsed"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/skills/review.ts:144",
+        "note": "retries every thrown error up to 3 times, no backoff",
+        "note_ref": "Skill reviewer retries every error, including ones that cannot succeed"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/skills/review.ts:100",
+        "note": "maxTokens defaults to 1600 for the review call"
+      }
+    },
+    {
+      "binding": "server bootstrap person checkpoint summariser (personBudgetedClient)",
+      "file": "packages/server/src/bootstrap/person-model-context.ts",
+      "line": 26,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "packages/server/src/bootstrap/person-model-context.ts:28",
+        "note": "no cache_control on the summarize request; the app-level summary cache (hash-keyed, :26) prevents repeat summaries, which is the bigger lever here"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/server/src/bootstrap/person-model-context.ts:34",
+        "fact": "anthropic-prompt-caching",
+        "note": "onUsage and onSummaryUsage forward the response usage to the session meter"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/server/src/bootstrap/person-model-context.ts:26",
+        "note": "no usage breakdown handling here; the meter does it"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/server/src/bootstrap/person-model-context.ts:38",
+        "note": "response.content stored without checking finishReason; cached by content hash",
+        "note_ref": "Runtime and summarisers accept a cut-off answer as finished"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/server/src/bootstrap/person-model-context.ts:26",
+        "note": "no retry here; the shared runtime loop wraps the client"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/server/src/bootstrap/person-model-context.ts:28",
+        "note": "maxTokens 1000 on every summarize call"
+      }
+    },
+    {
+      "binding": "group-chat compressor (GatewaySummarizer via bridge)",
+      "file": "packages/server/src/modules/studio/services/group-chat/context-engine/gateway-client.ts",
+      "line": 46,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/group-chat/context-engine/gateway-client.ts:46",
+        "note": "calls go through the group primary agent bridge, not a raw model client; marking is the bridge's/provider's concern"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/group-chat/context-engine/gateway-client.ts:46",
+        "note": "bridge result carries no token usage back to the compressor"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/group-chat/context-engine/gateway-client.ts:46",
+        "note": "no token usage is handled on this path, so there is no cached share to record"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/group-chat/context-engine/gateway-client.ts:46",
+        "note": "bridge returns text; no finish reason surfaced to the compressor"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/group-chat/context-engine/gateway-client.ts:46",
+        "note": "one bridge request per compression, timeout-bounded"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/group-chat/context-engine/gateway-client.ts:46",
+        "note": "no cap set on the bridge call here"
+      }
+    },
+    {
+      "binding": "ekko-agent JEV client (typesafe-ai systemOne, disabled by default)",
+      "file": "packages/ekko-agent/src/jev/client.ts",
+      "line": 92,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/ekko-agent/src/jev/client.ts:96",
+        "note": "separate SDK (TypeSafeClient systemOne); caching is the JEV service's concern, no marks in the client"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/ekko-agent/src/jev/client.ts:96",
+        "note": "SystemOneResult carries no token usage to the app"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/ekko-agent/src/jev/client.ts:96",
+        "note": "no token usage is handled on this path, so there is no cached share to record"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/ekko-agent/src/jev/client.ts:96",
+        "note": "the SDK returns a finished result or throws; no finish reason surfaced"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/ekko-agent/src/jev/client.ts:92",
+        "note": "retry maxRetries 0 - no retries at all; own 10s timeout (config.ts:66)"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/ekko-agent/src/jev/config.ts:41",
+        "note": "no output cap in the JEV config; feature disabled by default (enabled: false)"
+      }
+    },
+    {
+      "binding": "context compaction summariser (ekko engine, through the gateway)",
+      "file": "packages/server/src/modules/studio/services/context-compressor/index.ts",
+      "line": 611,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/context-compressor/index.ts:611",
+        "note": "OpenAI Responses to the local gateway; marks are added by the gateway"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/openai-responses.ts:500",
+        "note": "client subtracts cached tokens into its own buckets",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/openai-responses.ts:508",
+        "note": "cache read and write kept separately"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/server/src/modules/studio/services/context-compressor/index.ts:667",
+        "note": "only tool calls and max_steps are rejected; a cut-off summary is returned",
+        "note_ref": "Runtime and summarisers accept a cut-off answer as finished"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/server/src/modules/studio/services/context-compressor/index.ts:644",
+        "note": "maxModelRetries 0"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "packages/server/src/modules/studio/services/context-compressor/index.ts:645",
+        "note": "no maxTokens set; the gateway uses the model limit or 4096 for Anthropic"
+      }
+    },
+    {
+      "binding": "person runtime model call (through the gateway)",
+      "file": "packages/server/src/bootstrap/person-runtime-adapter.ts",
+      "line": 23,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/server/src/bootstrap/person-runtime-adapter.ts:23",
+        "note": "OpenAI Responses to the local gateway; marks are added by the gateway"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/openai-responses.ts:500",
+        "note": "client subtracts cached tokens into its own buckets",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/ekko-agent/src/model/providers/openai-responses.ts:508",
+        "note": "cache read and write kept separately"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/server/src/bootstrap/person-runtime-adapter.ts:39",
+        "note": "returns result.output.content without reading finishReason",
+        "note_ref": "Runtime and summarisers accept a cut-off answer as finished"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/server/src/bootstrap/person-runtime-adapter.ts:35",
+        "note": "maxModelRetries 1 in the shared loop"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/server/src/bootstrap/person-runtime-adapter.ts:35",
+        "note": "maxTokens 2048"
+      }
+    },
+    {
+      "binding": "claude-code proxy (Anthropic Messages clients to other upstreams)",
+      "file": "packages/server/src/modules/coding-agents/services/claude-code/proxy.ts",
+      "line": 465,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/coding-agents/services/claude-code/proxy.ts:465",
+        "note": "client marks travel in the client's own request; translated bodies are marked in the transport (prompt-cache.ts)"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/server/src/modules/studio/services/usage/usage-recorder.ts:75",
+        "note": "usage goes through normalizeTokenUsage with all cache fields",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/server/src/modules/studio/services/usage/usage-recorder.ts:75",
+        "note": "separate cache buckets"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/server/src/modules/coding-agents/protocol/adapters/anthropic-stream.ts:455",
+        "note": "response.incomplete mapped to length, then max_tokens; this direction is correct"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/coding-agents/services/claude-code/proxy.ts:465",
+        "note": "translation layer; no retry loop for output"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/coding-agents/services/claude-code/proxy.ts:465",
+        "note": "cap comes from the client request"
+      }
+    },
+    {
+      "binding": "image generation and edit (controller)",
+      "file": "packages/server/src/modules/studio/controllers/media.ts",
+      "line": 540,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/controllers/media.ts:540",
+        "note": "image endpoints; no reusable prompt prefix"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/controllers/media.ts:540",
+        "note": "no token meter on image calls"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/controllers/media.ts:540",
+        "note": "no token usage reaches a meter on this path, so there is no breakdown to keep"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/controllers/media.ts:550",
+        "note": "image result or error; an empty result is rejected (media.ts:550)"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/server/src/modules/studio/controllers/media.ts:540",
+        "note": "single attempt"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/controllers/media.ts:540",
+        "note": "image output"
+      }
+    },
+    {
+      "binding": "voice TTS providers (MiMo chat/completions, OpenAI speech, hosted providers)",
+      "file": "packages/server/src/modules/studio/services/voice/tts/providers/mimo.ts",
+      "line": 136,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/voice/tts/providers/mimo.ts:136",
+        "note": "audio call; no reusable prompt prefix"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/voice/tts/providers/mimo.ts:136",
+        "note": "no token meter on audio calls"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/voice/tts/providers/mimo.ts:136",
+        "note": "no token usage reaches a meter on this path, so there is no breakdown to keep"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/voice/tts/providers/mimo.ts:136",
+        "note": "audio or transcript result, no text generation to cut in the app"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/server/src/modules/studio/services/voice/tts/providers/mimo.ts:136",
+        "note": "single attempt per provider call"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/voice/tts/providers/mimo.ts:136",
+        "note": "no output token cap on audio"
+      }
+    },
+    {
+      "binding": "voice STT (OpenAI transcriptions)",
+      "file": "packages/server/src/modules/studio/services/voice/stt/openai.ts",
+      "line": 140,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/voice/stt/openai.ts:140",
+        "note": "audio call; no reusable prompt prefix"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/voice/stt/openai.ts:140",
+        "note": "no token meter on audio calls"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/voice/stt/openai.ts:140",
+        "note": "no token usage reaches a meter on this path, so there is no breakdown to keep"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/voice/stt/openai.ts:140",
+        "note": "audio or transcript result, no text generation to cut in the app"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/server/src/modules/studio/services/voice/stt/openai.ts:140",
+        "note": "single attempt per provider call"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/voice/stt/openai.ts:140",
+        "note": "no output token cap on audio"
+      }
+    },
+    {
+      "binding": "studio JEV client (systemOne)",
+      "file": "packages/server/src/modules/studio/services/jev/client.ts",
+      "line": 73,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/jev/client.ts:73",
+        "note": "separate SDK; caching is the service side"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/jev/client.ts:73",
+        "note": "no token usage returned to a meter here"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/jev/client.ts:73",
+        "note": "no token usage reaches a meter on this path, so there is no breakdown to keep"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/jev/client.ts:73",
+        "note": "SDK returns a finished result or throws"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/server/src/modules/studio/services/jev/client.ts:63",
+        "note": "maxRetries 0"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/server/src/modules/studio/services/jev/client.ts:73",
+        "note": "no output cap on this call"
+      }
+    },
+    {
+      "binding": "Hermes agent bridge and native coding agent CLIs",
+      "file": "packages/server/src/modules/studio/services/context-compressor/index.ts",
+      "line": 699,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Model requests are built inside separate third-party runtimes (Hermes Agent, CLI agents); this repo only passes messages to them."
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "adapter-completed",
+      "terms": "max_tokens,stop_reason,finish_reason length,response.incomplete,truncated",
+      "files": [
+        "packages/server/src/modules/coding-agents/protocol/adapters/responses-stream.ts",
+        "packages/server/src/modules/coding-agents/protocol/adapters/responses.ts"
+      ],
+      "before": null,
+      "matches": [
+        "issue#3126",
+        "issue#2692",
+        "pr#3125",
+        "issue#3141",
+        "pr#3459",
+        "issue#3456",
+        "pr#3331",
+        "pr#3328",
+        "pr#3954",
+        "pr#2093"
+      ],
+      "pr_file_hits": [
+        "#4022"
+      ],
+      "coverage": "issues 461, prs 1500, discussions 0, commits 300, capped=True"
+    },
+    {
+      "finding": "stream-error-swallowed",
+      "terms": "overloaded,mid-stream,error event,response.failed,stream error",
+      "files": [
+        "packages/server/src/modules/coding-agents/protocol/adapters/responses-stream.ts"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2231",
+        "pr#3982",
+        "pr#2181",
+        "pr#2375",
+        "pr#2473",
+        "pr#2471",
+        "pr#3159",
+        "pr#3618",
+        "issue#3539",
+        "issue#3750"
+      ],
+      "pr_file_hits": [
+        "#4022"
+      ],
+      "coverage": "issues 461, prs 1500, discussions 0, commits 300, capped=True"
+    },
+    {
+      "finding": "runtime-finish-reason",
+      "terms": "finishReason,incomplete,truncated answer,cut off,max_tokens",
+      "files": [
+        "packages/ekko-agent/src/runtime/runtime.ts"
+      ],
+      "before": null,
+      "matches": [
+        "issue#4112",
+        "pr#3626",
+        "pr#4022",
+        "pr#3212",
+        "commit#d43cb6a1",
+        "commit#3e1795e9",
+        "issue#3141",
+        "issue#3718",
+        "pr#3817",
+        "pr#3328"
+      ],
+      "pr_file_hits": [
+        "#4055",
+        "#4012",
+        "#4008",
+        "#3999",
+        "#3997",
+        "#3981"
+      ],
+      "coverage": "issues 461, prs 1500, discussions 0, commits 300, capped=True"
+    },
+    {
+      "finding": "cache-marks",
+      "terms": "cache_control,prompt caching,cache hit",
+      "files": [
+        "packages/ekko-agent/src/model/providers/anthropic.ts"
+      ],
+      "before": null,
+      "matches": [
+        "issue#3419",
+        "commit#6d87dd9d",
+        "issue#3270",
+        "issue#3295",
+        "issue#3406",
+        "pr#1839",
+        "pr#2719",
+        "pr#3241"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 461, prs 1500, discussions 0, commits 300, capped=True"
+    },
+    {
+      "finding": "skill-review-retry",
+      "terms": "skill review,retry,retryable,401",
+      "files": [
+        "packages/ekko-agent/src/skills/review.ts"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2652",
+        "pr#2801",
+        "pr#3101",
+        "issue#3507",
+        "issue#3179",
+        "issue#3036",
+        "issue#4028",
+        "issue#4068",
+        "pr#3459",
+        "pr#4012"
+      ],
+      "pr_file_hits": [
+        "#3981"
+      ],
+      "coverage": "issues 461, prs 1500, discussions 0, commits 300, capped=True"
+    },
+    {
+      "finding": "retired-models",
+      "terms": "retired model,deprecated model,model list",
+      "files": [
+        "packages/ekko-agent/src/model/provider-presets.ts"
+      ],
+      "before": null,
+      "matches": [
+        "pr#3195",
+        "issue#4140",
+        "issue#3405",
+        "pr#3619",
+        "issue#3848",
+        "issue#3726",
+        "pr#3890",
+        "pr#2279",
+        "pr#3142",
+        "pr#3266"
+      ],
+      "pr_file_hits": [
+        "#4149",
+        "#3390",
+        "#3989"
+      ],
+      "coverage": "issues 461, prs 1500, discussions 0, commits 300, capped=True"
+    },
+    {
+      "finding": "timeout",
+      "terms": "request timeout,stream timeout,abort",
+      "files": [
+        "packages/ekko-agent/src/config.ts"
+      ],
+      "before": null,
+      "matches": [
+        "issue#3616",
+        "issue#3301",
+        "issue#3148",
+        "issue#3507",
+        "pr#1995",
+        "pr#2203",
+        "pr#3473",
+        "pr#2357",
+        "pr#2454",
+        "issue#2768"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 461, prs 1500, discussions 0, commits 300, capped=True"
+    }
+  ]
+}

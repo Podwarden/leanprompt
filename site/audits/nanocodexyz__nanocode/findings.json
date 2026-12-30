@@ -1,0 +1,1433 @@
+{
+ "v": 1,
+ "unattended": true,
+ "findings": [],
+ "notes": [
+  {
+   "title": "Pi compaction summary is streamed to the client as assistant text",
+   "file": "crates/backends/pi/src/driver.rs",
+   "line": 2028,
+   "quote": "                let _ = self.compact_messages(&mut messages, &events, None).await;",
+   "problem": "On auto and overflow compaction, Pi passes the running turn's event publisher to compact_messages(), and call_model() streams the summary through it. The parsers publish each text delta as AssistantDelta, so the internal summary reaches clients as assistant text. The TUI event mapper renders AssistantDelta as an assistant message.",
+   "change": "In compact_messages(), call the model with a throwaway publisher, as generate_title() already does (BackendRuntime::new(...).events()), so the summary deltas never reach the turn's stream.",
+   "why": "The user sees a block of internal compaction summary as if the agent had said it. The Antigravity harness withholds this output for its own compaction.",
+   "verify": "In nanocode-sim, run a Pi session past the auto-compaction threshold with a recorded summary reply; no AssistantDelta event of the turn may contain the summary text."
+  },
+  {
+   "title": "Pi harness drops the usage of its compaction summary calls",
+   "rule": "LP-GE-11",
+   "severity": "medium",
+   "file": "crates/backends/pi/src/driver.rs",
+   "line": 1312,
+   "quote": "    async fn compact_messages(",
+   "problem": "compact_messages() makes one or two summary calls and keeps only the text. Their response.usage is never added: the turn's counter is fed only by the main call (driver.rs:2109), and Pi emits no per-call usage event.",
+   "change": "Return the summed PiUsage of the summary calls from compact_messages() and accumulate it into total_usage at driver.rs:2028 and 2075, also when a later step fails.",
+   "why": "The transcript is capped at 400,000 bytes and sent without cache marks, so a call can be on the order of 100k input tokens (estimate) that the turn's usage never shows.",
+   "verify": "With known usage on the recorded summary reply, the turn's usage includes its input and output tokens."
+  },
+  {
+   "title": "Web search answers cut at the output limit are returned as complete",
+   "rule": "LP-GE-12",
+   "severity": "low",
+   "file": "crates/backends/codex/src/builtin_tools/web_search/host.rs",
+   "line": 272,
+   "quote": "    if let Some(error) = response.get(\"error\").filter(|error| !error.is_null()) {",
+   "problem": "The host-side web__run tool (public export, no caller in this repo's binaries) caps the answer at 2,048 to 8,192 output tokens, then answer() checks only the error field. A response with status incomplete is returned as a finished answer.",
+   "change": "In answer(), check status and incomplete_details.reason; mark the text as cut off for max_output_tokens and return an error otherwise.",
+   "why": "The agent reasons over a half-finished search summary without knowing it was cut.",
+   "verify": "Feed answer() a response with status incomplete and some output text; the result must carry a cut-off marker."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "Claude harness main loop (Messages API, api.anthropic.com or ANTHROPIC_BASE_URL, incl. subscription route)",
+   "file": "crates/backends/claude/src/agent/request.rs",
+   "line": 628,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/request.rs:1211",
+    "note": "cache_prefix_with(layout, subscription) marks system, tools and the rolling history tail (cache_floors_editing at 1128); wire-side mark_system_tail inserts cache_control on the last cacheable system block (crates/backends/claude/client/src/lib.rs:1825)"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent.rs:394",
+    "fact": "anthropic-prompt-caching",
+    "note": "turn_usage() sums input_tokens + cache_read_input_tokens + cache_creation_input_tokens into input_tokens, so Anthropic's exclusive input_tokens (fact: cache reads/writes are reported separately and not included) is kept complete; cache fields carried separately into ReportedTurnUsage"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/claude/client/src/lib.rs:2381",
+    "note": "Usage keeps cache_read_input_tokens, cache_creation_input_tokens and cache_creation.ephemeral_5m/1h split; gate log parses cache_read_input_tokens (crates/runtime/agent/src/gate_log.rs:1231)"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/request.rs:716",
+    "note": "stream events are consumed by process_stream_event (request.rs:90); max_tokens is handled by bounded output continuations (DEFAULT_OUTPUT_CONTINUATIONS = 3, agent.rs:984); refusal recovery in agent/rounds.rs retries once"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/request.rs:533",
+    "note": "bounded loop: max_attempts 11 (3 with tools disabled, request.rs:507), throttled 10 attempts within THROTTLED_WAIT 180s (agent.rs:87-88), base 500ms cap 32s; a failure after acceptance with a pending recovery stops instead of resending (request.rs:924)"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent.rs:962",
+    "note": "model_max_tokens per model (128k Claude 5 class, 64k 4-5 class); api_body Head carries max_tokens (client lib.rs:5099);"
+   }
+  },
+  {
+   "binding": "Claude harness title generation (model chosen by the caller; the CLI picks Haiku natively, naming.rs:17)",
+   "file": "crates/backends/claude/src/agent/title.rs",
+   "line": 52,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "crates/backends/claude/src/agent/title.rs:28",
+    "note": "cache_control None: a one-shot title request with a short prompt"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/title.rs:63",
+    "fact": "anthropic-prompt-caching",
+    "note": "spend_aside(session, request.model, usage) carries the full Usage with both cache fields"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/claude/client/src/lib.rs:2381",
+    "note": "same Usage struct as the main loop"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/title.rs:64",
+    "note": "generate_title errors unless stop_reason == EndTurn"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "crates/backends/claude/src/agent/title.rs:52",
+    "note": "one stream() call, no retry loop; a failed title is dropped, which costs nothing extra"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/title.rs:19",
+    "note": "the model's own limit, else the configured max_tokens"
+   }
+  },
+  {
+   "binding": "Claude client OpenAI-Responses shim (gpt-*/codex models through the Claude harness)",
+   "file": "crates/backends/claude/client/src/openai_responses.rs",
+   "line": 70,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "crates/backends/claude/client/src/openai_responses.rs:183",
+    "note": "sends prompt_cache_key (session id, clamped to 64 chars); OpenAI caches implicitly, no explicit marker needed (fact openai-prompt-caching: implicit breakpoints)"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/claude/client/src/openai_responses.rs:1456",
+    "fact": "openai-prompt-caching",
+    "note": "extract_usage_delta: input_tokens = total_input.saturating_sub(cached); cached read into cache_read_input_tokens; OpenAI input_tokens already includes cached_tokens (fact), so subtraction keeps it complete"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/claude/client/src/openai_responses.rs:1479",
+    "note": "cache_read_input_tokens set from cached_tokens; cache_creation forced to Some(0) (OpenAI reports no write count on this route)"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/claude/client/src/openai_responses.rs:1410",
+    "note": "incomplete_details.reason max_output_tokens -> StopReason::MaxTokens; content_filter -> Refusal"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "crates/backends/claude/client/src/lib.rs:3570",
+    "note": "shim only builds the body/stream; retries live in the driver loop (agent/request.rs:507), same bounds as the main loop"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/claude/client/src/openai_responses.rs:155",
+    "note": "max_output_tokens forwarded from the driver's max_tokens when > 0"
+   }
+  },
+  {
+   "binding": "Codex harness main loop (Responses over HTTPS SSE and WebSocket, api.openai.com / chatgpt.com / gateways)",
+   "file": "crates/backends/codex/client/src/transport/http.rs",
+   "line": 202,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/responses/request.rs:1154",
+    "note": "RenderTemplate.prompt_cache_key always set; WireCreate emits prompt_cache_key (request.rs:1252); OpenAI caching is implicit (fact openai-prompt-caching)"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/codex/src/model/telemetry.rs:373",
+    "fact": "openai-prompt-caching",
+    "note": "UsageTotals::add keeps usage.input_tokens as reported (OpenAI input_tokens already includes cached_tokens per the fact) and cached/cache_write in their own fields; estimate_with_rates subtracts cached and write from input before pricing (types-core/src/pricing/estimate.rs:498)"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/codex/src/model/telemetry.rs:374",
+    "note": "cached_tokens and cache_write_tokens accumulated separately into RunStats; recorded on spans (model/run/responses.rs:691)"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/tower/stream.rs:939",
+    "note": "response.incomplete handled: reason interrupted keeps the turn open, other reasons become StreamEvent::Failure; empty-incomplete and cut tool-call output classified retryable (transport/error.rs:757-779)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/tower/middleware/retry.rs:157",
+    "note": "tower RetryLayer with max_attempts NonZeroU32 from config; terminal provider errors and empty-incomplete not retried (retry.rs:164-172); WebSocket falls back to HTTPS once per attempt budget"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/responses/request.rs:1153",
+    "note": "config.max_output_tokens (OpenAiBuilder::max_output_tokens, codex/src/client.rs:234) serialised as max_output_tokens when Some; None means the API default, which is the documented OpenAI behaviour"
+   }
+  },
+  {
+   "binding": "Codex harness Anthropic-model route (claude-* through the Codex client, translated to Messages)",
+   "file": "crates/backends/codex/client/src/transport/anthropic.rs",
+   "line": 236,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/transport/anthropic.rs:545",
+    "note": "cache_control (ephemeral, ttl 1h after 5 min idle per session tracker at :38-66) on system, last tool and last message"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/transport/anthropic.rs:2145",
+    "fact": "anthropic-prompt-caching",
+    "note": "record_usage reads Anthropic's exclusive input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens; finish_message re-emits them as Responses-style usage (input + read + write at :2102-2106)"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/transport/anthropic.rs:2175",
+    "note": "cache_write_tokens = cache_creation_input_tokens kept as its own field in the synthesised usage"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/transport/anthropic.rs:2222",
+    "note": "max_tokens -> response.incomplete max_output_tokens; refusal -> content_filter; pause_turn handled (test at :2386)"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "crates/backends/codex/client/src/transport/anthropic.rs:236",
+    "note": "translation layer; the driver's tower retry applies to it as for the main route"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/transport/anthropic.rs:551",
+    "note": "max_output_tokens forwarded; per-model defaults 128k Claude-5/4-8/4-7/4-6 class, 64k 4-5 class, else 32k (:152-168)"
+   }
+  },
+  {
+   "binding": "Codex harness Chat-Completions gateway route (openrouter, opencode-go, workers_ai)",
+   "file": "crates/backends/codex/client/src/transport/chat.rs",
+   "line": 320,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "crates/backends/codex/client/src/transport/chat.rs:320",
+    "note": "chat/completions has no cache marker in the wire; OpenAI-compatible hosts cache implicitly at best (no explicit option exists on this API shape)"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/transport/chat.rs:2324",
+    "fact": "openai-prompt-caching",
+    "note": "maps prompt_tokens as input_tokens and prompt_tokens_details.cached_tokens/cache_write_tokens into input_tokens_details, matching the Responses shape the rest of the stack expects; the gate log then treats cached as a subset (input already includes it) at gate_log.rs:1214-1216"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/transport/chat.rs:2333",
+    "note": "cached_tokens and cache_write_tokens kept as separate fields"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/transport/chat.rs:2181",
+    "note": "finish_reason length/content_filter -> status incomplete + incomplete_details; missing finish_reason is an error (chat.rs:2095)"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "crates/backends/codex/client/src/transport/chat.rs:320",
+    "note": "gateway transport; driver tower retry applies"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/transport/chat.rs:433",
+    "note": "max_completion_tokens renamed to max_tokens for hosts that want the old name; compaction forced to 16,384 (:479)"
+   }
+  },
+  {
+   "binding": "Codex builtin web__run host tool (standalone /responses search call through HostTransport; public export, no in-repo caller)",
+   "file": "crates/backends/codex/src/builtin_tools/web_search/host.rs",
+   "line": 98,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "crates/backends/codex/src/builtin_tools/web_search/host.rs:185",
+    "note": "one-shot search request with no session prefix to reuse; no prompt_cache_key sent, and nothing repeats across calls to cache"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "crates/backends/codex/src/builtin_tools/web_search/host.rs:147",
+    "fact": "openai-prompt-caching",
+    "note": "the tool reads output text and citations only and never reads response.usage, so the search call's tokens reach no app counter; the tool API has no usage channel back to the host, so this is recorded here and not raised as a separate note"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "crates/backends/codex/src/builtin_tools/web_search/host.rs:147",
+    "note": "usage not read at all on this path, so no breakdown exists to forward"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "crates/backends/codex/src/builtin_tools/web_search/host.rs:272",
+    "note": "answer() checks only the error field; status incomplete / incomplete_details.reason never read, so a capped answer is returned as complete",
+    "note_ref": "Web search answers cut at the output limit are returned as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/codex/src/builtin_tools/web_search/host.rs:127",
+    "note": "reconnectable errors retried once more (MAX_ATTEMPTS 2, 200ms); 429 retried up to MAX_BUSY_ATTEMPTS 6 with retry-after clamped 2-10s; body capped at 4 MiB (:34)"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/codex/src/builtin_tools/web_search/host.rs:195",
+    "note": "max_output_tokens 2,048/4,096/8,192 by response_length; the cap does act, and is exactly what the dropped incomplete status hides"
+   }
+  },
+  {
+   "binding": "Antigravity harness (Gemini wire: Gemini API key, Vertex, gateway, Antigravity subscription, Google AI plan)",
+   "file": "crates/backends/antigravity/client/src/http.rs",
+   "line": 1547,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "crates/backends/antigravity/client/src/http.rs:1246",
+    "note": "explicit cachedContent is refused on the subscription route and the driver never sends one; the harness relies on Gemini's implicit caching by keeping system instruction and tools byte-stable (crates/backends/antigravity/README.md:164). Gemini fact pages in the store are NOT PROOF (JS-rendered captures, title only), so implicit-cache behaviour is checked from the store"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/src/turn.rs:1606",
+    "note": "reply.usage, including the cached count, is added to the turn usage",
+    "fact": "fetch:05084ccd"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/src/turn.rs:824",
+    "note": "ModelCallCompleted usage json carries input_tokens_details.cached_tokens; usage.jsonl log line carries cache_read_tokens (turn.rs:578)"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/src/turn.rs:334",
+    "note": "finish_reason_error: MAX_TOKENS without tool calls is an error; safety/recitation/malformed are errors; stream ending before finishReason is retried once undelivered, then fatal (client http.rs stream_once, from line 1369)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/client/src/http.rs:1539",
+    "note": "stream_request retries 408/429/5xx and 401-with-refresh with exponential backoff up to retry.max_retries; SERVICE_DISABLED is retried after 5 s and 15 s (crates/backends/antigravity/README.md, Quick start); stream_timeout retried at most once (stalled flag)"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/src/profile.rs:35",
+    "note": "maxOutputTokens in generationConfig: default 65,536 (profile.rs:35), 8,192 for Claude models served through Antigravity (profile.rs:48); compaction uses compaction_output_tokens 32,768 (profile.rs:39). Forwarded by RequestSpec::generation (request.rs:82). (Haiku had called :48 the compaction cap; corrected.)"
+   }
+  },
+  {
+   "binding": "Antigravity Google AI plan route (Interactions API createPerUserQuota)",
+   "file": "crates/backends/antigravity/client/src/plan.rs",
+   "line": 16,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "crates/backends/antigravity/client/src/plan.rs:54",
+    "note": "stateless (store: false); explicit caches refused on this route per the backend README (:183); labels dropped"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/client/src/plan.rs:600",
+    "note": "interaction usage total_input_tokens/total_output_tokens/total_cached_tokens/total_thought_tokens mapped into the same Usage struct as the Gemini routes, then the same turn.rs accumulation; the total_cached_tokens field semantics are not in the store (gemini fact NOT PROOF)",
+    "fact": "fetch:8cbed79f"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/client/src/plan.rs:605",
+    "note": "total_cached_tokens kept as cached_content_token_count"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/client/src/plan.rs:613",
+    "note": "finish(): completed/requires_action -> STOP, incomplete -> MAX_TOKENS, anything else an error; MAX_TOKENS without calls then errors upstream (turn.rs:243)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/client/src/http.rs:1089",
+    "note": "same send_once retry policy; daily limit fails at once (final_limit, http.rs:1010-1015)"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/client/src/plan.rs:169",
+    "note": "maxOutputTokens forwarded into generation_config as max_output_tokens"
+   }
+  },
+  {
+   "binding": "Pi harness Anthropic route (pi backend, Claude models incl. subscription mode)",
+   "file": "crates/backends/pi/src/anthropic.rs",
+   "line": 81,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/anthropic.rs:295",
+    "note": "cache_control added to system, tools and last message when cache_enabled"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/anthropic.rs:750",
+    "fact": "anthropic-prompt-caching",
+    "note": "message_start and message_delta usage read input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens into PiUsage fields kept separate; to_turn_usage keeps them separate and total_tokens = sum of all four (pi/src/types.rs:201-213), matching Anthropic's exclusive input convention"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/anthropic.rs:752",
+    "note": "cached_input_tokens and cache_write_input_tokens kept as own fields"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/anthropic.rs:978",
+    "note": "finish() errors when the stream ended without stop_reason; driver treats max_tokens as truncation: bounded continuation nudges (MAX_OUTPUT_CONTINUATIONS = 3, pi/src/driver.rs:51 and :1750) then an error (driver.rs:1718-1768)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/anthropic.rs:1011",
+    "note": "run_stream retries transport errors and retryable statuses up to MAX_RETRIES 6, backoff 500ms-30s honouring retry-after up to 60s; the same body is resent"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/anthropic.rs:446",
+    "note": "max_tokens always sent from the driver (driver.rs:999 max_tokens); Anthropic requires it"
+   }
+  },
+  {
+   "binding": "Pi harness OpenAI-Responses route (pi backend, gpt-*/codex models incl. ChatGPT subscription)",
+   "file": "crates/backends/pi/src/openai.rs",
+   "line": 59,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/openai.rs:486",
+    "note": "prompt_cache_key (clamped session id) sent; implicit caching per fact openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/openai.rs:948",
+    "fact": "openai-prompt-caching",
+    "note": "apply_response_summary: input_tokens = total_input.saturating_sub(cached); cached read kept separately; OpenAI input_tokens includes cached_tokens (fact), subtraction keeps the total right"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/openai.rs:949",
+    "note": "cached_input_tokens own field; no write count read (not reported on this shape)"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/openai.rs:921",
+    "note": "response summary status mapped to stop_reason; refusal and incomplete_details handled (openai.rs:795-808); driver nudges on max_tokens then errors (driver.rs:1748)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/openai.rs:612",
+    "note": "run_stream: MAX_RETRIES 6, same backoff shape as the pi Anthropic route"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/openai.rs:539",
+    "note": "max_output_tokens sent when not subscription, clamped up to OPENAI_RESPONSES_MIN_OUTPUT_TOKENS 16 (:129)"
+   }
+  },
+  {
+   "binding": "Pi harness Google route (pi backend, Gemini models via generativelanguage or GEMINI_BASE_URL)",
+   "file": "crates/backends/pi/src/google.rs",
+   "line": 59,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "crates/backends/pi/src/google.rs:56",
+    "note": "no cachedContent or cache marker sent; the pi Google route relies on Gemini's implicit cache. The gemini-context-caching fact is usable=False (JS-rendered capture, title only), so implicit-caching behaviour is  from the store"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/google.rs:772",
+    "note": "usageMetadata: input_tokens = promptTokenCount.saturating_sub(cachedContentTokenCount); cached kept separately; the promptTokenCount-includes-cached convention is not provable from the store (gemini fact NOT PROOF), so the subtraction is an checked assumption",
+    "fact": "fetch:05084ccd"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/google.rs:773",
+    "note": "cached_input_tokens own field"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/google.rs:860",
+    "note": "finishReason mapped (STOP/MAX_TOKENS/other lowercased); MAX_TOKENS then truncation-nudged and errored in the driver (driver.rs:1748)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/google.rs:921",
+    "note": "run_stream: MAX_RETRIES 6, retryable statuses retried with the same backoff"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/google.rs:67",
+    "note": "GoogleRequestOptions.max_output_tokens is a required u32 field (google.rs:64); generationConfig carries it"
+   }
+  },
+  {
+   "binding": "Claude-on-Vertex route (bin/nanocode vertex_claude layer over the Claude client)",
+   "file": "bin/nanocode/src/vertex_claude.rs",
+   "line": 71,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/request.rs:1211",
+    "note": "same Claude driver marks cache_control; the Vertex layer only rewrites auth/URL (vertex_claude.rs:105), it does not touch the body"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent.rs:394",
+    "fact": "anthropic-prompt-caching",
+    "note": "same ClaudeClient Usage path; Vertex serves the same Messages wire"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/claude/client/src/lib.rs:2381",
+    "note": "same Usage struct"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/request.rs:716",
+    "note": "same driver stream handling"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/request.rs:533",
+    "note": "same driver retry loop"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent.rs:962",
+    "note": "same model_max_tokens table"
+   }
+  },
+  {
+   "binding": "Tempo Machine Payments gateways (gateway.tempo-dev.workers.dev /v1/responses and /v1/messages, boundless /responses)",
+   "file": "bin/nanocode/src/tempo.rs",
+   "line": 1443,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "bin/nanocode/src/tempo.rs:1457",
+    "note": "payment HTTP layers wrap the standard Codex/Claude clients; the underlying request still carries the client's own cache marker (prompt_cache_key / cache_control)"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/codex/src/model/telemetry.rs:373",
+    "fact": "openai-prompt-caching",
+    "note": "responses route through the Codex client; messages route through the Claude client; both read usage as above. The Tempo gateway may reshape usage fields; not verified from the store"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/codex/src/model/telemetry.rs:374",
+    "note": "same client accumulators"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/tower/stream.rs:939",
+    "note": "same stream handling; payment faults surface as layer errors handled by the retry middleware"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/tower/middleware/retry.rs:157",
+    "note": "same tower retry; DEFAULT_MAX_PAYMENT_RETRIES bounds payment retries (tempo.rs imports nanocode_mpp::flow::DEFAULT_MAX_PAYMENT_RETRIES)"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/responses/request.rs:1153",
+    "note": "same client request build"
+   }
+  },
+  {
+   "binding": "OpenCode Go subscriptions (opencode.ai gateway: chat-completions, responses, messages APIs)",
+   "file": "bin/nanocode/src/opencode_go.rs",
+   "line": 65,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "bin/nanocode/src/opencode_go.rs:65",
+    "note": "all three APIs route through the Codex chat/responses gateways and the Claude client; the gateway's own caching behaviour is not documented in the store"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/transport/chat.rs:2324",
+    "fact": "openai-prompt-caching",
+    "note": "chat-completions and responses go through the Codex client mappers; messages through the Claude client"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/transport/chat.rs:2333",
+    "note": "same mapper keeps cached/cache_write separate"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/transport/chat.rs:2181",
+    "note": "same finish_reason handling"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/tower/middleware/retry.rs:157",
+    "note": "same driver retry"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/transport/chat.rs:433",
+    "note": "same cap mapping"
+   }
+  },
+  {
+   "binding": "Antigravity countTokens probe (setup google --check, project discovery)",
+   "file": "crates/backends/antigravity/client/src/project.rs",
+   "line": 200,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "crates/backends/antigravity/client/src/project.rs:200",
+    "note": "countTokens is a counting call, not a generation; no cache marker applies"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "crates/backends/antigravity/client/src/project.rs:200",
+    "note": "the call returns a token count, not usage; nothing to meter"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "crates/backends/antigravity/client/src/project.rs:200",
+    "note": "no usage reported"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "crates/backends/antigravity/client/src/project.rs:200",
+    "note": "no candidate/finish_reason on a countTokens reply"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/client/src/http.rs:1113",
+    "note": "json() goes through the same send() retry loop"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "crates/backends/antigravity/client/src/project.rs:200",
+    "note": "no generation, no output cap"
+   }
+  },
+  {
+   "binding": "bin/nanocode native endpoint defaults (OPENAI_BASE_URL, ANTHROPIC_BASE_URL host rewiring)",
+   "file": "bin/nanocode/src/host.rs",
+   "line": 843,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "bin/nanocode/src/host.rs:843",
+    "note": "URL construction only; the selected client (Codex or Claude) applies its own marker to the rewired base"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "bin/nanocode/src/host.rs:843",
+    "note": "no request made here; usage handled by the chosen client"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "bin/nanocode/src/host.rs:843",
+    "note": "no request made here"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "bin/nanocode/src/host.rs:843",
+    "note": "no request made here"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "bin/nanocode/src/host.rs:843",
+    "note": "no request made here"
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "bin/nanocode/src/host.rs:843",
+    "note": "no request made here"
+   }
+  },
+  {
+   "binding": "nanocode-sim simulator endpoints (deterministic mocks, not real provider calls)",
+   "file": "bin/nanocode-sim/src/credential_pool.rs",
+   "line": 41,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "bin/nanocode-sim is the project's own deterministic simulator with mock endpoints (model.sim); it sends no requests to a provider and is the project's test harness (AGENTS.md: checks live there and run by seed)"
+  },
+  {
+   "binding": "Codex harness compaction (remote /responses/compact and local summary, all Codex routes)",
+   "file": "crates/backends/codex/src/model/run/lifecycle.rs",
+   "line": 487,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/responses/request.rs:1154",
+    "note": "built by factory.compaction() from the same RenderTemplate, which always carries prompt_cache_key; OpenAI caching is implicit"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/codex/src/model/run/lifecycle.rs:763",
+    "note": "lifecycle.stats.usage.add(usage, ...) for the compaction response",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/codex/src/model/run/lifecycle.rs:763",
+    "note": "record_usage on the span and stats.usage keep cached tokens separately"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/tower/stream.rs:1676",
+    "note": "receive_compaction accepts only StreamEvent::Completed; response.incomplete (other than interrupted) is a Failure that publish_received turns into an error (stream.rs:821), so a cut summary is never installed"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/codex/src/model/run/lifecycle.rs:630",
+    "note": "loop retries only after changing the request: drop the first history item on context overflow, or fall back from remote to local compaction once on 400/404/405/422/501; other errors stop"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/transport/chat.rs:490",
+    "note": "chat gateway route forces max_completion_tokens 16,384 for the summary; Responses routes use the configured max_output_tokens or the API default"
+   }
+  },
+  {
+   "binding": "Claude harness compaction (server compaction block or prompt summary through State::response)",
+   "file": "crates/backends/claude/src/agent/turn.rs",
+   "line": 390,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/request.rs:1211",
+    "note": "summary requests reuse the turn template and go through the same response() path that places cache_control"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/rounds.rs:153",
+    "note": "compact_in_turn returns the summary response's Usage and add_usage folds it into the turn's usage; turn_usage keeps Anthropic's exclusive input plus both cache fields",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/claude/client/src/lib.rs:2381",
+    "note": "same Usage struct with cache read and creation fields"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/turn.rs:648",
+    "note": "prompt summary must end with stop_reason EndTurn or compaction fails; server path requires StopReason::Compaction with a compaction block (agent.rs:7419)"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/turn.rs:575",
+    "note": "at most two passes (normal, then force_text) and one strip of unsigned thinking or thinking binding, each changing the request"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent.rs:962",
+    "note": "template max_tokens from model_max_tokens; effort lowered to Low for automatic compaction"
+   }
+  },
+  {
+   "binding": "Claude harness side question (side_question over the live transcript)",
+   "file": "crates/backends/claude/src/agent/side.rs",
+   "line": 224,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/side.rs:244",
+    "note": "cache_system_prefix_for on the live transcript"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/side.rs:299",
+    "note": "turn_usage(&response.usage) returned to the caller in SideAnswer",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/claude/client/src/lib.rs:2381",
+    "note": "same Usage struct"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "crates/backends/claude/src/agent/side.rs:276",
+    "note": "text is returned without reading stop_reason; with the model's full max_tokens (64k-128k) a side answer reaching the cap is unlikely, so not raised"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/request.rs:533",
+    "note": "goes through State::response with the driver's bounded retry loop"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent.rs:962",
+    "note": "template max_tokens from model_max_tokens"
+   }
+  },
+  {
+   "binding": "Claude harness WebSearch/WebFetch side calls (upstream_web: web.rs Side::ask)",
+   "file": "crates/backends/claude/src/agent/web.rs",
+   "line": 35,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "crates/backends/claude/src/agent/web.rs:49",
+    "note": "cache_control None; the system prompt is a short constant and each fetch sends a different page, so there is no repeated prefix above Anthropic's minimum worth marking; not raised"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/web.rs:77",
+    "note": "spend_aside adds the full Usage (cache fields included) to SPENT_ASIDE for the session",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent.rs:379",
+    "note": "add_usage keeps cache read/creation fields"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "crates/backends/claude/src/agent/web.rs:126",
+    "note": "search loops on pause_turn as the server-tool API expects; fetch returns text without reading stop_reason, with the model's full max_tokens, so a cut answer is unlikely; not raised"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "crates/backends/claude/src/agent/web.rs:64",
+    "note": "single ClaudeClient::stream call; a failure returns an error to the tool"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/web.rs:45",
+    "note": "configured max_tokens or model_max_tokens"
+   }
+  },
+  {
+   "binding": "Pi harness compaction summaries (compact_messages via call_model, all Pi providers)",
+   "file": "crates/backends/pi/src/driver.rs",
+   "line": 1312,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "crates/backends/pi/src/driver.rs:1352",
+    "note": "CacheRetention::None on purpose: a one-off summary prompt is not read again"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "crates/backends/pi/src/driver.rs:2109",
+    "note": "only the main call is accumulated; summary usage is dropped",
+    "fact": "anthropic-prompt-caching",
+    "note_ref": "Pi harness drops the usage of its compaction summary calls"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "crates/backends/pi/src/driver.rs:2109",
+    "note": "dropped with the rest of the summary usage",
+    "note_ref": "Pi harness drops the usage of its compaction summary calls"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/driver.rs:372",
+    "note": "validate_compaction_response rejects max_tokens/incomplete/length and empty or tool-calling replies"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/anthropic.rs:1011",
+    "note": "each call uses run_stream's bounded retries; overflow recovery compaction bounded by MAX_OVERFLOW_COMPACTION_RECOVERIES 2 (driver.rs:52)"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/driver.rs:1121",
+    "note": "same max_tokens as the main call (config or default_max_output_tokens)"
+   }
+  },
+  {
+   "binding": "Antigravity harness compaction (Turn::compact, extra request with compaction prompt)",
+   "file": "crates/backends/antigravity/src/turn.rs",
+   "line": 1019,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "crates/backends/antigravity/client/src/http.rs:1246",
+    "note": "same route as the main loop; no explicit cache sent (implicit-cache behaviour checked: Gemini facts NOT PROOF)"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/src/turn.rs:852",
+    "note": "request() emits ModelCallCompleted with the call's usage and writes usage.jsonl (turn.rs:558, log_usage) for the compaction call too; it is not added to state.progress.usage, so the turn's TurnUsage omits it but the per-call events carry it. Whether promptTokenCount includes cached tokens is checked (Gemini fact NOT PROOF)",
+    "fact": "fetch:05084ccd"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/src/turn.rs:824",
+    "note": "per-call event carries input_tokens_details.cached_tokens"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/src/turn.rs:1046",
+    "note": "finish_reason_error: MAX_TOKENS with no tool call fails the compaction; empty or tool-calling replies fail too"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/client/src/http.rs:1539",
+    "note": "same bounded stream retry as the main loop"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/src/turn.rs:965",
+    "note": "compaction_output_tokens 32,768 (profile.rs:39)"
+   }
+  },
+  {
+   "binding": "Codex native web search tool (/alpha/search standalone endpoint)",
+   "file": "crates/backends/codex/src/builtin_tools/web_search/mod.rs",
+   "line": 92,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "crates/backends/codex/src/builtin_tools/web_search/mod.rs:67",
+    "note": "provider's own search endpoint, not a model API with a cache option"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "crates/backends/codex/src/builtin_tools/web_search/wire.rs:199",
+    "note": "SearchResponse has output and results only; the endpoint returns no usage to count"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "crates/backends/codex/src/builtin_tools/web_search/wire.rs:199",
+    "note": "no usage returned"
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "crates/backends/codex/src/builtin_tools/web_search/wire.rs:199",
+    "note": "no status or finish field in the response shape"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/codex/src/builtin_tools/web_search/mod.rs:93",
+    "note": "MAX_ATTEMPTS loop on retryable transport errors and 5xx only; whole tool bounded by TOOL_TIMEOUT"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/codex/src/builtin_tools/web_search/mod.rs:77",
+    "note": "max_output_tokens from the tool context budget when one is set"
+   }
+  },
+  {
+   "binding": "bin/nanocode-python: python3 runtime for the shell tool",
+   "file": "bin/nanocode-python/src/main.rs",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "a python interpreter binary nanocode downloads for its shell; it builds no model request"
+  },
+  {
+   "binding": "bin/nanocode-front: static Linux exec front",
+   "file": "bin/nanocode-front/src/main.rs",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "no_std exec shim that answers --version and execs nanocode-agent; no network code"
+  },
+  {
+   "binding": "examples/* (claims-pg, dispatch-pg, log-query-pg, scoped-api)",
+   "file": "examples/dispatch-pg/src/main.rs",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Postgres board and turn-log demos; none constructs a backend or sends a model request (no provider client, endpoint or Nanocode::builder in examples/)"
+  },
+  {
+   "binding": "crates/tui: terminal UI components",
+   "file": "crates/tui/src/lib.rs",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "rendering components only; no provider client, endpoint or backend use in the crate"
+  },
+  {
+   "binding": "bin/nc-board, bin/nc-build, bin/nanocode-fuzz, bin/cua-driver: board CLI, build planner, fuzzer, computer-use driver",
+   "file": "bin/nc-board/Cargo.toml",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "none references a provider endpoint, client or backend crate; they make no model calls"
+  },
+  {
+   "binding": "Pi harness title generation (generate_title via call_model, all Pi providers)",
+   "file": "crates/backends/pi/src/driver.rs",
+   "line": 1287,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "crates/backends/pi/src/driver.rs:1287",
+    "note": "CacheRetention::None on a short one-shot prompt"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "crates/backends/pi/src/driver.rs:1309",
+    "note": "response.usage is never read; tiny call, same on the Codex and Antigravity title paths, not raised",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "crates/backends/pi/src/driver.rs:1309",
+    "note": "dropped with the usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "crates/backends/pi/src/driver.rs:1309",
+    "note": "only the text is parsed; an unparsable title yields None"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/anthropic.rs:1011",
+    "note": "shared bounded transport retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/pi/src/driver.rs:1121",
+    "note": "configured max_output_tokens or the model default"
+   }
+  },
+  {
+   "binding": "Codex harness title generation",
+   "file": "crates/backends/codex/src/model/run/title.rs",
+   "line": 45,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "crates/backends/codex/src/model/run/title.rs:45",
+    "note": "OpenAI-family caching is automatic; one-shot prompt",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "crates/backends/codex/src/model/run/title.rs:53",
+    "note": "response.usage is not read; tiny call, not raised",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "crates/backends/codex/src/model/run/title.rs:53",
+    "note": "dropped with the usage"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/tower/stream.rs:939",
+    "note": "shared stream handling treats response.incomplete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/tower/middleware/retry.rs:157",
+    "note": "shared retry policy"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/responses/request.rs:1153",
+    "note": "shared request builder field"
+   }
+  },
+  {
+   "binding": "Codex harness side question",
+   "file": "crates/backends/codex/src/model/run/side.rs",
+   "line": 93,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "crates/backends/codex/src/model/run/side.rs:64",
+    "note": "reuses the live thread prompt_cache_key",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/codex/src/model/run/side.rs:112",
+    "note": "stats.usage.add of the response usage",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/codex/src/model/telemetry.rs:374",
+    "note": "cached input counted separately"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/tower/stream.rs:939",
+    "note": "shared stream handling treats response.incomplete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/tower/middleware/retry.rs:157",
+    "note": "shared retry policy"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/responses/request.rs:1153",
+    "note": "shared request builder field"
+   }
+  },
+  {
+   "binding": "Antigravity harness title generation",
+   "file": "crates/backends/antigravity/src/turn.rs",
+   "line": 1896,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "crates/backends/antigravity/src/turn.rs:1896",
+    "note": "Gemini implicit caching is automatic",
+    "fact": "fetch:8cbed79f"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "crates/backends/antigravity/src/turn.rs:1899",
+    "note": "reply.usage is not read; tiny call, not raised",
+    "fact": "fetch:05084ccd"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "crates/backends/antigravity/src/turn.rs:1899",
+    "note": "dropped with the usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "crates/backends/antigravity/src/turn.rs:1899",
+    "note": "finish_reason not read; unparsable JSON yields None"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/client/src/http.rs:1539",
+    "note": "shared bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/src/turn.rs:1872",
+    "note": "profile max_output_tokens"
+   }
+  },
+  {
+   "binding": "Antigravity harness side question",
+   "file": "crates/backends/antigravity/src/turn.rs",
+   "line": 1902,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "crates/backends/antigravity/src/turn.rs:1902",
+    "note": "Gemini implicit caching is automatic",
+    "fact": "fetch:8cbed79f"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/src/turn.rs:1959",
+    "note": "usage.add of reply.usage, returned on the SideAnswer",
+    "fact": "fetch:05084ccd"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/src/turn.rs:824",
+    "note": "cached_tokens on the per-call event"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/src/turn.rs:1942",
+    "note": "finish_reason_error"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/client/src/http.rs:1539",
+    "note": "shared bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/src/turn.rs:1902",
+    "note": "profile max_output_tokens"
+   }
+  },
+  {
+   "binding": "Antigravity harness web search tool (grounded generateContent)",
+   "file": "crates/backends/antigravity/src/search.rs",
+   "line": 68,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "crates/backends/antigravity/src/search.rs:68",
+    "note": "one-shot query; caching is automatic",
+    "fact": "fetch:8cbed79f"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "crates/backends/antigravity/src/search.rs:71",
+    "note": "reply.usage is not read; recorded only",
+    "fact": "fetch:05084ccd"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "crates/backends/antigravity/src/search.rs:71",
+    "note": "dropped with the usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "crates/backends/antigravity/src/search.rs:71",
+    "note": "finish_reason not read; no output cap is sent, so a cut at a low limit is unlikely; recorded, not raised"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/antigravity/client/src/http.rs:1539",
+    "note": "shared bounded retries"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "crates/backends/antigravity/src/search.rs:59",
+    "note": "generationConfig carries only candidateCount; model default applies"
+   }
+  },
+  {
+   "binding": "Claude host WebSearch tool (web_search_tool nested Messages loop)",
+   "file": "crates/backends/claude/src/agent.rs",
+   "line": 2406,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "crates/backends/claude/src/agent.rs:2406",
+    "note": "cache_control None on a short one-shot search request"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent.rs:2428",
+    "note": "spend_aside with the full Usage",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent.rs:379",
+    "note": "add_usage keeps cache fields"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent.rs:2433",
+    "note": "anything but EndTurn or PauseTurn is an error"
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "crates/backends/claude/src/agent.rs:2406",
+    "note": "no loop-level resend; the client owns transport retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent.rs:2406",
+    "note": "configured max_tokens or the model limit"
+   }
+  },
+  {
+   "binding": "OpenRouter route (Messages and Responses over the Claude and Codex clients)",
+   "file": "bin/nanocode/src/openrouter.rs",
+   "line": 43,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/request.rs:1211",
+    "note": "shared Claude request builder; no request builder of its own"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent.rs:394",
+    "note": "no request builder of its own",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/codex/src/model/telemetry.rs:374",
+    "note": "no request builder of its own"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/tower/stream.rs:939",
+    "note": "Responses side; the Claude side reads stop_reason at request.rs:716"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/request.rs:533",
+    "note": "shared bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent.rs:962",
+    "note": "shared output limit"
+   }
+  },
+  {
+   "binding": "Offline local server (Metal) over ChatGateway and the Claude client",
+   "file": "bin/nanocode/src/offline.rs",
+   "line": 129,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/request.rs:1211",
+    "note": "shared Claude request builder; local engine; reuses the shared clients"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent.rs:394",
+    "note": "local engine; reuses the shared clients",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "crates/backends/codex/src/model/telemetry.rs:374",
+    "note": "local engine; reuses the shared clients"
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "crates/backends/codex/client/src/tower/stream.rs:939",
+    "note": "Chat side reads finish_reason at chat.rs:2181"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent/request.rs:533",
+    "note": "shared bounded retries"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "crates/backends/claude/src/agent.rs:962",
+    "note": "shared output limit"
+   }
+  },
+  {
+   "binding": "Computer-use realtime session (chatgpt.com/realtime/sd, WebRTC)",
+   "file": "crates/integrations/computer/src/transceiver.rs",
+   "line": 21,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "realtime WebRTC screen-streaming session; no text generation request, usage, finish reason or output cap is handled in the protocol code"
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "Pi harness drops the usage of its compaction summary calls",
+   "terms": "pi compaction usage,compaction tokens,compact_messages,pi usage,summarization usage",
+   "files": [
+    "crates/backends/pi/src/driver.rs"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1429"
+   ],
+   "pr_file_hits": [
+    "#1650",
+    "#1621",
+    "#1617",
+    "#1582",
+    "#1551",
+    "#1523",
+    "#1515",
+    "#1514",
+    "#1511",
+    "#1483"
+   ],
+   "coverage": "issues 107, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "Pi compaction summary is streamed to the client as assistant text",
+   "terms": "compaction summary,summary shown,AssistantDelta compaction,pi compaction,compaction output visible",
+   "files": [
+    "crates/backends/pi/src/driver.rs",
+    "crates/backends/pi/src/anthropic.rs"
+   ],
+   "before": null,
+   "matches": [
+    "pr#718",
+    "pr#410"
+   ],
+   "pr_file_hits": [
+    "#1650",
+    "#1621",
+    "#1617",
+    "#1582",
+    "#1551",
+    "#1523",
+    "#1515",
+    "#1514",
+    "#1511",
+    "#1493",
+    "#1483"
+   ],
+   "coverage": "issues 107, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "Web search answers cut at the output limit are returned as complete",
+   "terms": "web__run,web search incomplete,max_output_tokens,search answer truncated",
+   "files": [
+    "crates/backends/codex/src/builtin_tools/web_search/host.rs"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1052",
+    "pr#1043",
+    "pr#638",
+    "pr#1110",
+    "pr#194",
+    "pr#193",
+    "pr#253",
+    "pr#631",
+    "pr#617",
+    "pr#1084"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 107, prs 1500, discussions 0, commits 300, capped=True"
+  }
+ ]
+}

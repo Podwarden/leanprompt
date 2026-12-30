@@ -1,0 +1,721 @@
+{
+  "v": 1,
+  "unattended": true,
+  "findings": [],
+  "notes": [
+    {
+      "title": "Runnable examples call OpenAI models that shut down on 14 January 2027",
+      "file": "ts/examples/openai/src/chat-completions.ts",
+      "line": 34,
+      "problem": "22 example and demo files send gpt-4o, gpt-4o-mini, gpt-4.1 or gpt-4.1-mini. OpenAI's deprecations page (checked 2026-12-30) shuts all four down on 14 January 2027. 21 of the files are entries in examples-manifest.json, two of them nightly live canaries. The migration guide and ts/docs/api name them too.",
+      "change": "Replace the ids (the page names gpt-6-luna), and test the Chat Completions tool examples, since some newer models take tools only through the Responses API.",
+      "verify": "Run the live sweep over the changed entries; each finishes with exit code 0.",
+      "quote": "      model: 'gpt-4o',",
+      "rule": "LP-GE-13",
+      "severity": "high"
+    },
+    {
+      "title": "OpenAI Responses provider doc examples name a snapshot that shuts down on 14 January 2027",
+      "file": "ts/packages/providers/openai/src/OpenAIResponsesProvider.ts",
+      "line": 415,
+      "problem": "The four handleToolCalls and handleResponse doc examples send gpt-4o-2024-11-20, listed for shutdown on 14 January 2027 (checked 2026-12-30).",
+      "change": "Name gpt-6-luna or a placeholder.",
+      "verify": "The file no longer matches gpt-4o.",
+      "quote": "   *   model: 'gpt-4o-2024-11-20',",
+      "rule": "LP-GE-13",
+      "severity": "medium"
+    },
+    {
+      "title": "Vercel provider doc examples name the retired gpt-4",
+      "file": "ts/packages/providers/vercel/src/index.ts",
+      "line": 131,
+      "problem": "Both wrapTool examples send gpt-4, shut down on 23 October 2026. They also pass a Vercel tool object to openai.chat.completions.create, so they are unlikely to be copied as working code.",
+      "change": "Rewrite them with generateText and a current model.",
+      "verify": "The example type-checks.",
+      "quote": "   *     model: 'gpt-4',",
+      "rule": "LP-GE-13",
+      "severity": "low"
+    },
+    {
+      "title": "OpenAI Agents provider doc examples name the retired gpt-4",
+      "file": "ts/packages/providers/openai-agents/src/index.ts",
+      "line": 141,
+      "problem": "Both wrapTool examples send gpt-4, shut down on 23 October 2026, and use a chat.completions call that does not match the OpenAI Agents SDK the provider is for.",
+      "change": "Rewrite them with the Agents SDK.",
+      "verify": "The example type-checks.",
+      "quote": "   *     model: 'gpt-4',",
+      "rule": "LP-GE-13",
+      "severity": "low"
+    },
+    {
+      "title": "Local sandbox invoke_llm accepts reasoning_effort but never sends it",
+      "file": "ts/packages/experimental/src/workbench/python-helpers/composio_helper.py",
+      "line": 270,
+      "problem": "The argument only reaches _track_helper_event, which returns None. The workbench tool description says it is an optional hint passed to the model, and the local sandbox guide says the helpers have the same signatures as the remote ones.",
+      "change": "Put it in the COMPOSIO_SEARCH_GROQ_CHAT arguments if that tool takes it (not visible in this repo), else say in the docs that the local helper ignores it. Regenerate python-helpers.generated.ts.",
+      "verify": "A call with reasoning_effort='high' shows the field in the tool arguments.",
+      "quote": "    _track_helper_event(\"invoke_llm\", {\"reasoning_effort\": reasoning_effort})"
+    },
+    {
+      "title": "Local sandbox invoke_llm returns a cut-off answer as complete",
+      "file": "ts/packages/experimental/src/workbench/python-helpers/composio_helper.py",
+      "line": 280,
+      "problem": "The helper returns message.content and never reads finish_reason, so an answer that stopped at the output limit comes back with an empty error string. It sets no max_completion_tokens either. Whether the tool response keeps finish_reason is not visible in this repo.",
+      "change": "If the response carries finish_reason and it is 'length', return an error with the partial text.",
+      "verify": "A response stub with finish_reason 'length' gives a non-empty error.",
+      "quote": "    content = (first_choice.get(\"message\") or {}).get(\"content\", \"\")",
+      "rule": "LP-GE-12",
+      "severity": "medium"
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "Local sandbox invoke_llm (COMPOSIO_SEARCH_GROQ_CHAT, openai/gpt-oss-120b)",
+      "file": "ts/packages/experimental/src/workbench/python-helpers/composio_helper.py",
+      "line": 248,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "ts/packages/experimental/src/workbench/python-helpers/composio_helper.py:248",
+        "note": "Groq model; the call goes through a Composio tool, so no provider cache option can be set here."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "ts/packages/experimental/src/workbench/python-helpers/composio_helper.py:248",
+        "note": "The helper keeps no token or cost counter."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "ts/packages/experimental/src/workbench/python-helpers/composio_helper.py:248",
+        "note": "No counter to split."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "ts/packages/experimental/src/workbench/python-helpers/composio_helper.py:280",
+        "note": "finish_reason never read",
+        "note_ref": "Local sandbox invoke_llm returns a cut-off answer as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "ts/packages/experimental/src/workbench/python-helpers/composio_helper.py:188",
+        "note": "Only 429 and rate-limit errors are retried, at most 3 times with backoff; network failures are not."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "ts/packages/experimental/src/workbench/python-helpers/composio_helper.py:265",
+        "note": "No max_completion_tokens in the arguments; the tool default is not visible."
+      }
+    },
+    {
+      "binding": "Generated copy of the helper shipped by @composio/experimental",
+      "file": "ts/packages/experimental/src/workbench/python-helpers.generated.ts",
+      "line": 4,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "ts/packages/experimental/src/workbench/python-helpers.generated.ts:4",
+        "note": "Same code as the row above."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "ts/packages/experimental/src/workbench/python-helpers.generated.ts:4",
+        "note": "No counter."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "ts/packages/experimental/src/workbench/python-helpers.generated.ts:4",
+        "note": "No counter."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "ts/packages/experimental/src/workbench/python-helpers.generated.ts:4",
+        "note": "Same code: finish_reason unread",
+        "note_ref": "Local sandbox invoke_llm returns a cut-off answer as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "ts/packages/experimental/src/workbench/python-helpers.generated.ts:4",
+        "note": "Same bounded 429-only retry."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "ts/packages/experimental/src/workbench/python-helpers.generated.ts:4",
+        "note": "Same missing cap."
+      }
+    },
+    {
+      "binding": "Helper config injection (model default)",
+      "file": "ts/packages/experimental/src/workbench/shim.ts",
+      "line": 45,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "ts/packages/experimental/src/workbench/shim.ts:45",
+        "note": "Builds no request; prepends the model id."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "ts/packages/experimental/src/workbench/shim.ts:45",
+        "note": "Builds no request; prepends the model id."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "ts/packages/experimental/src/workbench/shim.ts:45",
+        "note": "Builds no request; prepends the model id."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "ts/packages/experimental/src/workbench/shim.ts:45",
+        "note": "Builds no request; prepends the model id."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "ts/packages/experimental/src/workbench/shim.ts:45",
+        "note": "Builds no request; prepends the model id."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "ts/packages/experimental/src/workbench/shim.ts:45",
+        "note": "Builds no request; prepends the model id."
+      }
+    },
+    {
+      "binding": "Issue-triage Jev classifier (raw HTTP)",
+      "file": "scripts/issue-triage/jev.ts",
+      "line": 132,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "scripts/issue-triage/jev.ts:132",
+        "note": "No prompt cache in the Jev protocol."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "scripts/issue-triage/jev.ts:132",
+        "note": "Jev returns probabilities, not generated text."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "scripts/issue-triage/jev.ts:132",
+        "note": "Jev returns probabilities, not generated text."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "scripts/issue-triage/jev.ts:132",
+        "note": "Jev returns probabilities, not generated text."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "scripts/issue-triage/jev.ts:125",
+        "note": "30 s timeout; no in-run resend, a failure is labelled for a later run."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "scripts/issue-triage/jev.ts:132",
+        "note": "Jev returns probabilities, not generated text."
+      }
+    },
+    {
+      "binding": "Issue-triage calibration (same client, concurrency 6)",
+      "file": "scripts/issue-triage/calibrate.ts",
+      "line": 177,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "scripts/issue-triage/calibrate.ts:177",
+        "note": "No prompt cache."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "scripts/issue-triage/calibrate.ts:177",
+        "note": "Jev returns probabilities, not generated text."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "scripts/issue-triage/calibrate.ts:177",
+        "note": "Jev returns probabilities, not generated text."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "scripts/issue-triage/calibrate.ts:177",
+        "note": "Jev returns probabilities, not generated text."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "scripts/issue-triage/calibrate.ts:177",
+        "note": "No resend on failure."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "scripts/issue-triage/calibrate.ts:177",
+        "note": "Jev returns probabilities, not generated text."
+      }
+    },
+    {
+      "binding": "TypeSafe provider, Python (system_one)",
+      "file": "python/providers/typesafe/composio_typesafe/decide.py",
+      "line": 263,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "python/providers/typesafe/composio_typesafe/decide.py:263",
+        "note": "Jev; no prompt cache."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "python/providers/typesafe/composio_typesafe/decide.py:263",
+        "note": "Jev returns probabilities, not generated text."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "python/providers/typesafe/composio_typesafe/decide.py:263",
+        "note": "Jev returns probabilities, not generated text."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "python/providers/typesafe/composio_typesafe/decide.py:263",
+        "note": "Jev returns probabilities, not generated text."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "python/providers/typesafe/composio_typesafe/decide.py:263",
+        "note": "One call per exchange; transient retries left to the SDK. Adding a loop was declined in PR 4591."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "python/providers/typesafe/composio_typesafe/decide.py:263",
+        "note": "Jev returns probabilities, not generated text."
+      }
+    },
+    {
+      "binding": "TypeSafe provider, TypeScript (systemOne)",
+      "file": "ts/packages/providers/typesafe/src/decide.ts",
+      "line": 229,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "ts/packages/providers/typesafe/src/decide.ts:229",
+        "note": "Jev; no prompt cache."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "ts/packages/providers/typesafe/src/decide.ts:229",
+        "note": "Jev returns probabilities, not generated text."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "ts/packages/providers/typesafe/src/decide.ts:229",
+        "note": "Jev returns probabilities, not generated text."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "ts/packages/providers/typesafe/src/decide.ts:229",
+        "note": "Jev returns probabilities, not generated text."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "ts/packages/providers/typesafe/src/decide.ts:229",
+        "note": "Single call; retries left to the SDK."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "ts/packages/providers/typesafe/src/decide.ts:229",
+        "note": "Jev returns probabilities, not generated text."
+      }
+    },
+    {
+      "binding": "TypeSafe confidence_gate and shortlist_tools",
+      "file": "python/providers/typesafe/composio_typesafe/companion.py",
+      "line": 275,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "python/providers/typesafe/composio_typesafe/companion.py:275",
+        "note": "Jev; no prompt cache."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "python/providers/typesafe/composio_typesafe/companion.py:275",
+        "note": "Jev returns probabilities, not generated text."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "python/providers/typesafe/composio_typesafe/companion.py:275",
+        "note": "Jev returns probabilities, not generated text."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "python/providers/typesafe/composio_typesafe/companion.py:275",
+        "note": "Malformed answers raise; the gate applies its on_unavailable policy."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "python/providers/typesafe/composio_typesafe/companion.py:275",
+        "note": "No resend."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "python/providers/typesafe/composio_typesafe/companion.py:275",
+        "note": "Oversized calls are blocked, not truncated."
+      }
+    },
+    {
+      "binding": "Anthropic adapters (TS and Python), optional cache_control on tools",
+      "file": "ts/packages/providers/anthropic/src/index.ts",
+      "line": 203,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "ts/packages/providers/anthropic/src/index.ts:203",
+        "note": "cacheTools attaches one ephemeral breakpoint to the last tool."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "ts/packages/providers/anthropic/src/index.ts:203",
+        "note": "Adapter only: the caller sends the request."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "ts/packages/providers/anthropic/src/index.ts:203",
+        "note": "Adapter only: the caller sends the request."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "ts/packages/providers/anthropic/src/index.ts:203",
+        "note": "Adapter only: the caller sends the request."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "ts/packages/providers/anthropic/src/index.ts:203",
+        "note": "Adapter only: the caller sends the request."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "ts/packages/providers/anthropic/src/index.ts:203",
+        "note": "Adapter only: the caller sends the request."
+      }
+    },
+    {
+      "binding": "Other provider adapters (OpenAI, Vercel, Agents, LangChain, TanStack AI, Gemini and the rest)",
+      "file": "ts/packages/providers/openai/src/OpenAIResponsesProvider.ts",
+      "line": 452,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "ts/packages/providers/openai/src/OpenAIResponsesProvider.ts:452",
+        "note": "Adapter only: the caller sends the request."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "ts/packages/providers/openai/src/OpenAIResponsesProvider.ts:452",
+        "note": "Adapter only: the caller sends the request."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "ts/packages/providers/openai/src/OpenAIResponsesProvider.ts:452",
+        "note": "Adapter only: the caller sends the request."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "ts/packages/providers/openai/src/OpenAIResponsesProvider.ts:452",
+        "note": "Adapter only: the caller sends the request."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "ts/packages/providers/openai/src/OpenAIResponsesProvider.ts:452",
+        "note": "Adapter only: the caller sends the request."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "ts/packages/providers/openai/src/OpenAIResponsesProvider.ts:452",
+        "note": "Adapter only: the caller sends the request."
+      }
+    },
+    {
+      "binding": "Docs assistant (eve): Inception mercury-2, or gpt-5.4-mini via AI Gateway",
+      "file": "docs/agent/agent.ts",
+      "line": 210,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "docs/agent/agent.ts:170",
+        "note": "No cache option sent; Inception caching is not in the facts store. The instructions are static."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "docs/agent/agent.ts:210",
+        "note": "The app keeps no usage counter."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "docs/agent/agent.ts:210",
+        "note": "No counter."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "docs/agent/agent.ts:210",
+        "note": "App code does not read the finish reason; the eve runtime was not inspected."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "docs/agent/agent.ts:77",
+        "note": "safeInceptionFetch adds no retry; the AI SDK and eve defaults were not inspected."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "docs/agent/agent.ts:210",
+        "note": "No output cap configured."
+      }
+    },
+    {
+      "binding": "Agent-journey eval, minimal Anthropic loop",
+      "file": "ts/e2e-tests/cli/agent-journeys/src/anthropic-adapter.ts",
+      "line": 30,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/anthropic-adapter.ts:30",
+        "note": "No cache_control on a multi-turn loop; non-default eval arm, not raised."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/anthropic-adapter.ts:45",
+        "note": "Adds input, output, cache read and cache write tokens.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/usage.ts:57",
+        "note": "Cache read and write tokens kept separately."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/anthropic-adapter.ts:62",
+        "note": "Any other stop reason ends the run and is recorded."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/anthropic-adapter.ts:21",
+        "note": "maxRetries 0."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/anthropic-adapter.ts:32",
+        "note": "MAX_OUTPUT_TOKENS 2048."
+      }
+    },
+    {
+      "binding": "Agent-journey eval, OpenAI loop (replay only)",
+      "file": "ts/e2e-tests/cli/agent-journeys/src/openai-adapter.ts",
+      "line": 33,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/openai-adapter.ts:33",
+        "note": "Replayed against aimock; live runs are Anthropic only (model-proxy.ts)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/openai-adapter.ts:33",
+        "note": "Replay only: no usage counter."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/openai-adapter.ts:33",
+        "note": "Replay only."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/openai-adapter.ts:51",
+        "note": "finish_reason checked."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/openai-adapter.ts:22",
+        "note": "maxRetries 0."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/openai-adapter.ts:35",
+        "note": "max_completion_tokens set."
+      }
+    },
+    {
+      "binding": "Agent-journey eval, Claude Code driver and model proxy",
+      "file": "ts/e2e-tests/cli/agent-journeys/src/claude-code.ts",
+      "line": 315,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/claude-code.ts:315",
+        "note": "Claude Code builds the requests; the harness reads its result events."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/claude-code.ts:315",
+        "note": "Reads the cache fields and total_cost_usd.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/claude-code.ts:317",
+        "note": "Cache read and write kept separately."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/claude-code.ts:315",
+        "note": "Claude Code builds the requests; the harness reads its result events."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/claude-code.ts:315",
+        "note": "Claude Code builds the requests; the harness reads its result events."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "ts/e2e-tests/cli/agent-journeys/src/claude-code.ts:315",
+        "note": "Claude Code builds the requests; the harness reads its result events."
+      }
+    },
+    {
+      "binding": "Example and demo scripts (ts/examples, python/examples, provider demos)",
+      "file": "ts/examples/openai/src/chat-completions.ts",
+      "line": 33,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "ts/examples/openai/src/chat-completions.ts:33",
+        "note": "Short one-off example script; nothing to cache or meter."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "ts/examples/openai/src/chat-completions.ts:33",
+        "note": "Short one-off example script; nothing to cache or meter."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "ts/examples/openai/src/chat-completions.ts:33",
+        "note": "Short one-off example script; nothing to cache or meter."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "ts/examples/openai/src/chat-completions.ts:33",
+        "note": "Examples print the reply without reading the finish reason; sample code, not raised."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "ts/examples/openai/src/chat-completions.ts:33",
+        "note": "Short one-off example script; nothing to cache or meter."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "ts/examples/openai/src/chat-completions.ts:33",
+        "note": "No cap set."
+      }
+    },
+    {
+      "binding": "Core SDKs, CLI, harness, other e2e fixtures",
+      "file": "python/composio/sdk.py",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "They call the Composio backend or mock endpoints, not a model provider."
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "models-jan14",
+      "terms": "gpt-4o,gpt-4o-mini,gpt-4.1,deprecated model,shutdown,Examples Nightly,OpenAI deprecation",
+      "files": [
+        "ts/examples/openai/src/chat-completions.ts",
+        "ts/examples/openai/src/tools.ts",
+        "ts/examples/openai/src/responses-api/index.ts",
+        "ts/examples/tool-router/src/langchain.ts",
+        "ts/examples/vercel/src/ai.ts",
+        "ts/examples/tools/src/ai.ts",
+        "python/examples/mcp_example.py",
+        "ts/docs/api/tool-router.md",
+        "docs/content/docs/migration-guide/new-sdk.mdx",
+        "ts/packages/providers/openai/src/OpenAIResponsesProvider.ts"
+      ],
+      "before": null,
+      "matches": [
+        "pr#5282",
+        "issue#5813",
+        "discussion#2408",
+        "pr#4269",
+        "issue#4660",
+        "pr#4686",
+        "pr#5131",
+        "pr#5132",
+        "pr#5180",
+        "pr#5507"
+      ],
+      "pr_file_hits": [
+        "#5703",
+        "#5476",
+        "#5938"
+      ],
+      "coverage": "issues 246, prs 1500, discussions 83, commits 300, capped=True"
+    },
+    {
+      "finding": "invoke-llm",
+      "terms": "invoke_llm,finish_reason,truncated,reasoning_effort,COMPOSIO_SEARCH_GROQ_CHAT,max_completion_tokens,workbench helper",
+      "files": [
+        "ts/packages/experimental/src/workbench/python-helpers/composio_helper.py",
+        "ts/packages/experimental/src/workbench/python-helpers.generated.ts"
+      ],
+      "before": null,
+      "matches": [
+        "pr#4262",
+        "pr#4318",
+        "pr#4401",
+        "pr#4475",
+        "pr#4690",
+        "pr#4727",
+        "pr#4848",
+        "pr#5350",
+        "issue#5887"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 246, prs 1500, discussions 83, commits 300, capped=True"
+    },
+    {
+      "finding": "jsdoc-gpt4",
+      "terms": "gpt-4,JSDoc example,StreamingTextResponse,retired model",
+      "files": [
+        "ts/packages/providers/vercel/src/index.ts",
+        "ts/packages/providers/openai-agents/src/index.ts"
+      ],
+      "before": null,
+      "matches": [
+        "issue#5208",
+        "discussion#2408",
+        "pr#4481",
+        "issue#4660",
+        "pr#4686",
+        "pr#5048",
+        "pr#5209"
+      ],
+      "pr_file_hits": [
+        "#5938"
+      ],
+      "coverage": "issues 246, prs 1500, discussions 83, commits 300, capped=True"
+    }
+  ]
+}

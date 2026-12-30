@@ -1,0 +1,19 @@
+repo: https://github.com/pingcap/autoflow
+visibility: public
+commit: bea6675e8d4097df0a284e145a566768db6fbc48
+leanprompt: 0.1.0-dev.17
+date: 2026-12-30
+status: notified
+maintainer:
+  issue: https://github.com/pingcap/autoflow/issues/859
+headline: "A chat answer cut off at the output limit is saved as complete"
+subtitle: "A knowledge base chat built on TiDB with GraphRAG and a built-in evaluation worker; it already refuses to save an empty answer."
+kind: Cut-off answer
+figure:
+  finding: none
+  label: not estimated, how often an answer reaches the limit is not in the code
+diagram:
+  app: "Built-in chat"
+  cap: "4,096 tokens by default on Bedrock"
+  then: "Saved as final, then reused by other calls"
+  wrong: "Only an empty answer is refused, a cut one passes"

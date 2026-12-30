@@ -1,0 +1,2272 @@
+{
+  "v": 1,
+  "unattended": true,
+  "kvsig": {
+    "used": false
+  },
+  "findings": [
+    {
+      "id": "goal-cache-lang-key",
+      "rule": "LP-GE-14",
+      "file": "backend/app/rag/chat/chat_flow.py",
+      "line": 684,
+      "saves": "prefill",
+      "severity": "low",
+      "share": 0,
+      "status": "frequency-unknown",
+      "confirm": "how many goal-cache lookups miss because the saved goal has no Lang key: count assistant messages with a goal but no Lang in meta, and compare with lookups for the same goal text",
+      "quote": "                        {\"goal\": goal, \"Lang\": response_format.get(\"Lang\", \"English\")},",
+      "problem": "On the external engine path the goal cache is read with Lang defaulting to English (chat_flow.py:684), but the message is saved with the parsed format only (lines 739-743), so a goal with no format tag is stored without a Lang key. The lookup compares JSON_EXTRACT(meta, '$.Lang') to 'English' (repositories/chat.py:210-216), which never matches a missing key.",
+      "change": "Save the same Lang the lookup uses: put Lang: English into message_meta when response_format has none, or build one key dict and use it for both the lookup and the save.",
+      "why": "A goal saved without a format tag never hits the cache, so the external engine answers it again. It costs nothing today because the question cache is off by default (config.py:176).",
+      "estimate": "0 tokens today: ENABLE_QUESTION_CACHE is False by default",
+      "assumptions": "Only deployments that turn the question cache on, use an external engine and mark best answers are affected; the share of goals without a format tag is unknown.",
+      "verify": "Ask the same question twice with ENABLE_QUESTION_CACHE on and no format tag in the goal; the second request should be served from the cache.",
+      "reach": "only deployments with ENABLE_QUESTION_CACHE on and an external chat engine"
+    }
+  ],
+  "notes": [
+    {
+      "title": "Cut-off answers are saved and reused as complete",
+      "rule": "LP-GE-12",
+      "severity": "high",
+      "file": "backend/app/rag/chat/chat_flow.py",
+      "line": 530,
+      "quote": "            if not response_text:",
+      "problem": "The builtin chat path joins the streamed answer (chat_flow.py:522-527) and the only check is for an empty text (line 530); the text is then saved as the final answer (line 619). No stop or finish reason is read anywhere in backend or core, so an answer that hit the output limit is stored as complete.",
+      "change": "Keep the stop reason of the streamed answer (from the last chunk's raw provider response) and, when it means the output limit was hit, mark the message as incomplete: do not feed it to follow-up questions or evaluation scores, or continue the answer.",
+      "why": "The saved text is sent on to another call without a person reading it: follow-up questions are generated from it (chat_service.py:304-307) and the evaluation worker scores it as the engine's answer (evaluate.py:146-148, 235-243). The app caps output only on Bedrock (resolver.py:38, 4096 tokens). How often answers are cut off is not known from the code.",
+      "verify": "Configure a Bedrock LLM with max_tokens 64, ask a question that needs a long answer, and check that the saved message is marked incomplete and that no follow-up questions are built from it."
+    },
+    {
+      "title": "The evaluation judge and the OpenAI default model are GPT-4o, which OpenAI shuts down on Jan 14, 2027",
+      "rule": "LP-GE-13",
+      "severity": "medium",
+      "file": "backend/app/tasks/evaluate.py",
+      "line": 195,
+      "quote": "        OpenAI(model=\"gpt-4o\", api_key=settings.EVALUATION_OPENAI_API_KEY)",
+      "problem": "The evaluation worker's judge is hard-coded to gpt-4o (evaluate.py:195), and gpt-4o is the model prefilled when an admin adds an OpenAI LLM (provider.py:40). OpenAI's deprecations page lists gpt-4o with shutdown date Jan 14, 2027 (checked on 2026-12-30). Open PR #689 moves these to gpt-4.1-2025-04-14, which the same page lists with the same shutdown date.",
+      "change": "Move the judge and the OpenAI default to a model OpenAI lists as active, and make the judge model a setting next to EVALUATION_OPENAI_API_KEY so the next retirement is a config change.",
+      "why": "After the shutdown date every evaluation item fails in evaluate_task and is stored as an error, and new OpenAI LLMs start from a model that no longer answers.",
+      "verify": "grep for gpt-4o and gpt-4.1 under backend/app returns no runtime default, and an evaluation run completes with the new judge.",
+      "known": {
+        "kind": "in-progress",
+        "url": "https://github.com/pingcap/autoflow/pull/689",
+        "note": "PR #689 (open, last updated 2025-05-15) replaces gpt-4o with gpt-4.1-2025-04-14, which OpenAI's deprecations page lists with the same shutdown date, Jan 14, 2027."
+      }
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "Chat answer synthesis, streaming (builtin chat)",
+      "file": "backend/app/rag/chat/chat_flow.py",
+      "line": 491,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_flow.py:491",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). The text QA prompt starts with the current date and changes after 14 characters (default_prompt.py:187-188), so there is no stable head to mark. No finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/chat/chat_flow.py:491",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/chat/chat_flow.py:491",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_flow.py:491",
+        "note": "The stream is collected to the end and saved with no stop-reason check (chat_flow.py:522-530). See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_flow.py:491",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_flow.py:491",
+        "note": "The app sets an output cap only on Bedrock (resolver.py:38, max_tokens 4096 by default). On OpenAI, OpenAI-like, Gemini, Vertex, Azure and Ollama it sets none, so the library or provider default applies (not read). Either way a cut-off is not detected: see the note on cut-off answers.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      }
+    },
+    {
+      "binding": "Query refine, builtin chat path",
+      "file": "backend/app/rag/chat/chat_flow.py",
+      "line": 373,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_flow.py:373",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). The condense prompt changes after 14 characters (default_prompt.py:118), so there is no stable head to mark. No finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/chat/chat_flow.py:373",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/chat/chat_flow.py:373",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_flow.py:373",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_flow.py:373",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_flow.py:373",
+        "note": "The app sets an output cap only on Bedrock (resolver.py:38, max_tokens 4096 by default). On OpenAI, OpenAI-like, Gemini, Vertex, Azure and Ollama it sets none, so the library or provider default applies (not read). Either way a cut-off is not detected: see the note on cut-off answers."
+      }
+    },
+    {
+      "binding": "Clarify question, builtin chat path",
+      "file": "backend/app/rag/chat/chat_flow.py",
+      "line": 423,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_flow.py:423",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). The clarifying prompt changes after 131 characters (default_prompt.py:50), far below any minimum. No finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/chat/chat_flow.py:423",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/chat/chat_flow.py:423",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_flow.py:423",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_flow.py:423",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_flow.py:423",
+        "note": "The app sets an output cap only on Bedrock (resolver.py:38, max_tokens 4096 by default). On OpenAI, OpenAI-like, Gemini, Vertex, Azure and Ollama it sets none, so the library or provider default applies (not read). Either way a cut-off is not detected: see the note on cut-off answers."
+      }
+    },
+    {
+      "binding": "Query refine, retrieve flow",
+      "file": "backend/app/rag/chat/retrieve/retrieve_flow.py",
+      "line": 126,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/rag/chat/retrieve/retrieve_flow.py:126",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). Same condense prompt as the builtin path: changes after 14 characters (default_prompt.py:118). No finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/chat/retrieve/retrieve_flow.py:126",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/chat/retrieve/retrieve_flow.py:126",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/chat/retrieve/retrieve_flow.py:126",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/chat/retrieve/retrieve_flow.py:126",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/chat/retrieve/retrieve_flow.py:126",
+        "note": "The app sets an output cap only on Bedrock (resolver.py:38, max_tokens 4096 by default). On OpenAI, OpenAI-like, Gemini, Vertex, Azure and Ollama it sets none, so the library or provider default applies (not read). Either way a cut-off is not detected: see the note on cut-off answers."
+      }
+    },
+    {
+      "binding": "Goal generation (external chat path)",
+      "file": "backend/app/rag/chat/chat_flow.py",
+      "line": 761,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_flow.py:761",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). The goal prompt has a stable head of 3,966 characters (default_prompt.py:263), roughly 1,000 tokens by character count, not tokenised; whether it reaches a model's minimum was not verified. No finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/chat/chat_flow.py:761",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/chat/chat_flow.py:761",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_flow.py:761",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_flow.py:761",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_flow.py:761",
+        "note": "The app sets an output cap only on Bedrock (resolver.py:38, max_tokens 4096 by default). On OpenAI, OpenAI-like, Gemini, Vertex, Azure and Ollama it sets none, so the library or provider default applies (not read). Either way a cut-off is not detected: see the note on cut-off answers."
+      }
+    },
+    {
+      "binding": "Tool-call dispatcher (chat_with_tools)",
+      "file": "backend/app/rag/query_dispatcher.py",
+      "line": 25,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/rag/query_dispatcher.py:25",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). Tool-call request: the tool definitions and system text come from the library, which was not read. Not measured, no finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/query_dispatcher.py:25",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/query_dispatcher.py:25",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/query_dispatcher.py:25",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/query_dispatcher.py:25",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/query_dispatcher.py:25",
+        "note": "The app sets an output cap only on Bedrock (resolver.py:38, max_tokens 4096 by default). On OpenAI, OpenAI-like, Gemini, Vertex, Azure and Ollama it sets none, so the library or provider default applies (not read). Either way a cut-off is not detected: see the note on cut-off answers."
+      }
+    },
+    {
+      "binding": "Recommended follow-up questions",
+      "file": "backend/app/rag/chat/chat_service.py",
+      "line": 304,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_service.py:304",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). The follow-up questions prompt changes after 30 characters (default_prompt.py:242). No finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/chat/chat_service.py:304",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/chat/chat_service.py:304",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_service.py:304",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_service.py:304",
+        "note": "Format check at chat_service.py:310-324 retries once with a second predict; no retry on provider errors is set in this code."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_service.py:304",
+        "note": "The app sets an output cap only on Bedrock (resolver.py:38, max_tokens 4096 by default). On OpenAI, OpenAI-like, Gemini, Vertex, Azure and Ollama it sets none, so the library or provider default applies (not read). Either way a cut-off is not detected: see the note on cut-off answers."
+      }
+    },
+    {
+      "binding": "Recommended follow-up questions, regenerate path",
+      "file": "backend/app/rag/chat/chat_service.py",
+      "line": 321,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_service.py:321",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). Same follow-up questions prompt (default_prompt.py:242), changes after 30 characters. No finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/chat/chat_service.py:321",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/chat/chat_service.py:321",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_service.py:321",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_service.py:321",
+        "note": "The second predict at chat_service.py:321 is made once after the format check; no provider retry is set here."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/chat/chat_service.py:321",
+        "note": "The app sets an output cap only on Bedrock (resolver.py:38, max_tokens 4096 by default). On OpenAI, OpenAI-like, Gemini, Vertex, Azure and Ollama it sets none, so the library or provider default applies (not read). Either way a cut-off is not detected: see the note on cut-off answers."
+      }
+    },
+    {
+      "binding": "Admin LLM test (chat and dspy probe)",
+      "file": "backend/app/api/admin_routes/llm/routes.py",
+      "line": 50,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/api/admin_routes/llm/routes.py:50",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). Admin probe with a one-line prompt; nothing to cache."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/api/admin_routes/llm/routes.py:50",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/api/admin_routes/llm/routes.py:50",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/api/admin_routes/llm/routes.py:50",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/api/admin_routes/llm/routes.py:50",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/api/admin_routes/llm/routes.py:50",
+        "note": "The app sets an output cap only on Bedrock (resolver.py:38, max_tokens 4096 by default). On OpenAI, OpenAI-like, Gemini, Vertex, Azure and Ollama it sets none, so the library or provider default applies (not read). Either way a cut-off is not detected: see the note on cut-off answers."
+      }
+    },
+    {
+      "binding": "Admin semantic-cache search program (superuser)",
+      "file": "backend/app/rag/semantic_cache/base.py",
+      "line": 177,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/rag/semantic_cache/base.py:177",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). dspy builds the system message from the program signature; it is stable across calls but its rendered size was not measured (dspy is not in the clone). Not measured, no finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/semantic_cache/base.py:177",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/semantic_cache/base.py:177",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/semantic_cache/base.py:177",
+        "note": "The typed-output program is called once (base.py:177); no stop-reason check.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "backend/app/rag/semantic_cache/base.py:177",
+        "note": "dspy LM for this program comes from get_dspy_lm_by_llama_llm: num_retries=3 on the OpenAI, OpenAI-like and Ollama bridges (dspy.py:20,29,65), so an identical failing request is retried inside the client."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/semantic_cache/base.py:177",
+        "note": "No output cap set for this call in the app."
+      }
+    },
+    {
+      "binding": "KG query decomposition (dspy Predict)",
+      "file": "backend/app/rag/question_gen/query_decomposer.py",
+      "line": 63,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/rag/question_gen/query_decomposer.py:63",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). dspy builds the system message from the program signature; it is stable across calls but its rendered size was not measured (dspy is not in the clone). Not measured, no finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/question_gen/query_decomposer.py:63",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/question_gen/query_decomposer.py:63",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/question_gen/query_decomposer.py:63",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "backend/app/rag/question_gen/query_decomposer.py:63",
+        "note": "The dspy LM is built with num_retries=3 for OpenAI and OpenAI-like paths (dspy.py:20,29); a failing identical request is retried inside the client."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/question_gen/query_decomposer.py:63",
+        "note": "No output cap set for this call in the app."
+      }
+    },
+    {
+      "binding": "KG triplet and covariate extraction (dspy Predict)",
+      "file": "backend/app/rag/indices/knowledge_graph/extractor.py",
+      "line": 104,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/rag/indices/knowledge_graph/extractor.py:104",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). dspy builds the system message from the program signature; it is stable across calls but its rendered size was not measured (dspy is not in the clone). Not measured, no finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/indices/knowledge_graph/extractor.py:104",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/indices/knowledge_graph/extractor.py:104",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/indices/knowledge_graph/extractor.py:104",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "backend/app/rag/indices/knowledge_graph/extractor.py:104",
+        "note": "dspy.LM is given num_retries=3 for this provider (dspy.py), which litellm uses to retry the same request; which errors count as retryable is decided in litellm, not read here."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/indices/knowledge_graph/extractor.py:104",
+        "note": "No output cap set for this call in the app."
+      }
+    },
+    {
+      "binding": "KG entity merge (dspy Predict)",
+      "file": "backend/app/rag/indices/knowledge_graph/graph_store/tidb_graph_store.py",
+      "line": 477,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/rag/indices/knowledge_graph/graph_store/tidb_graph_store.py:477",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). dspy builds the system message from the program signature; it is stable across calls but its rendered size was not measured (dspy is not in the clone). Not measured, no finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/indices/knowledge_graph/graph_store/tidb_graph_store.py:477",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/indices/knowledge_graph/graph_store/tidb_graph_store.py:477",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/indices/knowledge_graph/graph_store/tidb_graph_store.py:477",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "backend/app/rag/indices/knowledge_graph/graph_store/tidb_graph_store.py:477",
+        "note": "dspy.LM is given num_retries=3 for this provider (dspy.py), which litellm uses to retry the same request; which errors count as retryable is decided in litellm, not read here."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/indices/knowledge_graph/graph_store/tidb_graph_store.py:477",
+        "note": "No output cap set for this call in the app."
+      }
+    },
+    {
+      "binding": "Evaluator: language detector (LLM)",
+      "file": "backend/app/evaluation/evaluators/language_detector.py",
+      "line": 91,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/evaluation/evaluators/language_detector.py:91",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). Evaluation path; the judge prompts come from ragas or the evaluator templates and their stable head was not measured. No finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/evaluation/evaluators/language_detector.py:91",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/evaluation/evaluators/language_detector.py:91",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/evaluation/evaluators/language_detector.py:91",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/evaluation/evaluators/language_detector.py:91",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/evaluation/evaluators/language_detector.py:91",
+        "note": "No output cap set for this call in the app."
+      }
+    },
+    {
+      "binding": "Evaluator: toxicity (LLM)",
+      "file": "backend/app/evaluation/evaluators/toxicity.py",
+      "line": 110,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/evaluation/evaluators/toxicity.py:110",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). Evaluation path; the judge prompts come from ragas or the evaluator templates and their stable head was not measured. No finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/evaluation/evaluators/toxicity.py:110",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/evaluation/evaluators/toxicity.py:110",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/evaluation/evaluators/toxicity.py:110",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/evaluation/evaluators/toxicity.py:110",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/evaluation/evaluators/toxicity.py:110",
+        "note": "No output cap set for this call in the app."
+      }
+    },
+    {
+      "binding": "Evaluator: E2E RAG (ragas evaluate call)",
+      "file": "backend/app/evaluation/evaluators/e2e_rag_evaluator.py",
+      "line": 59,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/evaluation/evaluators/e2e_rag_evaluator.py:59",
+        "note": "This judge always runs on OpenAI (gpt-4o hard-coded), which caches prompt prefixes automatically (fact openai-prompt-caching); no marker is needed."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/evaluation/evaluators/e2e_rag_evaluator.py:59",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/evaluation/evaluators/e2e_rag_evaluator.py:59",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/evaluation/evaluators/e2e_rag_evaluator.py:59",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/evaluation/evaluators/e2e_rag_evaluator.py:59",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/evaluation/evaluators/e2e_rag_evaluator.py:59",
+        "note": "The ragas evaluate call sets no output cap in the app."
+      }
+    },
+    {
+      "binding": "Evaluation worker: answer generation with retry",
+      "file": "backend/app/tasks/evaluate.py",
+      "line": 140,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/tasks/evaluate.py:140",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). Evaluation path; the judge prompts come from ragas or the evaluator templates and their stable head was not measured. No finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/tasks/evaluate.py:140",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/tasks/evaluate.py:140",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/tasks/evaluate.py:140",
+        "note": "Empty answer is checked (evaluate.py:150-151) but no stop reason is read. See the note on cut-off answers.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "backend/app/tasks/evaluate.py:140",
+        "note": "tenacity Retrying(stop_after_attempt(2), wait_fixed(5)) reruns the whole answer pipeline once if it raises (evaluate.py:140-148). Bounded to 2 attempts; frequency unknown; not posted (see REVIEW)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/tasks/evaluate.py:140",
+        "note": "No output cap set for this call in the app."
+      }
+    },
+    {
+      "binding": "Evaluation worker: ragas judge wrapper",
+      "file": "backend/app/tasks/evaluate.py",
+      "line": 194,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/tasks/evaluate.py:194",
+        "note": "This judge always runs on OpenAI (gpt-4o hard-coded), which caches prompt prefixes automatically (fact openai-prompt-caching); no marker is needed."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/tasks/evaluate.py:194",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/tasks/evaluate.py:194",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/tasks/evaluate.py:194",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/tasks/evaluate.py:194",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/tasks/evaluate.py:194",
+        "note": "No output cap set for this call in the app."
+      }
+    },
+    {
+      "binding": "Eval script: OpenAI gpt-4o and Gemini evaluator",
+      "file": "backend/app/evaluation/evals.py",
+      "line": 128,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/evaluation/evals.py:128",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). Evaluation path; the judge prompts come from ragas or the evaluator templates and their stable head was not measured. No finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/evaluation/evals.py:128",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/evaluation/evals.py:128",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/evaluation/evals.py:128",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/evaluation/evals.py:128",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/evaluation/evals.py:128",
+        "note": "No output cap set for this call in the app."
+      }
+    },
+    {
+      "binding": "Eval script: ragas with ChatOpenAI gpt-4o",
+      "file": "backend/app/evaluation/evals.py",
+      "line": 221,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/evaluation/evals.py:221",
+        "note": "This judge always runs on OpenAI (gpt-4o hard-coded), which caches prompt prefixes automatically (fact openai-prompt-caching); no marker is needed."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/evaluation/evals.py:221",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/evaluation/evals.py:221",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/evaluation/evals.py:221",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/evaluation/evals.py:221",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/evaluation/evals.py:221",
+        "note": "No output cap set for this call in the app."
+      }
+    },
+    {
+      "binding": "Provider adapter: OpenAI",
+      "file": "backend/app/rag/llms/resolver.py",
+      "line": 17,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:17",
+        "note": "OpenAI caches prompt prefixes automatically (fact openai-prompt-caching); no marker is needed.",
+        "fact": "openai-prompt-caching"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:17",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:17",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:17",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:17",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:17",
+        "note": "The app sets an output cap only on Bedrock (resolver.py:38, max_tokens 4096 by default). On OpenAI, OpenAI-like, Gemini, Vertex, Azure and Ollama it sets none, so the library or provider default applies (not read). Either way a cut-off is not detected: see the note on cut-off answers.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      }
+    },
+    {
+      "binding": "Provider adapter: OpenAI-like",
+      "file": "backend/app/rag/llms/resolver.py",
+      "line": 25,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:25",
+        "note": "Self-hosted or compatible engine (Ollama, vLLM, OpenAI-like, local model service); caching depends on the engine, not on a marker from this request."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:25",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:25",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:25",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:25",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:25",
+        "note": "The app sets an output cap only on Bedrock (resolver.py:38, max_tokens 4096 by default). On OpenAI, OpenAI-like, Gemini, Vertex, Azure and Ollama it sets none, so the library or provider default applies (not read). Either way a cut-off is not detected: see the note on cut-off answers.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      }
+    },
+    {
+      "binding": "Provider adapter: Bedrock Converse",
+      "file": "backend/app/rag/llms/resolver.py",
+      "line": 31,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:31",
+        "note": "Bedrock caching needs explicit cache checkpoints (fact bedrock-prompt-caching). None is sent. The stable prefix is short (see default_prompt.py), so no finding is recorded.",
+        "fact": "bedrock-prompt-caching"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:31",
+        "note": "No usage counter exists in the app, so cache tokens are not added to anything. Provider usage fields are listed in fact bedrock-usage-total-input.",
+        "fact": "bedrock-usage-total-input"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:31",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:31",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:31",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "backend/app/rag/llms/resolver.py:38",
+        "note": "config.setdefault(\"max_tokens\", 4096) caps output at 4096 tokens. The cap is hit silently: see the note on cut-off answers.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      }
+    },
+    {
+      "binding": "Provider adapter: Gemini (GenAI)",
+      "file": "backend/app/rag/llms/resolver.py",
+      "line": 47,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:47",
+        "note": "Gemini API: the captured caching page is not usable (gemini-context-caching, usable=False), so whether a marker is needed was not checked. No claim."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:47",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:47",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:47",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:47",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:47",
+        "note": "The app sets an output cap only on Bedrock (resolver.py:38, max_tokens 4096 by default). On OpenAI, OpenAI-like, Gemini, Vertex, Azure and Ollama it sets none, so the library or provider default applies (not read). Either way a cut-off is not detected: see the note on cut-off answers.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      }
+    },
+    {
+      "binding": "Provider adapter: Vertex AI and Anthropic Vertex",
+      "file": "backend/app/rag/llms/resolver.py",
+      "line": 51,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:51",
+        "note": "Vertex AI and Anthropic-on-Vertex both go through GoogleGenAI (resolver.py:51-73); no cache option is sent. The Vertex caching rules were not in the facts store, so no claim is made."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:51",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:51",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:51",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:51",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:51",
+        "note": "No max_tokens is set by the app for Vertex or Anthropic-on-Vertex (resolver.py:51-78); the library default was not read.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      }
+    },
+    {
+      "binding": "Provider adapter: GiteeAI",
+      "file": "backend/app/rag/llms/resolver.py",
+      "line": 79,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:79",
+        "note": "Self-hosted or compatible engine (Ollama, vLLM, OpenAI-like, local model service); caching depends on the engine, not on a marker from this request."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:79",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:79",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:79",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:79",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:79",
+        "note": "The app sets an output cap only on Bedrock (resolver.py:38, max_tokens 4096 by default). On OpenAI, OpenAI-like, Gemini, Vertex, Azure and Ollama it sets none, so the library or provider default applies (not read). Either way a cut-off is not detected: see the note on cut-off answers.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      }
+    },
+    {
+      "binding": "Provider adapter: Azure OpenAI",
+      "file": "backend/app/rag/llms/resolver.py",
+      "line": 90,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:90",
+        "note": "Azure OpenAI: no Azure caching fact in the store; no marker is sent and no claim is made."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:90",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:90",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:90",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:90",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:90",
+        "note": "The app sets an output cap only on Bedrock (resolver.py:38, max_tokens 4096 by default). On OpenAI, OpenAI-like, Gemini, Vertex, Azure and Ollama it sets none, so the library or provider default applies (not read). Either way a cut-off is not detected: see the note on cut-off answers.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      }
+    },
+    {
+      "binding": "Provider adapter: Ollama",
+      "file": "backend/app/rag/llms/resolver.py",
+      "line": 98,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:98",
+        "note": "Self-hosted or compatible engine (Ollama, vLLM, OpenAI-like, local model service); caching depends on the engine, not on a marker from this request."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:98",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/resolver.py:98",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:98",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:98",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/llms/resolver.py:98",
+        "note": "No output cap set in the app; request_timeout 600 is set at resolver.py:101."
+      }
+    },
+    {
+      "binding": "DSPy bridge: OpenAI",
+      "file": "backend/app/rag/llms/dspy.py",
+      "line": 14,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:14",
+        "note": "OpenAI caches prompt prefixes automatically; no marker is needed (fact openai-prompt-caching, line 1308: \"OpenAI handles routing automatically.\").",
+        "fact": "openai-prompt-caching"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:14",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:14",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/llms/dspy.py:14",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "backend/app/rag/llms/dspy.py:14",
+        "note": "dspy.LM is given num_retries=3 for this provider (dspy.py), which litellm uses to retry the same request; which errors count as retryable is decided in litellm, not read here."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/llms/dspy.py:14",
+        "note": "max_tokens is passed as llama_llm.max_tokens (dspy.py:17), which is not set by default for OpenAI in resolver.py."
+      }
+    },
+    {
+      "binding": "DSPy bridge: OpenAI-like",
+      "file": "backend/app/rag/llms/dspy.py",
+      "line": 22,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:22",
+        "note": "Self-hosted or compatible engine (Ollama, vLLM, OpenAI-like, local model service); caching depends on the engine, not on a marker from this request."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:22",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:22",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/llms/dspy.py:22",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "backend/app/rag/llms/dspy.py:22",
+        "note": "dspy.LM is given num_retries=3 for this provider (dspy.py), which litellm uses to retry the same request; which errors count as retryable is decided in litellm, not read here."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/llms/dspy.py:22",
+        "note": "max_tokens is passed as llama_llm.max_tokens (dspy.py:25)."
+      }
+    },
+    {
+      "binding": "DSPy bridge: GenAI (Gemini) and Vertex",
+      "file": "backend/app/rag/llms/dspy.py",
+      "line": 31,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:31",
+        "note": "Provider marker (Bedrock cachePoint) is not sent, but the stable prefix before the first variable is short (default_prompt.py: 14 characters for the text QA prompt), below any cache minimum, so a marker would not be cached. Not recorded as a finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:31",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:31",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/llms/dspy.py:31",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/llms/dspy.py:31",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/llms/dspy.py:31",
+        "note": "max_tokens is passed as llama_llm._max_tokens (dspy.py:37,44); no default is set."
+      }
+    },
+    {
+      "binding": "DSPy bridge: Bedrock Converse",
+      "file": "backend/app/rag/llms/dspy.py",
+      "line": 50,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:50",
+        "note": "Provider marker (Bedrock cachePoint) is not sent, but the stable prefix before the first variable is short (default_prompt.py: 14 characters for the text QA prompt), below any cache minimum, so a marker would not be cached. Not recorded as a finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:50",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:50",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/llms/dspy.py:50",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/llms/dspy.py:50",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "backend/app/rag/llms/dspy.py:54",
+        "note": "max_tokens is llama_llm.max_tokens or 8192 (dspy.py:54). resolver.py:38 already sets 4096 on the llama object, so the 8192 fallback only applies when an admin stores max_tokens as null; in practice the cap is 4096. A cut-off is not detected: see the note on cut-off answers.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      }
+    },
+    {
+      "binding": "DSPy bridge: Ollama",
+      "file": "backend/app/rag/llms/dspy.py",
+      "line": 59,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:59",
+        "note": "Self-hosted or compatible engine (Ollama, vLLM, OpenAI-like, local model service); caching depends on the engine, not on a marker from this request."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:59",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:59",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/llms/dspy.py:59",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "backend/app/rag/llms/dspy.py:59",
+        "note": "dspy.LM is given num_retries=3 for this provider (dspy.py), which litellm uses to retry the same request; which errors count as retryable is decided in litellm, not read here."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/llms/dspy.py:59",
+        "note": "No max_tokens is passed for the Ollama bridge (dspy.py:59-66)."
+      }
+    },
+    {
+      "binding": "DSPy bridge: Azure OpenAI",
+      "file": "backend/app/rag/llms/dspy.py",
+      "line": 67,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:67",
+        "note": "Provider marker (Bedrock cachePoint) is not sent, but the stable prefix before the first variable is short (default_prompt.py: 14 characters for the text QA prompt), below any cache minimum, so a marker would not be cached. Not recorded as a finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:67",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/llms/dspy.py:67",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "backend/app/rag/llms/dspy.py:67",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/llms/dspy.py:67",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "backend/app/rag/llms/dspy.py:67",
+        "note": "max_tokens is passed as llama_llm.max_tokens (dspy.py:70); no default is set."
+      }
+    },
+    {
+      "binding": "Embedding: provider resolver (OpenAI, Azure)",
+      "file": "backend/app/rag/embeddings/resolver.py",
+      "line": 28,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/embeddings/resolver.py:28",
+        "note": "OpenAI caches prompt prefixes automatically; no marker is needed (fact openai-prompt-caching, line 1308: \"OpenAI handles routing automatically.\").",
+        "fact": "openai-prompt-caching"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/embeddings/resolver.py:28",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/embeddings/resolver.py:28",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "backend/app/rag/embeddings/resolver.py:28",
+        "note": "Embedding or rerank response; no generated text to cut off."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/embeddings/resolver.py:28",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "backend/app/rag/embeddings/resolver.py:28",
+        "note": "Embedding call: no output tokens, so no output cap applies."
+      }
+    },
+    {
+      "binding": "Embedding: OpenAI-like HTTP client (sync and async)",
+      "file": "backend/app/rag/embeddings/open_like/openai_like_embedding.py",
+      "line": 45,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/embeddings/open_like/openai_like_embedding.py:45",
+        "note": "Self-hosted or compatible engine (Ollama, vLLM, OpenAI-like, local model service); caching depends on the engine, not on a marker from this request."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/embeddings/open_like/openai_like_embedding.py:45",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/embeddings/open_like/openai_like_embedding.py:45",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "backend/app/rag/embeddings/open_like/openai_like_embedding.py:45",
+        "note": "Embedding or rerank response; no generated text to cut off."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/embeddings/open_like/openai_like_embedding.py:45",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "backend/app/rag/embeddings/open_like/openai_like_embedding.py:45",
+        "note": "Embedding call: no output tokens, so no output cap applies."
+      }
+    },
+    {
+      "binding": "Embedding: local model service",
+      "file": "backend/app/rag/embeddings/local/local_embedding.py",
+      "line": 41,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/embeddings/local/local_embedding.py:41",
+        "note": "Self-hosted or compatible engine (Ollama, vLLM, OpenAI-like, local model service); caching depends on the engine, not on a marker from this request."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/embeddings/local/local_embedding.py:41",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/embeddings/local/local_embedding.py:41",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "backend/app/rag/embeddings/local/local_embedding.py:41",
+        "note": "Embedding or rerank response; no generated text to cut off."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/local_model_http.py:66",
+        "note": "post_local_model makes one httpx request per call with timeout=180 and no retry loop (local_model_http.py:66-74)."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "backend/app/rag/embeddings/local/local_embedding.py:41",
+        "note": "Embedding call: no output tokens, so no output cap applies."
+      }
+    },
+    {
+      "binding": "Embedding: OpenAI default in semantic cache",
+      "file": "backend/app/rag/semantic_cache/base.py",
+      "line": 102,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/semantic_cache/base.py:102",
+        "note": "OpenAI caches prompt prefixes automatically; no marker is needed (fact openai-prompt-caching, line 1308: \"OpenAI handles routing automatically.\").",
+        "fact": "openai-prompt-caching"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/semantic_cache/base.py:102",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/semantic_cache/base.py:102",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "backend/app/rag/semantic_cache/base.py:102",
+        "note": "Embedding or rerank response; no generated text to cut off."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/semantic_cache/base.py:102",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "backend/app/rag/semantic_cache/base.py:102",
+        "note": "Embedding call: no output tokens, so no output cap applies."
+      }
+    },
+    {
+      "binding": "Rerank: vLLM service",
+      "file": "backend/app/rag/rerankers/vllm/vllm_reranker.py",
+      "line": 72,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/vllm/vllm_reranker.py:72",
+        "note": "Self-hosted or compatible engine (Ollama, vLLM, OpenAI-like, local model service); caching depends on the engine, not on a marker from this request."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/vllm/vllm_reranker.py:72",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/vllm/vllm_reranker.py:72",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/vllm/vllm_reranker.py:72",
+        "note": "Embedding or rerank response; no generated text to cut off."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/security/service_http.py:36",
+        "note": "The service helper wraps the POST in asyncio.timeout(seconds) and has no retry loop (service_http.py:36-78)."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/vllm/vllm_reranker.py:72",
+        "note": "Rerank call: no output tokens."
+      }
+    },
+    {
+      "binding": "Rerank: local model service",
+      "file": "backend/app/rag/rerankers/local/local_reranker.py",
+      "line": 83,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/local/local_reranker.py:83",
+        "note": "Self-hosted or compatible engine (Ollama, vLLM, OpenAI-like, local model service); caching depends on the engine, not on a marker from this request."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/local/local_reranker.py:83",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/local/local_reranker.py:83",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/local/local_reranker.py:83",
+        "note": "Embedding or rerank response; no generated text to cut off."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/rerankers/local/local_reranker.py:83",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/local/local_reranker.py:83",
+        "note": "Rerank call: no output tokens."
+      }
+    },
+    {
+      "binding": "Rerank: Baisheng service",
+      "file": "backend/app/rag/rerankers/baisheng/baisheng_reranker.py",
+      "line": 81,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/baisheng/baisheng_reranker.py:81",
+        "note": "Self-hosted or compatible engine (Ollama, vLLM, OpenAI-like, local model service); caching depends on the engine, not on a marker from this request."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/baisheng/baisheng_reranker.py:81",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/baisheng/baisheng_reranker.py:81",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/baisheng/baisheng_reranker.py:81",
+        "note": "Embedding or rerank response; no generated text to cut off."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/security/service_http.py:36",
+        "note": "Same service helper: asyncio.timeout(seconds) and no retry loop (service_http.py:36-78)."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/baisheng/baisheng_reranker.py:81",
+        "note": "Rerank call: no output tokens."
+      }
+    },
+    {
+      "binding": "Rerank: provider resolver (Jina and others)",
+      "file": "backend/app/rag/rerankers/resolver.py",
+      "line": 39,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/resolver.py:39",
+        "note": "Self-hosted or compatible engine (Ollama, vLLM, OpenAI-like, local model service); caching depends on the engine, not on a marker from this request."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/resolver.py:39",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/resolver.py:39",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/resolver.py:39",
+        "note": "Embedding or rerank response; no generated text to cut off."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "backend/app/rag/rerankers/resolver.py:39",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "backend/app/rag/rerankers/resolver.py:39",
+        "note": "Rerank call: no output tokens."
+      }
+    },
+    {
+      "binding": "Core SDK: knowledge base ask",
+      "file": "core/autoflow/knowledge_base/base.py",
+      "line": 233,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "core/autoflow/knowledge_base/base.py:233",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). Library entry point in the core SDK; the prompt comes from the caller. No finding at this row."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "core/autoflow/knowledge_base/base.py:233",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "core/autoflow/knowledge_base/base.py:233",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "core/autoflow/knowledge_base/base.py:233",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "core/autoflow/knowledge_base/base.py:233",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "core/autoflow/knowledge_base/base.py:233",
+        "note": "Returns self._llm.chat(messages) with no output cap set here."
+      }
+    },
+    {
+      "binding": "Core SDK: KG extractor (dspy bridge)",
+      "file": "core/autoflow/knowledge_graph/index.py",
+      "line": 32,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "core/autoflow/knowledge_graph/index.py:32",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). dspy builds the system message from the program signature; it is stable across calls but its rendered size was not measured (dspy is not in the clone). Not measured, no finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "core/autoflow/knowledge_graph/index.py:32",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "core/autoflow/knowledge_graph/index.py:32",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "core/autoflow/knowledge_graph/index.py:32",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "core/autoflow/knowledge_graph/index.py:32",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "core/autoflow/knowledge_graph/index.py:32",
+        "note": "The dspy LM is passed in by the caller (index.py:32); this row sets no cap."
+      }
+    },
+    {
+      "binding": "Core SDK: extract_graph program",
+      "file": "core/autoflow/knowledge_graph/programs/extract_graph.py",
+      "line": 124,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "core/autoflow/knowledge_graph/programs/extract_graph.py:124",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). dspy builds the system message from the program signature; it is stable across calls but its rendered size was not measured (dspy is not in the clone). Not measured, no finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "core/autoflow/knowledge_graph/programs/extract_graph.py:124",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "core/autoflow/knowledge_graph/programs/extract_graph.py:124",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "core/autoflow/knowledge_graph/programs/extract_graph.py:124",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "core/autoflow/knowledge_graph/programs/extract_graph.py:124",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "core/autoflow/knowledge_graph/programs/extract_graph.py:124",
+        "note": "No output cap set here."
+      }
+    },
+    {
+      "binding": "Core SDK: extract_covariates program",
+      "file": "core/autoflow/knowledge_graph/programs/extract_covariates.py",
+      "line": 74,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "core/autoflow/knowledge_graph/programs/extract_covariates.py:74",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). dspy builds the system message from the program signature; it is stable across calls but its rendered size was not measured (dspy is not in the clone). Not measured, no finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "core/autoflow/knowledge_graph/programs/extract_covariates.py:74",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "core/autoflow/knowledge_graph/programs/extract_covariates.py:74",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "core/autoflow/knowledge_graph/programs/extract_covariates.py:74",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "core/autoflow/knowledge_graph/programs/extract_covariates.py:74",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "core/autoflow/knowledge_graph/programs/extract_covariates.py:74",
+        "note": "No output cap set here."
+      }
+    },
+    {
+      "binding": "Core SDK: dspy LM factory",
+      "file": "core/autoflow/models/llms/dspy.py",
+      "line": 6,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "core/autoflow/models/llms/dspy.py:6",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). dspy builds the system message from the program signature; it is stable across calls but its rendered size was not measured (dspy is not in the clone). Not measured, no finding."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "core/autoflow/models/llms/dspy.py:6",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "core/autoflow/models/llms/dspy.py:6",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "core/autoflow/models/llms/dspy.py:6",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "core/autoflow/models/llms/dspy.py:6",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "core/autoflow/models/llms/dspy.py:6",
+        "note": "No output cap set here."
+      }
+    },
+    {
+      "binding": "Core SDK: LiteLLM chat wrapper",
+      "file": "core/autoflow/models/llms/litellm.py",
+      "line": 3,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "core/autoflow/models/llms/litellm.py:3",
+        "note": "No cache marker is sent on any provider. OpenAI caches automatically (fact openai-prompt-caching); Bedrock needs an explicit cache checkpoint with a prefix of at least 512 to 4,096 tokens depending on the model (fact bedrock-prompt-caching). Library entry point in the core SDK; the prompt comes from the caller. No finding at this row."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "core/autoflow/models/llms/litellm.py:3",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "core/autoflow/models/llms/litellm.py:3",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "core/autoflow/models/llms/litellm.py:3",
+        "note": "No stop or finish reason is read: grep for finish_reason, stop_reason, finishReason, stopReason in backend and core returns nothing at this SHA. See the note 'Cut-off answers are saved and reused as complete'.",
+        "note_ref": "Cut-off answers are saved and reused as complete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "core/autoflow/models/llms/litellm.py:3",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "core/autoflow/models/llms/litellm.py:3",
+        "note": "No output cap set here."
+      }
+    },
+    {
+      "binding": "Core SDK: LiteLLM embedding",
+      "file": "core/autoflow/models/embedding_models/litellm.py",
+      "line": 28,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "core/autoflow/models/embedding_models/litellm.py:28",
+        "note": "Self-hosted or compatible engine (Ollama, vLLM, OpenAI-like, local model service); caching depends on the engine, not on a marker from this request."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "core/autoflow/models/embedding_models/litellm.py:28",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "core/autoflow/models/embedding_models/litellm.py:28",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "core/autoflow/models/embedding_models/litellm.py:28",
+        "note": "Embedding or rerank response; no generated text to cut off."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "core/autoflow/models/embedding_models/litellm.py:28",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "core/autoflow/models/embedding_models/litellm.py:28",
+        "note": "Embedding call: no output tokens."
+      }
+    },
+    {
+      "binding": "Core SDK: LiteLLM rerank",
+      "file": "core/autoflow/models/rerank_models/litellm.py",
+      "line": 65,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "core/autoflow/models/rerank_models/litellm.py:65",
+        "note": "Self-hosted or compatible engine (Ollama, vLLM, OpenAI-like, local model service); caching depends on the engine, not on a marker from this request."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "core/autoflow/models/rerank_models/litellm.py:65",
+        "note": "The app keeps no token or cost counters: no prompt_tokens, input_tokens, output_tokens or total_tokens reads in backend or core (grep at this SHA), so there is nothing to add cache tokens to."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "core/autoflow/models/rerank_models/litellm.py:65",
+        "note": "No usage counter exists in the app, so the cached share is not recorded anywhere; see usage_counts_cache."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "core/autoflow/models/rerank_models/litellm.py:65",
+        "note": "Embedding or rerank response; no generated text to cut off."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "core/autoflow/models/rerank_models/litellm.py:65",
+        "note": "No retry is set in this code for this call; the library's own default was not read (unverified)."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "core/autoflow/models/rerank_models/litellm.py:65",
+        "note": "Rerank call: no output tokens."
+      }
+    },
+    {
+      "binding": "External chat stream (engine calls the LLM)",
+      "file": "backend/app/rag/chat/external_stream.py",
+      "line": 15,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "The app only relays a stream from an external engine; the engine makes the LLM call, which is outside this repo."
+    },
+    {
+      "binding": "App-to-app chat in evaluation script",
+      "file": "backend/app/evaluation/evals.py",
+      "line": 338,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "requests.post calls the app's own chat endpoint; the LLM call is made by the app's chat path, already covered above."
+    },
+    {
+      "binding": "Core eval_graph KnowledgeGraphEvaluator",
+      "file": "core/autoflow/knowledge_graph/programs/eval_graph.py",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Used only by core/tests at this SHA; no caller on the app's serve path."
+    },
+    {
+      "binding": "DSPy compile script (dev)",
+      "file": "backend/dspy_program.py",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Development script that compiles a program offline; not on the serve path."
+    },
+    {
+      "binding": "Experiments: SQL extraction and sample generation",
+      "file": "backend/app/experiments/sql_extraction.py",
+      "line": 41,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "No callers in the app at this SHA (experiments package)."
+    },
+    {
+      "binding": "Core experimental notebook (kg extraction)",
+      "file": "core/experimental/kg_extraction/extract_graph.ipynb",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Notebook under core/experimental, not imported by the app or the package."
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "LP-GE-12",
+      "terms": "finish_reason,truncat,cut off,cutoff,max_tokens,incomplete,length limit,stop reason",
+      "files": [
+        "backend/app/rag/chat/chat_flow.py",
+        "backend/app/rag/chat/chat_service.py",
+        "backend/app/tasks/evaluate.py",
+        "backend/app/rag/llms/resolver.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#473",
+        "issue#330"
+      ],
+      "pr_file_hits": [
+        "#717",
+        "#845",
+        "#838",
+        "#835",
+        "#829",
+        "#818",
+        "#809",
+        "#801",
+        "#793",
+        "#791",
+        "#775",
+        "#774",
+        "#766",
+        "#763",
+        "#761",
+        "#753",
+        "#750",
+        "#748",
+        "#743",
+        "#727",
+        "#729",
+        "#728",
+        "#732",
+        "#716",
+        "#710",
+        "#689",
+        "#630"
+      ],
+      "coverage": "issues 248, prs 603, discussions 3, commits 300, capped=False"
+    },
+    {
+      "finding": "cache-never-hits",
+      "terms": "is_best_answer,best answer,question cache,ENABLE_QUESTION_CACHE,goal cache,recommend question",
+      "files": [
+        "backend/app/rag/chat/chat_flow.py",
+        "backend/app/repositories/chat.py",
+        "backend/app/rag/chat/chat_service.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#331",
+        "pr#333",
+        "pr#424",
+        "pr#433",
+        "pr#444",
+        "pr#640",
+        "commit#cda1f907",
+        "issue#664"
+      ],
+      "pr_file_hits": [
+        "#717",
+        "#845",
+        "#838",
+        "#835",
+        "#829",
+        "#818",
+        "#794",
+        "#793",
+        "#791",
+        "#775",
+        "#774",
+        "#766",
+        "#763",
+        "#761",
+        "#760",
+        "#753",
+        "#752",
+        "#750",
+        "#748",
+        "#727",
+        "#729",
+        "#728",
+        "#732",
+        "#716",
+        "#630"
+      ],
+      "coverage": "issues 248, prs 603, discussions 3, commits 300, capped=False"
+    },
+    {
+      "finding": "max-tokens-dropped",
+      "terms": "max_tokens,num_retries,dspy_lm,fast_llm,drop settings",
+      "files": [
+        "backend/app/rag/llms/dspy.py"
+      ],
+      "before": null,
+      "matches": [
+        "issue#600",
+        "issue#621",
+        "pr#710",
+        "issue#310",
+        "issue#330"
+      ],
+      "pr_file_hits": [
+        "#717"
+      ],
+      "coverage": "issues 248, prs 603, discussions 3, commits 300, capped=False"
+    },
+    {
+      "finding": "cache-marks",
+      "terms": "cache_control,prompt caching,implicit caching,cache hit,cached tokens,cost",
+      "files": [
+        "backend/app/rag/indices/knowledge_graph/extractor.py"
+      ],
+      "before": null,
+      "matches": [
+        "issue#100",
+        "pr#311",
+        "issue#490",
+        "pr#99"
+      ],
+      "pr_file_hits": [
+        "#630"
+      ],
+      "coverage": "issues 248, prs 603, discussions 3, commits 300, capped=False"
+    },
+    {
+      "finding": "timeout-sdk",
+      "terms": "timeout,request_timeout,timeout_seconds",
+      "files": [
+        "backend/app/rag/llms/resolver.py",
+        "core/autoflow/models/embedding_models/litellm.py"
+      ],
+      "before": null,
+      "matches": [
+        "issue#694",
+        "pr#126",
+        "pr#732",
+        "pr#744",
+        "pr#793",
+        "pr#829"
+      ],
+      "pr_file_hits": [
+        "#717",
+        "#710"
+      ],
+      "coverage": "issues 248, prs 603, discussions 3, commits 300, capped=False"
+    },
+    {
+      "finding": "goal-cache-lang-key",
+      "terms": "goal cache,question cache,Lang,find_recent_assistant_messages_by_goal",
+      "files": [
+        "backend/app/rag/chat/chat_flow.py",
+        "backend/app/repositories/chat.py"
+      ],
+      "before": null,
+      "matches": [
+        "issue#666",
+        "pr#132",
+        "pr#149",
+        "issue#134",
+        "issue#206",
+        "pr#233",
+        "pr#369",
+        "issue#367",
+        "pr#323",
+        "pr#615"
+      ],
+      "pr_file_hits": [
+        "#717",
+        "#845",
+        "#838",
+        "#835",
+        "#829",
+        "#818",
+        "#794",
+        "#793",
+        "#791",
+        "#766",
+        "#763",
+        "#761",
+        "#760",
+        "#752",
+        "#750",
+        "#748",
+        "#727",
+        "#729",
+        "#728",
+        "#732",
+        "#716"
+      ],
+      "coverage": "issues 248, prs 603, discussions 3, commits 300, capped=False"
+    },
+    {
+      "finding": "eval-retry-stack",
+      "terms": "retry,Retrying,evaluation,generate_answer_by_autoflow,num_retries",
+      "files": [
+        "backend/app/tasks/evaluate.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#807",
+        "pr#810",
+        "issue#516",
+        "pr#245",
+        "pr#388",
+        "pr#406",
+        "pr#418",
+        "pr#495",
+        "pr#515",
+        "issue#510"
+      ],
+      "pr_file_hits": [
+        "#809",
+        "#801",
+        "#743",
+        "#728",
+        "#689"
+      ],
+      "coverage": "issues 248, prs 603, discussions 3, commits 300, capped=False"
+    },
+    {
+      "finding": "default-model-gpt-4o",
+      "terms": "gpt-4o,gpt-4.1,deprecat,retire,shutdown,default model,claude-3-7",
+      "files": [
+        "backend/app/rag/llms/provider.py",
+        "backend/app/tasks/evaluate.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#641",
+        "commit#cc14bfa8",
+        "pr#689",
+        "pr#133",
+        "pr#446",
+        "pr#644",
+        "pr#643",
+        "pr#687",
+        "pr#765",
+        "pr#820"
+      ],
+      "pr_file_hits": [
+        "#717",
+        "#809",
+        "#801",
+        "#743",
+        "#728",
+        "#710",
+        "#689"
+      ],
+      "coverage": "issues 248, prs 603, discussions 3, commits 300, capped=False"
+    }
+  ]
+}

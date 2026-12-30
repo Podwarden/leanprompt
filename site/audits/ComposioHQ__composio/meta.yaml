@@ -1,0 +1,18 @@
+repo: https://github.com/ComposioHQ/composio
+visibility: public
+commit: 0eb52f8e725f3029f4623ef67a5ec2937f8cd037
+leanprompt: 0.1.0-dev.17
+date: 2026-12-30
+status: notified
+maintainer:
+  issue: https://github.com/ComposioHQ/composio/issues/5975
+headline: "22 example files name OpenAI models that shut down on January 14, 2027"
+subtitle: "SDKs that give AI agents tools for outside apps; its examples are listed in a manifest, and a nightly live run covers a few of them."
+kind: Retired model
+figure:
+  label: not estimated, these are example and demo files
+diagram:
+  app: "Example and demo files"
+  model: "gpt-4o, gpt-4.1 and their mini versions"
+  provider: "OpenAI shuts all four down on January 14, 2027"
+  wrong: "The examples still name them two weeks before the date"
