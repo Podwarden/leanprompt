@@ -1,0 +1,17 @@
+repo: https://github.com/Kilo-Org/kilocode
+visibility: public
+commit: da7399e3808922412b6890d94be5d38969fc92b7
+leanprompt: 0.1.0-dev.17
+date: 2026-12-31
+status: draft
+headline: "A compaction summary that stops at the output limit is stored as complete"
+subtitle: "An open-source coding agent for VS Code, JetBrains and the terminal; its V1 loop already flags a reply that stops at the output limit."
+kind: Cut-off answer
+figure:
+  finding: none
+  label: not estimated, how long summaries get in real sessions was not measured
+diagram:
+  app: "V2 compaction summary"
+  cap: "4,096 output tokens at most"
+  then: "Published as the summary that replaces older history"
+  wrong: "Only an empty summary is rejected; the finish reason is not read"

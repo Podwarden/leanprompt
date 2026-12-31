@@ -1,0 +1,1343 @@
+{
+  "v": 1,
+  "unattended": true,
+  "average_call": {
+    "prompt_tokens": 30000,
+    "output_tokens": 1200
+  },
+  "findings": [
+    {
+      "id": "f1-tool-loop-tail",
+      "rule": "LP-PC-01",
+      "file": "packages/llm/src/cache-policy.ts",
+      "line": 21,
+      "quote": "messages: \"latest-user-message\",",
+      "saves": "prefill",
+      "severity": "medium",
+      "share": 0.14,
+      "status": "frequency-unknown",
+      "confirm": "On step 2 and later of one user turn in a V2 session on an Anthropic model, compare input_tokens with cache_read_input_tokens in the response usage: input_tokens should be about the size of the earlier steps' assistant and tool-result blocks, not near zero.",
+      "reach": "Anthropic and Bedrock via @opencode-ai/llm: V2 SessionRunner, KILO_EXPERIMENTAL_NATIVE_LLM",
+      "tokens_per_1k": {
+        "uncached": 4125000,
+        "cache_write": 1650000
+      },
+      "problem": "The default cache policy puts the last cache mark on the latest user message. In a tool loop that message stays where it is while every step appends an assistant tool call and a tool result after it (role tool, so they never move the mark), and everything after the mark is sent as ordinary input on every later step.",
+      "change": "Also mark the last message of the request (the newest tool result) when it comes after the latest user message. That uses the fourth breakpoint, which the policy leaves free (it places three), and the user-message mark stays as the fallback if one step adds more than 20 blocks.",
+      "why": "Anthropic caches only the prefix up to a mark. Its usage page says input_tokens counts only the tokens after the last cache breakpoint, so the growing tail is billed at the full input rate on each step instead of the cached rate.",
+      "estimate": "about 4.1M uncached prompt tokens per 1,000 affected calls (estimate); the fix writes about 1.65M new tokens to the cache per 1,000 calls at the write price",
+      "assumptions": "6 steps per user turn, about 1,650 tokens added per step (one tool call and one tool result), so the unmarked tail averages 4,125 tokens per call; average prompt 30,000 tokens, so share 0.14; every call is a tool-loop step on the Anthropic route. Estimates, not measured.",
+      "verify": "Run a 3-step tool turn through the V2 runner against an Anthropic model: on step 3, cache_read_input_tokens should include the step 2 tool result after the fix, and input_tokens should fall to the newest tool result only."
+    }
+  ],
+  "notes": [
+    {
+      "title": "V2 compaction stores a summary cut off at 4,096 tokens as complete",
+      "file": "packages/core/src/session/compaction.ts",
+      "line": 214,
+      "quote": "if (LLMEvent.is.textDelta(event)) chunks.push(event.text)",
+      "problem": "The summary request caps output at 4,096 tokens (SUMMARY_OUTPUT_TOKENS) and the stream handler keeps only text deltas and provider errors. The finish event is never read, so a summary that stopped at the limit is published as Compaction.Ended text and replaces the older history.",
+      "change": "Read the finish reason from the stream. If it is 'length', treat the summary as failed (return false, as the code already does for an empty summary) or retry with a larger cap.",
+      "rule": "LP-GE-12",
+      "severity": "high",
+      "why": "The template ends with Next Move and Relevant Files, the sections a cut-off drops first, and the replaced history is not sent again.",
+      "verify": "With a stub stream that ends with finish reason 'length', compactAfterOverflow returns false and no Compaction.Ended event is published."
+    },
+    {
+      "title": "OpenAI Responses usage counts cache writes as ordinary input",
+      "file": "packages/llm/src/protocols/openai-responses.ts",
+      "line": 511,
+      "quote": "const nonCached = ProviderShared.subtractTokens(usage.input_tokens, cached)",
+      "problem": "mapUsage reads only input_tokens_details.cached_tokens, and the schema for input_tokens_details has no cache_write_tokens field. The OpenAI prompt caching guide says that on GPT-5.6 and later cache writes cost 1.25x the standard input rate and are reported in usage.input_tokens_details.cache_write_tokens, and its worked example computes ordinary input as input_tokens - cached_tokens - cache_write_tokens. Here the written tokens stay inside nonCachedInputTokens and cacheWriteInputTokens stays empty, so the V2 step record shows cache.write 0 and an input figure that includes the writes.",
+      "change": "Add cache_write_tokens to the schema, subtract it as well when deriving nonCachedInputTokens, and forward it as cacheWriteInputTokens. packages/llm/script/recording-cost-report.ts already reads inputDetails.cache_write_tokens.",
+      "rule": "LP-GE-11",
+      "severity": "medium",
+      "why": "A usage record that treats writes as plain input understates cost on GPT-5.6 and later, and the cached share stays invisible.",
+      "verify": "Feed usage with input_tokens 12000, cached_tokens 4000, cache_write_tokens 7000 and expect nonCachedInputTokens 1000 and cacheWriteInputTokens 7000."
+    },
+    {
+      "title": "Bedrock usage mapper treats the non-cached inputTokens as a total",
+      "file": "packages/llm/src/protocols/bedrock-converse.ts",
+      "line": 443,
+      "quote": "const nonCached = ProviderShared.subtractTokens(usage.inputTokens, cacheTotal)",
+      "problem": "The comment above mapUsage says Bedrock reports inputTokens as an inclusive total with the cache fields as subsets. The AWS prompt caching page says the opposite: with caching on, inputTokens is only the non-cached input, and the total is inputTokens + cacheReadInputTokens + cacheWriteInputTokens. The mapper subtracts the cache tokens from a number that never contained them, so nonCachedInputTokens is clamped toward 0 and inputTokens reports only the non-cached part.",
+      "change": "Derive inputTokens as the sum of the three fields and take nonCachedInputTokens straight from inputTokens, as anthropic-messages.ts already does.",
+      "rule": "LP-GE-11",
+      "severity": "medium",
+      "why": "The total and the non-cached figure are both wrong on every cached Bedrock response. No test feeds a cached usage object, and the route is not reachable from the app today (native-runtime.ts only allows openai, anthropic and opencode providers), so it matters when Bedrock is wired in.",
+      "verify": "Feed inputTokens 50, cacheReadInputTokens 20000, cacheWriteInputTokens 0: expect inputTokens 20050 and nonCachedInputTokens 50."
+    },
+    {
+      "title": "V2 step record stores cost 0 and the runner does not act on the finish reason",
+      "file": "packages/core/src/session/runner/llm.ts",
+      "line": 344,
+      "quote": "cost: 0,",
+      "problem": "SessionEvent.Step.Ended is published with cost: 0 although the tokens (input, output, reasoning, cache read, cache write) are recorded by publish-llm-event.ts. The finish reason is stored on the event but nothing in the runner reads it, so a turn that ended at the output limit is not flagged the way the V1 processor flags it (lengthWarning).",
+      "change": "Compute the cost from the model's price table (V1 getUsage does this) and warn on finish reason 'length'.",
+      "rule": "LP-GE-11",
+      "severity": "low",
+      "why": "Cost views and budgets built on V2 events read 0, and a cut-off answer looks like a normal stop.",
+      "verify": "Run one V2 turn against a priced model and compare the event's cost with tokens times the model's price."
+    },
+    {
+      "title": "Small-model helpers drop the finish reason and the usage of their calls",
+      "file": "packages/opencode/src/kilocode/session/llm.ts",
+      "line": 22,
+      "quote": "Stream.map((event) => (event.type === \"text-delta\" ? event.text : \"\")),",
+      "problem": "KiloLLM.text keeps text deltas and discards everything else, including the finish event and the usage. It carries the plan handover (plan-followup.ts), commit message generation, branch names, session titles and project copy names. A reply cut at the output limit is used as if whole: the handover text is passed to the implementation session, and the usage of these calls is never recorded.",
+      "change": "Have KiloLLM.text return the finish reason and usage with the text, and let each caller reject or flag a 'length' finish.",
+      "rule": "LP-GE-12",
+      "severity": "medium",
+      "why": "The cap on these calls is large (the smaller of the model limit and 32k), so a cut-off needs a model with a small output limit; the handover is the one result that feeds another model call.",
+      "verify": "Stub a stream that finishes with 'length' and check the handover caller does not treat the text as complete."
+    },
+    {
+      "title": "Enhance Prompt replaces the user's draft with whatever text came back",
+      "file": "packages/opencode/src/kilocode/enhance-prompt.ts",
+      "line": 63,
+      "quote": "return clean(result.text)",
+      "problem": "enhancePrompt returns result.text without checking result.finishReason or an empty string, and the editor sets that text as the new draft (NewWorktreeDialog.tsx, enhancePromptResult handler). A reply that stopped at the output limit, or an empty one, replaces the draft the user wrote.",
+      "change": "Throw when finishReason is 'length' or the cleaned text is empty, so the extension takes its existing error path and keeps the draft.",
+      "rule": "LP-GE-12",
+      "severity": "medium",
+      "why": "The user's own text disappears from the box with no error.",
+      "verify": "Stub generateText to return {text: '', finishReason: 'length'} and expect an error instead of an empty draft."
+    },
+    {
+      "title": "Anthropic finish mapping treats pause_turn as a stop and context-window stops as unknown",
+      "file": "packages/llm/src/protocols/anthropic-messages.ts",
+      "line": 556,
+      "quote": "if (reason === \"end_turn\" || reason === \"stop_sequence\" || reason === \"pause_turn\") return \"stop\"",
+      "problem": "pause_turn is mapped to 'stop' and model_context_window_exceeded falls through to 'unknown'. The Anthropic stop-reason page (captured 2026-12-31) says pause_turn means a server-tool loop reached its iteration limit and the assistant content must be sent back to continue, and that model_context_window_exceeded means the response should be treated as truncated. The app sends no Anthropic server tools today, so this is latent.",
+      "change": "Map pause_turn to a continuation signal and model_context_window_exceeded to 'length'.",
+      "rule": "LP-GE-12",
+      "severity": "low",
+      "why": "A paused or truncated reply would end the turn as if finished once server tools or long contexts are used.",
+      "verify": "Parse a message_delta with stop_reason model_context_window_exceeded and expect finish reason 'length'."
+    },
+    {
+      "title": "The V2 openai-compatible route sends no cache marks to Claude models behind a router",
+      "file": "packages/llm/src/cache-policy.ts",
+      "line": 42,
+      "quote": "const RESPECTS_INLINE_HINTS = new Set([\"anthropic-messages\", \"bedrock-converse\"])",
+      "problem": "applyCachePolicy skips every route except anthropic-messages and bedrock-converse, and the openai-compatible chat protocol has no field for a mark. V2 model.ts accepts any @ai-sdk/openai-compatible provider with a URL, so a Claude model behind OpenRouter, LiteLLM or a similar host is sent with no cache_control. The V1 path does send cache_control for openaiCompatible and openrouter (provider/transform.ts applyCaching); the native route drops it.",
+      "change": "Emit cache_control on the last tool, system part and messages for compatible hosts whose model id names an Anthropic model, as applyCaching does for V1.",
+      "why": "Anthropic caches nothing without marks.",
+      "verify": "Prepare a request for an OpenAI-compatible route with an anthropic/ model id and check that cache_control appears in the body."
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "Agent loop, V1 runtime (AI SDK streamText, every provider SDK)",
+      "file": "packages/opencode/src/session/llm.ts",
+      "line": 465,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "packages/opencode/src/provider/transform.ts:412",
+        "note": "marks the first two system messages and the last two non-system messages with per-SDK option keys (anthropic, openrouter, bedrock, openaiCompatible, copilot, alibaba, openai explicit breakpoints on GPT-5.6+); the mark advances with the tail, so V1 does not have the f1 gap"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/opencode/src/session/session.ts:461",
+        "note": "reads cache read and cache write (usage fields, then provider metadata fallbacks) and subtracts both from the SDK's normalised inputTokens; each priced separately in getUsage. The AI SDK packages are not installed in the clone, so their own usage normalisation was not read",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/opencode/src/session/session.ts:471",
+        "note": "tokens.cache.read and tokens.cache.write stored per step"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/opencode/src/session/processor.ts:740",
+        "note": "finish reason stored and a length stop produces a visible warning (kilocode/session/processor.ts lengthWarning); skipped for summary messages"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/opencode/src/session/retry.ts:31",
+        "note": "identical request retried on 429/5xx/network patterns, at most 5 times with backoff and retry-after; non-retryable 4xx are not retried"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/opencode/src/session/llm.ts:501",
+        "note": "smaller of the model output limit and 32k is sent (transform.ts maxOutputTokens); first-party Claude routes get the full model limit (kilocode/session/llm.ts outputTokens)"
+      }
+    },
+    {
+      "binding": "Agent loop, V1 experimental native runtime (KILO_EXPERIMENTAL_NATIVE_LLM) over @opencode-ai/llm",
+      "file": "packages/opencode/src/session/llm/native-runtime.ts",
+      "line": 91,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "packages/llm/src/cache-policy.ts:21",
+        "note": "only the three auto marks are sent: the V1 per-message marks travel as Message.native.providerOptions (native-request.ts) and no protocol reads them, so the tool-loop tail is unmarked",
+        "finding": "f1-tool-loop-tail"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/opencode/src/session/llm/ai-sdk.ts:67",
+        "note": "native events reach the same getUsage, which subtracts cache read and write from an inclusive input figure; the Anthropic mapper sums the three fields, so it is consistent",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "packages/llm/src/protocols/openai-responses.ts:511",
+        "note": "the Anthropic route forwards read and write; the OpenAI Responses route drops cache_write_tokens",
+        "note_ref": "OpenAI Responses usage counts cache writes as ordinary input"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/opencode/src/session/processor.ts:740",
+        "note": "the same processor handles native events; the length warning applies"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/llm/src/route/executor.ts:36",
+        "note": "executor retries 429/503/504/529 and 5xx at most MAX_RETRIES (2) times, nested inside the processor policy (5): bounded"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/opencode/src/session/llm/native-request.ts:140",
+        "note": "V1's capped value is passed through as max_tokens / max_output_tokens"
+      }
+    },
+    {
+      "binding": "Agent loop, V2 SessionRunner over @opencode-ai/llm (anthropic, openai responses, openai-compatible chat)",
+      "file": "packages/core/src/session/runner/llm.ts",
+      "line": 245,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "packages/llm/src/cache-policy.ts:21",
+        "note": "the request sets no cache field, so 'auto' applies: last tool, last system part, latest user message; tool results are role 'tool' and never move the mark",
+        "finding": "f1-tool-loop-tail"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/core/src/session/runner/publish-llm-event.ts:23",
+        "note": "input = non-cached, cache read and cache write kept as separate fields, so the three add up to the whole input on Anthropic",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/core/src/session/runner/publish-llm-event.ts:21",
+        "note": "cache read and write stored as their own fields when the protocol mapper supplies them (mapper gaps are in the OpenAI Responses and Bedrock rows)"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/core/src/session/runner/llm.ts:344",
+        "note": "finish reason is stored on Step.Ended but nothing reads it",
+        "note_ref": "V2 step record stores cost 0 and the runner does not act on the finish reason"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/llm/src/route/executor.ts:353",
+        "note": "retried only by the executor, at most MAX_RETRIES; the runner header lists 'Bound provider retries' as an open TODO and adds none"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/anthropic-messages.ts:543",
+        "note": "the request sets no generation.maxTokens: Anthropic gets the model's full output limit; OpenAI routes send no cap and use the provider default"
+      }
+    },
+    {
+      "binding": "V2 compaction summary call",
+      "file": "packages/core/src/session/compaction.ts",
+      "line": 208,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "packages/core/src/session/compaction.ts:206",
+        "note": "one-shot request from one user message and no system part; correct not to mark a prompt that is not read again"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "packages/core/src/session/compaction.ts:214",
+        "note": "usage of the summary call is not recorded (only text and provider errors are read)",
+        "fact": "anthropic-prompt-caching",
+        "note_ref": "V2 compaction stores a summary cut off at 4,096 tokens as complete"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "packages/core/src/session/compaction.ts:214",
+        "note": "no usage kept at all",
+        "note_ref": "V2 compaction stores a summary cut off at 4,096 tokens as complete"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/core/src/session/compaction.ts:214",
+        "note": "finish event never read; a cut-off summary is stored as complete",
+        "note_ref": "V2 compaction stores a summary cut off at 4,096 tokens as complete"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/llm/src/route/executor.ts:353",
+        "note": "executor retries only; a failed summary returns false and a later turn may try again"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/core/src/session/compaction.ts:15",
+        "note": "4,096 tokens sent as the output cap",
+        "note_ref": "V2 compaction stores a summary cut off at 4,096 tokens as complete"
+      }
+    },
+    {
+      "binding": "Protocol anthropic-messages",
+      "file": "packages/llm/src/protocols/anthropic-messages.ts",
+      "line": 543,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/anthropic-messages.ts:243",
+        "note": "emits cache_control on tools, system parts and message parts that carry a CacheHint, capped at 4 per request (ANTHROPIC_BREAKPOINT_CAP), 5m or 1h"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/anthropic-messages.ts:575",
+        "note": "input_tokens + cache_read + cache_creation summed into the inclusive total, matching the usage page's formula",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/anthropic-messages.ts:581",
+        "note": "cache read and write forwarded as separate Usage fields"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/anthropic-messages.ts:557",
+        "note": "max_tokens becomes 'length'; pause_turn and model_context_window_exceeded are not handled",
+        "note_ref": "Anthropic finish mapping treats pause_turn as a stop and context-window stops as unknown"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/llm/src/protocols/anthropic-messages.ts:779",
+        "note": "the protocol builds the body and parses the stream only; retries live in route/executor.ts (see the V2 row)"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/anthropic-messages.ts:543",
+        "note": "required field; falls back to the model's output limit, then to 4096 when no limit is known"
+      }
+    },
+    {
+      "binding": "Protocol openai-responses",
+      "file": "packages/llm/src/protocols/openai-responses.ts",
+      "line": 493,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/llm/src/protocols/openai-responses.ts:470",
+        "note": "OpenAI caches implicitly; only prompt_cache_key is sent. The optional GPT-5.6+ explicit breakpoints are not sent on this route",
+        "fact": "openai-prompt-caching"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/openai-responses.ts:511",
+        "note": "input_tokens is the inclusive total and cached_tokens a subset, so totals are right; cache writes are not separated",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "packages/llm/src/protocols/openai-responses.ts:511",
+        "note": "cache_write_tokens is reported on GPT-5.6+ and never read",
+        "note_ref": "OpenAI Responses usage counts cache writes as ordinary input"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/openai-responses.ts:526",
+        "note": "incomplete_details.reason max_output_tokens becomes 'length'"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/llm/src/protocols/openai-responses.ts:523",
+        "note": "protocol only; the executor retries (see the V2 row)"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "packages/llm/src/protocols/openai-responses.ts:493",
+        "note": "sent only when a caller sets maxTokens; V2 sets none, V1 native sets the smaller of the limit and 32k"
+      }
+    },
+    {
+      "binding": "Protocol openai-chat and openai-compatible-chat (also OpenRouter, xAI, Azure chat in packages/llm)",
+      "file": "packages/llm/src/protocols/openai-chat.ts",
+      "line": 361,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "packages/llm/src/cache-policy.ts:42",
+        "note": "no mark on any chat route: correct for OpenAI-hosted models (implicit caching), missing for Claude behind a compatible host",
+        "fact": "openai-prompt-caching",
+        "note_ref": "The V2 openai-compatible route sends no cache marks to Claude models behind a router"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/openai-chat.ts:395",
+        "note": "prompt_tokens inclusive, cached_tokens a subset",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/openai-chat.ts:400",
+        "note": "cached tokens forwarded; the captured guide documents no write field for this API"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/openai-chat.ts:378",
+        "note": "finish_reason mapped, length handled"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/llm/src/protocols/openai-chat.ts:360",
+        "note": "protocol only; the executor retries (see the V2 row)"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "packages/llm/src/protocols/openai-chat.ts:361",
+        "note": "sent only when a caller sets it; V2 sets none"
+      }
+    },
+    {
+      "binding": "Protocol gemini (generateContent)",
+      "file": "packages/llm/src/protocols/gemini.ts",
+      "line": 304,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/llm/src/protocols/gemini.ts:339",
+        "note": "Gemini 2.5 and newer cache implicitly and explicit CachedContent is out of band, not used here; the capture says implicit caching is on by default on 2.5 and newer",
+        "fact": "fetch:6430e813"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/gemini.ts:342",
+        "note": "promptTokenCount treated as inclusive of cachedContentTokenCount (code comment). NOT PROOF: the captured page documents the Interactions API fields (total_input_tokens, total_cached_tokens), not usageMetadata, so this was read from the code only",
+        "fact": "fetch:6430e813"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/gemini.ts:353",
+        "note": "cached count forwarded; thoughts tokens summed into output"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/gemini.ts:360",
+        "note": "MAX_TOKENS becomes 'length'"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/llm/src/protocols/gemini.ts:360",
+        "note": "protocol only; the executor retries"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "packages/llm/src/protocols/gemini.ts:304",
+        "note": "sent only when a caller sets it. The route is not reachable from the app today (native-runtime.ts allows openai, anthropic, opencode only)"
+      }
+    },
+    {
+      "binding": "Protocol bedrock-converse",
+      "file": "packages/llm/src/protocols/bedrock-converse.ts",
+      "line": 413,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/bedrock-converse.ts:369",
+        "note": "cachePoint blocks emitted after tools, system and message parts, capped at 4",
+        "fact": "bedrock-prompt-caching"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "packages/llm/src/protocols/bedrock-converse.ts:443",
+        "note": "treats inputTokens as inclusive; the AWS page says it is the non-cached part",
+        "fact": "bedrock-usage-total-input",
+        "note_ref": "Bedrock usage mapper treats the non-cached inputTokens as a total"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/bedrock-converse.ts:449",
+        "note": "read and write fields forwarded as received"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/llm/src/protocols/bedrock-converse.ts:430",
+        "note": "max_tokens becomes 'length'"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/llm/src/protocols/bedrock-converse.ts:428",
+        "note": "protocol only; the executor retries"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "packages/llm/src/protocols/bedrock-converse.ts:413",
+        "note": "sent only when a caller sets it; route not reachable from the app today"
+      }
+    },
+    {
+      "binding": "Auto cache policy (cache-policy.ts)",
+      "file": "packages/llm/src/cache-policy.ts",
+      "line": 21,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "packages/llm/src/cache-policy.ts:21",
+        "note": "tools, system and latest user message; the package README says three of the four breakpoints",
+        "finding": "f1-tool-loop-tail"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/llm/src/cache-policy.ts:99",
+        "note": "builds request marks only; no usage"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/llm/src/cache-policy.ts:99",
+        "note": "builds request marks only"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/llm/src/cache-policy.ts:99",
+        "note": "builds request marks only"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/llm/src/cache-policy.ts:99",
+        "note": "builds request marks only"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/llm/src/cache-policy.ts:99",
+        "note": "builds request marks only"
+      }
+    },
+    {
+      "binding": "Copilot chat language model (vendored AI SDK model)",
+      "file": "packages/core/src/github-copilot/chat/openai-compatible-chat-language-model.ts",
+      "line": 203,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "packages/opencode/src/provider/transform.ts:430",
+        "note": "V1 applyCaching sets copilot_cache_control; forwarding inside the vendored message converter was not traced (inferred)"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/core/src/github-copilot/chat/openai-compatible-chat-language-model.ts:284",
+        "note": "prompt_tokens total with the cached subset passed as total and cacheRead",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "packages/core/src/github-copilot/chat/openai-compatible-chat-language-model.ts:285",
+        "note": "cacheWrite hard-coded undefined; whether Copilot reports writes is not in the fact store"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/core/src/github-copilot/chat/openai-compatible-chat-language-model.ts:276",
+        "note": "finish reason mapped and passed to the V1 processor"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/opencode/src/session/retry.ts:31",
+        "note": "V1 processor policy applies"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/core/src/github-copilot/chat/openai-compatible-chat-language-model.ts:148",
+        "note": "V1's capped value is passed"
+      }
+    },
+    {
+      "binding": "Copilot responses language model (vendored AI SDK model)",
+      "file": "packages/core/src/github-copilot/responses/openai-responses-language-model.ts",
+      "line": 396,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/provider/transform.ts:430",
+        "note": "OpenAI-family models cache implicitly",
+        "fact": "openai-prompt-caching"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/core/src/github-copilot/responses/openai-responses-language-model.ts:1330",
+        "note": "noCache = input - cached",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "packages/core/src/github-copilot/responses/openai-responses-language-model.ts:1332",
+        "note": "only cached_tokens is read; cache_write_tokens (documented for GPT-5.6+ Responses) is not; whether Copilot returns it is not established",
+        "note_ref": "OpenAI Responses usage counts cache writes as ordinary input"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/core/src/github-copilot/responses/openai-responses-language-model.ts:1264",
+        "note": "mapped"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/opencode/src/session/retry.ts:31",
+        "note": "V1 processor policy"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/core/src/github-copilot/responses/openai-responses-language-model.ts:258",
+        "note": "V1 capped value"
+      }
+    },
+    {
+      "binding": "Session title generation",
+      "file": "packages/opencode/src/session/prompt.ts",
+      "line": 368,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/session/prompt.ts:364",
+        "note": "short one-shot prompt below the provider minimum cacheable length; marks added by V1 applyCaching are inert"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "packages/opencode/src/kilocode/session/llm.ts:22",
+        "note": "only text deltas are read; usage of the call is not recorded",
+        "fact": "anthropic-prompt-caching",
+        "note_ref": "Small-model helpers drop the finish reason and the usage of their calls"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/session/prompt.ts:364",
+        "note": "no usage is recorded for this call, see the previous cell"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/opencode/src/kilocode/session/llm.ts:22",
+        "note": "the title is the first non-empty line; a cut-off is harmless here",
+        "note_ref": "Small-model helpers drop the finish reason and the usage of their calls"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/opencode/src/session/prompt.ts:368",
+        "note": "maxRetries 2, bounded"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/opencode/src/provider/transform.ts:1796",
+        "note": "default cap, the smaller of the model limit and 32k, via the V1 path"
+      }
+    },
+    {
+      "binding": "Branch name generation",
+      "file": "packages/opencode/src/kilocode/branch-name.ts",
+      "line": 106,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/kilocode/branch-name.ts:111",
+        "note": "short one-shot"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "packages/opencode/src/kilocode/session/llm.ts:22",
+        "note": "usage dropped by KiloLLM.text",
+        "fact": "anthropic-prompt-caching",
+        "note_ref": "Small-model helpers drop the finish reason and the usage of their calls"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/kilocode/branch-name.ts:111",
+        "note": "no usage recorded"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/opencode/src/kilocode/branch-name.ts:118",
+        "note": "result parsed without a finish check; the parse is the guard",
+        "note_ref": "Small-model helpers drop the finish reason and the usage of their calls"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/opencode/src/kilocode/branch-name.ts:115",
+        "note": "one retry"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/opencode/src/provider/transform.ts:1796",
+        "note": "default cap"
+      }
+    },
+    {
+      "binding": "Project copy name generation",
+      "file": "packages/opencode/src/server/routes/instance/httpapi/handlers/project-copy.ts",
+      "line": 35,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/server/routes/instance/httpapi/handlers/project-copy.ts:46",
+        "note": "short one-shot"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "packages/opencode/src/server/routes/instance/httpapi/handlers/project-copy.ts:55",
+        "note": "text deltas only; usage not recorded",
+        "fact": "anthropic-prompt-caching",
+        "note_ref": "Small-model helpers drop the finish reason and the usage of their calls"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/server/routes/instance/httpapi/handlers/project-copy.ts:46",
+        "note": "no usage recorded"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/opencode/src/server/routes/instance/httpapi/handlers/project-copy.ts:58",
+        "note": "the first three words are used; a cut-off is harmless",
+        "note_ref": "Small-model helpers drop the finish reason and the usage of their calls"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/opencode/src/server/routes/instance/httpapi/handlers/project-copy.ts:50",
+        "note": "bounded at 2"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/opencode/src/provider/transform.ts:1796",
+        "note": "default cap"
+      }
+    },
+    {
+      "binding": "Commit message generation",
+      "file": "packages/opencode/src/kilocode/commit-message/generate.ts",
+      "line": 51,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/kilocode/commit-message/generate.ts:226",
+        "note": "one-shot diff prompt, not repeated"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "packages/opencode/src/kilocode/session/llm.ts:22",
+        "note": "usage dropped by KiloLLM.text",
+        "fact": "anthropic-prompt-caching",
+        "note_ref": "Small-model helpers drop the finish reason and the usage of their calls"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/kilocode/commit-message/generate.ts:226",
+        "note": "no usage recorded"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/opencode/src/kilocode/commit-message/generate.ts:241",
+        "note": "a cut-off message is returned to the editor as complete",
+        "note_ref": "Small-model helpers drop the finish reason and the usage of their calls"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/opencode/src/kilocode/commit-message/generate.ts:235",
+        "note": "bounded at 3 inside a 30 second abort"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/opencode/src/provider/transform.ts:1796",
+        "note": "default cap; diffs are cut at MAX_DIFF_LENGTH 4000 characters per file (git-context.ts)"
+      }
+    },
+    {
+      "binding": "Plan handover summary",
+      "file": "packages/opencode/src/kilocode/plan-followup.ts",
+      "line": 55,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/kilocode/plan-followup.ts:75",
+        "note": "one-shot summary of a finished planning session"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "packages/opencode/src/kilocode/session/llm.ts:22",
+        "note": "usage dropped by KiloLLM.text",
+        "fact": "anthropic-prompt-caching",
+        "note_ref": "Small-model helpers drop the finish reason and the usage of their calls"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/kilocode/plan-followup.ts:75",
+        "note": "no usage recorded"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/opencode/src/kilocode/plan-followup.ts:55",
+        "note": "the handover text goes to the implementation session without a finish check",
+        "note_ref": "Small-model helpers drop the finish reason and the usage of their calls"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/opencode/src/session/retry.ts:31",
+        "note": "V1 policy and AI SDK bounded retries"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/opencode/src/provider/transform.ts:1796",
+        "note": "default cap"
+      }
+    },
+    {
+      "binding": "Agent configuration generation (Agent.generate, generateObject/streamObject)",
+      "file": "packages/opencode/src/agent/agent.ts",
+      "line": 594,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/agent/agent.ts:543",
+        "note": "one-shot request; no marks sent"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "packages/opencode/src/agent/agent.ts:594",
+        "note": "only the object is kept and usage discarded (user-triggered, rare)",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/agent/agent.ts:543",
+        "note": "no usage kept"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/opencode/src/agent/agent.ts:594",
+        "note": "a cut-off object fails schema validation inside generateObject, which is the guard"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/opencode/src/agent/agent.ts:594",
+        "note": "AI SDK default maxRetries; no extra loop"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "packages/opencode/src/agent/agent.ts:551",
+        "note": "no maxOutputTokens set; the provider default applies"
+      }
+    },
+    {
+      "binding": "Enhance Prompt (generateText)",
+      "file": "packages/opencode/src/kilocode/enhance-prompt.ts",
+      "line": 47,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/kilocode/enhance-prompt.ts:55",
+        "note": "short one-shot below the minimum cacheable length"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "packages/opencode/src/kilocode/enhance-prompt.ts:63",
+        "note": "only the text is returned; usage discarded",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/kilocode/enhance-prompt.ts:55",
+        "note": "no usage kept"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/opencode/src/kilocode/enhance-prompt.ts:63",
+        "note": "finish reason and empty text unchecked; the result replaces the draft",
+        "note_ref": "Enhance Prompt replaces the user's draft with whatever text came back"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/opencode/src/kilocode/enhance-prompt.ts:54",
+        "note": "AI SDK retries bounded at 3"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "packages/opencode/src/kilocode/enhance-prompt.ts:54",
+        "note": "no maxOutputTokens; the provider default applies",
+        "note_ref": "Enhance Prompt replaces the user's draft with whatever text came back"
+      }
+    },
+    {
+      "binding": "Memory consolidation (generateText/streamText)",
+      "file": "packages/opencode/src/kilocode/memory/ports.ts",
+      "line": 197,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/kilocode/memory/ports.ts:197",
+        "note": "background one-shot with a changing prompt; no marks"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/opencode/src/kilocode/memory/ports.ts:209",
+        "note": "usage collected on the streaming OpenAI branch; the generateText branch returns usage in its result",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/kilocode/memory/ports.ts:197",
+        "note": "usage is handed to the memory package as one object; not inspected further"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/opencode/src/kilocode/memory/ports.ts:212",
+        "note": "finish reason not read; the package's JSON parser and a 64KB guard are the documented guards (comment in modelOptions)"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/opencode/src/kilocode/memory/ports.ts:197",
+        "note": "one retry inside a timeout race"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "packages/opencode/src/kilocode/memory/ports.ts:231",
+        "note": "deliberately uncapped; the comment says some backends reject explicit caps"
+      }
+    },
+    {
+      "binding": "Roll call model probe (CLI)",
+      "file": "packages/opencode/src/kilocode/cli/cmd/roll-call.ts",
+      "line": 328,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/kilocode/cli/cmd/roll-call.ts:328",
+        "note": "connectivity probe with a one-word prompt"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/kilocode/cli/cmd/roll-call.ts:342",
+        "note": "diagnostic command; no spend meter"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/kilocode/cli/cmd/roll-call.ts:342",
+        "note": "diagnostic command"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/opencode/src/kilocode/cli/cmd/roll-call.ts:342",
+        "note": "only reachability is reported"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/opencode/src/kilocode/cli/cmd/roll-call.ts:331",
+        "note": "AI SDK default retries inside a 25 second timeout per model"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/opencode/src/kilocode/cli/cmd/roll-call.ts:332",
+        "note": "the model's full output cap is sent for a 'Hello' prompt; harmless for a short answer"
+      }
+    },
+    {
+      "binding": "Image generation proxy (kilo-gateway)",
+      "file": "packages/kilo-gateway/src/server/routes.ts",
+      "line": 423,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/kilo-gateway/src/server/routes.ts:427",
+        "note": "pass-through of a caller body for image generation"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/kilo-gateway/src/server/routes.ts:341",
+        "note": "pass-through; no meter here"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/kilo-gateway/src/server/routes.ts:341",
+        "note": "pass-through"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/kilo-gateway/src/server/routes.ts:341",
+        "note": "pass-through"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/kilo-gateway/src/server/routes.ts:423",
+        "note": "single fetch, no retry"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/kilo-gateway/src/server/routes.ts:427",
+        "note": "the caller controls the body"
+      }
+    },
+    {
+      "binding": "Embeddings: OpenAI",
+      "file": "packages/kilo-indexing/src/indexing/embedders/openai.ts",
+      "line": 71,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openai.ts:71",
+        "note": "embeddings endpoint: no prompt cache"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openai.ts:71",
+        "note": "embedding usage has no cached share"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openai.ts:71",
+        "note": "no cache fields on embeddings"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openai.ts:71",
+        "note": "no generation, so no finish reason"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openai.ts:71",
+        "note": "retried on 429 only, at most MAX_BATCH_RETRIES (3) with doubling delay (constants/index.ts); SDK-level retries under the OpenAI client were not read (package not installed)"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openai.ts:71",
+        "note": "no output tokens; input items are capped at MAX_ITEM_TOKENS 8191"
+      }
+    },
+    {
+      "binding": "Embeddings: OpenAI-compatible",
+      "file": "packages/kilo-indexing/src/indexing/embedders/openai-compatible.ts",
+      "line": 339,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openai-compatible.ts:339",
+        "note": "embeddings endpoint: no prompt cache"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openai-compatible.ts:339",
+        "note": "embedding usage has no cached share"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openai-compatible.ts:339",
+        "note": "no cache fields on embeddings"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openai-compatible.ts:339",
+        "note": "no generation, so no finish reason"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openai-compatible.ts:339",
+        "note": "retried on 429 only, at most MAX_BATCH_RETRIES (3) with doubling delay (constants/index.ts); SDK-level retries under the OpenAI client were not read (package not installed)"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openai-compatible.ts:339",
+        "note": "no output tokens; input items are capped at MAX_ITEM_TOKENS 8191"
+      }
+    },
+    {
+      "binding": "Embeddings: OpenRouter",
+      "file": "packages/kilo-indexing/src/indexing/embedders/openrouter.ts",
+      "line": 136,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openrouter.ts:136",
+        "note": "embeddings endpoint: no prompt cache"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openrouter.ts:136",
+        "note": "embedding usage has no cached share"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openrouter.ts:136",
+        "note": "no cache fields on embeddings"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openrouter.ts:136",
+        "note": "no generation, so no finish reason"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openrouter.ts:136",
+        "note": "retried on 429 only, at most MAX_BATCH_RETRIES (3) with doubling delay (constants/index.ts); SDK-level retries under the OpenAI client were not read (package not installed)"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/openrouter.ts:136",
+        "note": "no output tokens; input items are capped at MAX_ITEM_TOKENS 8191"
+      }
+    },
+    {
+      "binding": "Embeddings: Voyage",
+      "file": "packages/kilo-indexing/src/indexing/embedders/voyage.ts",
+      "line": 97,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/voyage.ts:97",
+        "note": "embeddings endpoint: no prompt cache"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/voyage.ts:97",
+        "note": "embedding usage has no cached share"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/voyage.ts:97",
+        "note": "no cache fields on embeddings"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/voyage.ts:97",
+        "note": "no generation, so no finish reason"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/kilo-indexing/src/indexing/embedders/voyage.ts:97",
+        "note": "retried on 429 only, at most MAX_BATCH_RETRIES (3) with doubling delay (constants/index.ts); SDK-level retries under the OpenAI client were not read (package not installed)"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/voyage.ts:97",
+        "note": "no output tokens; input items are capped at MAX_ITEM_TOKENS 8191"
+      }
+    },
+    {
+      "binding": "Embeddings: Bedrock",
+      "file": "packages/kilo-indexing/src/indexing/embedders/bedrock.ts",
+      "line": 83,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/bedrock.ts:83",
+        "note": "embeddings endpoint: no prompt cache"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/bedrock.ts:83",
+        "note": "embedding usage has no cached share"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/bedrock.ts:83",
+        "note": "no cache fields on embeddings"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/bedrock.ts:83",
+        "note": "no generation, so no finish reason"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/kilo-indexing/src/indexing/embedders/bedrock.ts:83",
+        "note": "retried on 429 only, at most MAX_BATCH_RETRIES (3) with doubling delay (constants/index.ts); SDK-level retries under the OpenAI client were not read (package not installed)"
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/kilo-indexing/src/indexing/embedders/bedrock.ts:83",
+        "note": "no output tokens; input items are capped at MAX_ITEM_TOKENS 8191"
+      }
+    },
+    {
+      "binding": "Embeddings: Gemini",
+      "file": "packages/kilo-indexing/src/indexing/embedders/gemini.ts",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "thin wrapper over the openai-compatible embedder or a plain embeddings call; no chat request, no cache or stop reason to check"
+    },
+    {
+      "binding": "Embeddings: Mistral",
+      "file": "packages/kilo-indexing/src/indexing/embedders/mistral.ts",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "thin wrapper over the openai-compatible embedder or a plain embeddings call; no chat request, no cache or stop reason to check"
+    },
+    {
+      "binding": "Embeddings: Ollama",
+      "file": "packages/kilo-indexing/src/indexing/embedders/ollama.ts",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "thin wrapper over the openai-compatible embedder or a plain embeddings call; no chat request, no cache or stop reason to check"
+    },
+    {
+      "binding": "Embeddings: Kilo gateway",
+      "file": "packages/kilo-indexing/src/indexing/embedders/kilo.ts",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "thin wrapper over the openai-compatible embedder or a plain embeddings call; no chat request, no cache or stop reason to check"
+    },
+    {
+      "binding": "Embeddings: Vercel AI Gateway",
+      "file": "packages/kilo-indexing/src/indexing/embedders/vercel-ai-gateway.ts",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "thin wrapper over the openai-compatible embedder or a plain embeddings call; no chat request, no cache or stop reason to check"
+    },
+    {
+      "binding": "LLM.generateObject (forced-tool structured output in @opencode-ai/llm)",
+      "file": "packages/llm/src/llm.ts",
+      "line": 110,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "exported helper with no caller in app code; only packages/llm/example/tutorial.ts and tests use it"
+    },
+    {
+      "binding": "Managed embeddings call in indexing.ts",
+      "file": "packages/opencode/src/kilocode/indexing.ts",
+      "line": 488,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "embeddings request to the Kilo managed endpoint; no chat request, no cache or stop reason"
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "f1-tool-loop-tail",
+      "terms": "cache breakpoint,prompt caching,cache_control,latest-user-message,cache policy tool loop",
+      "files": [
+        "packages/llm/src/cache-policy.ts",
+        "packages/core/src/session/runner/llm.ts",
+        "packages/llm/src/protocols/anthropic-messages.ts"
+      ],
+      "before": null,
+      "matches": [
+        "discussion#2416",
+        "discussion#5246",
+        "pr#16820",
+        "pr#16889",
+        "pr#16885"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 332, prs 1500, discussions 500, commits 300, capped=True"
+    },
+    {
+      "finding": "F2",
+      "terms": "bedrock usage,cacheReadInputTokens,bedrock converse tokens,bedrock cache tokens",
+      "files": [
+        "packages/llm/src/protocols/bedrock-converse.ts"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [],
+      "coverage": "issues 332, prs 1500, discussions 500, commits 300, capped=True"
+    },
+    {
+      "finding": "N1",
+      "terms": "enhance prompt,enhance-prompt truncated,enhance prompt empty",
+      "files": [
+        "packages/opencode/src/kilocode/enhance-prompt.ts"
+      ],
+      "before": null,
+      "matches": [
+        "pr#15085",
+        "pr#15084",
+        "issue#17513",
+        "pr#17287",
+        "issue#14389",
+        "issue#14417"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 332, prs 1500, discussions 500, commits 300, capped=True"
+    },
+    {
+      "finding": "N2",
+      "terms": "v2 session cost,step ended cost 0,finish reason length",
+      "files": [
+        "packages/core/src/session/runner/llm.ts",
+        "packages/core/src/session/runner/publish-llm-event.ts"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [],
+      "coverage": "issues 332, prs 1500, discussions 500, commits 300, capped=True"
+    },
+    {
+      "finding": "N-compaction",
+      "terms": "compaction summary truncated,compaction cut off,summary output limit,SUMMARY_OUTPUT_TOKENS,v2 compaction",
+      "files": [
+        "packages/core/src/session/compaction.ts"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [],
+      "coverage": "issues 332, prs 1500, discussions 500, commits 300, capped=True"
+    },
+    {
+      "finding": "N-openai-cache-write",
+      "terms": "cache_write_tokens,cache write tokens,gpt-5.6 cache,openai cache write cost,cacheWriteInputTokens",
+      "files": [
+        "packages/llm/src/protocols/openai-responses.ts",
+        "packages/llm/src/protocols/openai-chat.ts"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [],
+      "coverage": "issues 332, prs 1500, discussions 500, commits 300, capped=True"
+    },
+    {
+      "finding": "N-bedrock-usage",
+      "terms": "bedrock inputTokens,bedrock cache usage,nonCachedInputTokens",
+      "files": [
+        "packages/llm/src/protocols/bedrock-converse.ts"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [],
+      "coverage": "issues 332, prs 1500, discussions 500, commits 300, capped=True"
+    },
+    {
+      "finding": "N-v2-cost",
+      "terms": "v2 session cost,session cost 0,step ended cost",
+      "files": [
+        "packages/core/src/session/runner/llm.ts"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [],
+      "coverage": "issues 332, prs 1500, discussions 500, commits 300, capped=True"
+    }
+  ]
+}
