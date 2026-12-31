@@ -1,0 +1,1143 @@
+{
+  "v": 1,
+  "unattended": true,
+  "average_call": {
+    "prompt_tokens": 12000,
+    "output_tokens": 600
+  },
+  "findings": [
+    {
+      "id": "truncated-reply-retry",
+      "rule": "LP-GE-05",
+      "file": "core/agent_runtime/runner.py",
+      "line": 987,
+      "saves": "generation",
+      "severity": "high",
+      "share": 0.027,
+      "tokens_per_1k": {
+        "output": 16400
+      },
+      "status": "frequency-unknown",
+      "confirm": "how often finish_reason is 'length' with no visible text, from the finish_reason field of the LLM log records (core/observability/records.py:194)",
+      "quote": "if response.finish_reason != \"error\" and is_blank_text(clean):",
+      "problem": "When a reply is cut off by the output limit and carries no visible text (a write_file call that ran past the cap, or reasoning that used the whole cap), the runner ignores the tool calls, counts it as an empty reply and sends the same request again with the same max_tokens. If that is blank too, it asks once more without tools. The nameless-call branch (runner.py:786-795, test at tests/test_session_transcript.py:623) and a reply with text (LENGTH_RECOVERY_PROMPT) both tell the model about the cut-off; a named call or a reasoning-only reply gets neither.",
+      "change": "On finish_reason 'length' with no text, do not take the empty-reply retry: add a short note to the model that its reply hit the output limit and to work in smaller steps (as the other two branches do), or retry once with a larger max_tokens.",
+      "why": "The unchanged retry spends up to a full output cap again (8192 tokens by default) on a request that will most likely be cut off at the same place, and the later tool-free finalization drops the work the model was doing.",
+      "estimate": "about 16,000 output tokens per 1,000 calls (estimate)",
+      "assumptions": "2 in 1,000 calls end this way; one unchanged retry of 8192 output tokens each; average output 600 tokens per call, so about 2.7% of output; the prompt is mostly read from the cache on the retry. Provider behaviour on a cut-off tool call is inferred, not read.",
+      "verify": "Feed the runner LLMResponse(content='', tool_calls=[a named write_file call], finish_reason='length'): today the second request equals the first; after the change it carries a note or a larger max_tokens."
+    },
+    {
+      "id": "oneshot-cache-write",
+      "rule": "LP-PC-01",
+      "file": "core/providers/anthropic.py",
+      "line": 534,
+      "saves": "prefill",
+      "severity": "low",
+      "share": 0.001,
+      "tokens_per_1k": {
+        "uncached": 0,
+        "cache_write": 40000
+      },
+      "status": "size-unknown",
+      "confirm": "usage of one indexer or memory-summary call on an Anthropic model: cache_creation_input_tokens above 0 and no cache_read_input_tokens on any later call",
+      "quote": "new_msgs[idx] = cls._place_cache_control(new_msgs[idx], marker)",
+      "problem": "On every call the Anthropic adapter puts a cache mark on the newest message, and chat() has no way to switch it off. For one-shot calls (the code indexer's per-file calls, the memory agent's one summary per written file) no later request shares that prefix, so the write is never read. The indexer's relationship prompt also puts the per-file block before the shared target structure.",
+      "change": "Let one-shot callers pass supports_caching=False through chat_with_retry, and in the relationship prompt put the target structure before the per-file block.",
+      "why": "A 5-minute cache write costs 1.25 times the input price (checked on 2026-12-30, page line 426), and a prefix that is never read back only pays that premium.",
+      "estimate": "about 40,000 prompt tokens per 1,000 calls written to a cache nobody reads (estimate)",
+      "assumptions": "an Anthropic target; 2% of calls are one-shot calls of about 2,000 tokens each above the model's minimum cacheable length; premium 0.25 of that.",
+      "verify": "After the change a one-shot call's usage shows cache_creation_input_tokens of 0."
+    },
+    {
+      "id": "finalize-no-tools",
+      "rule": "LP-PC-04",
+      "file": "core/agent_runtime/runner.py",
+      "line": 1361,
+      "saves": "prefill",
+      "severity": "low",
+      "share": 0.005,
+      "tokens_per_1k": {
+        "uncached": 60000
+      },
+      "status": "frequency-unknown",
+      "confirm": "how often the log shows 'attempting finalization' or the budget wrap-up",
+      "quote": "kwargs = self._build_request_kwargs(spec, retry_messages, tools=None)",
+      "problem": "The empty-reply finalization retry and the token-budget wrap-up send tools=None. On Anthropic the tool list is the first part of the cached prefix and changing it invalidates the whole cache, so the whole history is billed uncached. The compaction summarizer in the same file keeps the tool schemas for exactly this reason (runner.py:2343-2349).",
+      "change": "Keep the tool list in these two requests and add tool_choice none, or accept the cache miss knowingly.",
+      "why": "Page line 716: modifying tool definitions invalidates the entire cache (checked 2026-12-30). A 30,000-token history is then billed at full price instead of the cached price.",
+      "estimate": "about 60,000 uncached prompt tokens per 1,000 calls (estimate)",
+      "assumptions": "2 in 1,000 calls take one of the two paths; 30,000 prompt tokens each; an Anthropic target.",
+      "verify": "The usage of the finalization call shows cache_read_input_tokens above 0."
+    },
+    {
+      "id": "indexer-retry-stack",
+      "rule": "LP-GE-05",
+      "file": "tools/code_indexer.py",
+      "line": 350,
+      "saves": "generation",
+      "severity": "medium",
+      "share": 0,
+      "status": "frequency-unknown",
+      "confirm": "the indexer log: repeated 'LLM call attempt 2/3' lines after one error",
+      "quote": "retry_mode=\"persistent\",",
+      "problem": "_call_llm wraps chat_with_retry(retry_mode='persistent') in its own 3-attempt loop. A non-transient error (a rejected request) returns from the inner loop at once and is then sent two more times by the outer loop; a transient error can be sent up to 10 identical times per outer attempt.",
+      "change": "Use one retry layer: drop the outer loop, or call chat_with_retry in standard mode.",
+      "why": "Stacked retry layers resend identical requests; each failing file keeps the run waiting while it does.",
+      "estimate": "costs calls and time, not billed tokens, when the provider rejects the request (estimate)",
+      "assumptions": "rejected requests are not billed; a timeout mid-generation may be.",
+      "verify": "With a stub provider that always returns a 400, the number of requests per _call_llm falls from 3 to 1."
+    }
+  ],
+  "notes": [
+    {
+      "title": "The built-in default model gpt-4o-mini shuts down on 14 January 2027",
+      "rule": "LP-GE-13",
+      "severity": "medium",
+      "file": "core/config.py",
+      "line": 103,
+      "quote": "model: str = \"openai/gpt-4o-mini\"",
+      "problem": "AgentDefaults.model, the model a configuration without a model falls back to, is openai/gpt-4o-mini. OpenAI's deprecations page, checked on 2026-12-30, lists gpt-4o-mini as Deprecated with shutdown date Jan 14, 2027 and gpt-6-luna as the replacement (gpt-6-luna has no deprecation row on the same page).",
+      "change": "Change the default to a model the page lists as active, or require a model to be chosen; the price row at core/providers/catalog.py:177 can stay as a metadata entry.",
+      "why": "After the shutdown date every request from a default configuration fails.",
+      "verify": "A fresh configuration with no model set sends a model id the deprecations page does not list as deprecated."
+    },
+    {
+      "title": "The mcp-builder evaluation script defaults to a model Anthropic retired in February 2026",
+      "rule": "LP-GE-13",
+      "severity": "high",
+      "file": "core/skills/builtin/mcp-builder/scripts/evaluation.py",
+      "line": 237,
+      "quote": "model: str = \"claude-3-7-sonnet-20250219\",",
+      "problem": "run_evaluation and the -m option default to claude-3-7-sonnet-20250219 (evaluation.py:237, 355-356), and reference/evaluation.md:488 documents the same default. Anthropic's model deprecations page, checked on 2026-12-30, lists it as Retired, shutdown February 19, 2026. The script is vendored from Anthropic's skills repository.",
+      "change": "Change the default and the documented default to a model the page lists as active, for example claude-sonnet-5-5.",
+      "why": "Running the script without -m fails on its first request.",
+      "verify": "python evaluation.py with no -m reaches the first tool call."
+    },
+    {
+      "title": "The code indexer sends 1000/1500/2000 output tokens, not the 4000 its config sets",
+      "rule": "LP-GE-17",
+      "severity": "medium",
+      "file": "tools/code_indexer.py",
+      "line": 723,
+      "quote": "llm_response = await self._call_llm(analysis_prompt, max_tokens=1000)",
+      "problem": "tools/indexer_config.yaml:68 and the workflow's fallback config (workflows/codebase_index_workflow.py:327) set llm.max_tokens to 4000, and code_indexer.py:167 reads it. Every call passes its own value (2000 pre-filter, 1000 per-file analysis, 1500 relationships: lines 566, 723, 815), so the configured 4000 is never sent. The same file also ignores llm.model_provider for the request.",
+      "change": "Pass max_tokens=None from the three callers so llm.max_tokens applies, or make the per-call values minimums of the configured cap.",
+      "why": "On a reasoning model the output cap has to cover reasoning tokens as well (inferred), so 1000 can leave nothing for the JSON; the owner's setting cannot fix it.",
+      "verify": "A request log from an indexing run shows max_tokens 4000 (or max_output_tokens 4000) on all three call kinds."
+    },
+    {
+      "title": "The code indexer never reads the finish reason, so a cut-off reply becomes a failure placeholder",
+      "rule": "LP-GE-12",
+      "severity": "medium",
+      "file": "tools/code_indexer.py",
+      "line": 357,
+      "quote": "content = response.content or \"\"",
+      "problem": "_call_llm checks finish_reason only for 'error' and returns the text. A reply cut off at 1000, 1500 or 2000 tokens is parsed by the greedy regex and json.loads; on failure analyze_file_content stores 'File analysis failed - JSON parsing error' as the file's summary and caches it (code_indexer.py:736, 752), and find_relationships returns no relationships (code_indexer.py:850). When every attempt fails, _call_llm returns the text 'Error in LLM analysis: ...' as if it were an answer (code_indexer.py:371).",
+      "change": "Return the finish reason with the text; on 'length' retry once with a larger cap, and fail the file visibly instead of storing a placeholder summary.",
+      "why": "A cut-off or failed answer ends up in the index as data, and later stages use it without knowing.",
+      "verify": "A stub provider that returns finish_reason 'length' leads to one larger request or an error entry marked as failed, not a normal-looking summary."
+    },
+    {
+      "title": "The LLM Ops cost summary prices cached prompt tokens at the full input rate",
+      "rule": "LP-GE-11",
+      "severity": "low",
+      "file": "core/observability/llmops.py",
+      "line": 135,
+      "quote": "cost = prompt / 1_000_000 * price_in + completion / 1_000_000 * price_out",
+      "problem": "cost = prompt / 1_000_000 * price_in + completion / 1_000_000 * price_out. prompt_tokens already contains the cached tokens (Anthropic: input + cache creation + cache read, anthropic.py:713), the record keeps cached_tokens but the cost does not use it, and the catalog's ModelInfo has only input and output prices. Cache reads are priced at 1.0x instead of 0.1x (0.05x on some models), and Anthropic cache writes (1.25x) are not recorded in the log record at all (records.py:198). OpenAI's cache_write_tokens is never read (parsing.py:168).",
+      "change": "Add cached-read and cache-write prices to ModelInfo, record cache-write tokens in LLMLogRecord, and price (prompt - cached - written) at the input rate, cached at the read rate and written at the write rate.",
+      "why": "For a cache-heavy agent loop the reported dollar figure is several times too high; this is a report only, nothing is enforced from it. Prices from the Anthropic caching page, checked on 2026-12-30 (lines 423-426).",
+      "verify": "One cached request: the summary's usd matches the provider's bill for it."
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "AnthropicProvider.chat (messages.create)",
+      "file": "core/providers/anthropic.py",
+      "line": 782,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:534",
+        "note": "cache_control ephemeral goes on the system block, the last one or two tool definitions and the newest non-system message on every call. chat() and chat_stream() have no way to turn it off (supports_caching is never passed), so a one-shot call also writes a cache entry nothing reads.",
+        "finding": "oneshot-cache-write"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:713",
+        "note": "prompt_tokens = input_tokens + cache_creation + cache_read, the total the page gives (line 741: total_input_tokens = cache_read + cache_creation + input).",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:725",
+        "note": "Cache reads go to usage['cached_tokens']; cache_creation_input_tokens and cache_read_input_tokens are also kept in the usage dict (anthropic.py:719-722). The log record and UsageInfo keep only cached_tokens, so cache writes are lost downstream.",
+        "note_ref": "The LLM Ops cost summary prices cached prompt tokens at the full input rate"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:702",
+        "note": "max_tokens maps to 'length'. The agent runner acts on it (runner.py:1018); one-shot callers (code indexer, memory summary) do not.",
+        "note_ref": "The code indexer never reads the finish reason, so a cut-off reply becomes a failure placeholder"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "core/providers/base.py:932",
+        "note": "Identical request is resent on transient errors only: 3 retries after 1, 2, 4 s in standard mode (base.py:155); persistent mode stops after 10 identical errors (base.py:157). SDK retries are off (anthropic.py:118), so no stacking inside the adapter."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:574",
+        "note": "The caller's max_tokens is sent (floor 1). With thinking enabled the cap is raised to budget + 4096 (anthropic.py:603), so a 1000-token caller gets more room on that path."
+      }
+    },
+    {
+      "binding": "AnthropicProvider.chat_stream (messages.stream)",
+      "file": "core/providers/anthropic.py",
+      "line": 832,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:534",
+        "note": "cache_control ephemeral goes on the system block, the last one or two tool definitions and the newest non-system message on every call. chat() and chat_stream() have no way to turn it off (supports_caching is never passed), so a one-shot call also writes a cache entry nothing reads.",
+        "finding": "oneshot-cache-write"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:713",
+        "note": "prompt_tokens = input_tokens + cache_creation + cache_read, the total the page gives (line 741: total_input_tokens = cache_read + cache_creation + input).",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:725",
+        "note": "Cache reads go to usage['cached_tokens']; cache_creation_input_tokens and cache_read_input_tokens are also kept in the usage dict (anthropic.py:719-722). The log record and UsageInfo keep only cached_tokens, so cache writes are lost downstream.",
+        "note_ref": "The LLM Ops cost summary prices cached prompt tokens at the full input rate"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:702",
+        "note": "max_tokens maps to 'length'. The agent runner acts on it (runner.py:1018); one-shot callers (code indexer, memory summary) do not.",
+        "note_ref": "The code indexer never reads the finish reason, so a cut-off reply becomes a failure placeholder"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "core/providers/base.py:690",
+        "note": "Same loop. A stream that already delivered text is not retried (partial_output, base.py:690-692); an idle stall returns a timeout error that the loop retries like any transient error."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:574",
+        "note": "The caller's max_tokens is sent (floor 1). With thinking enabled the cap is raised to budget + 4096 (anthropic.py:603), so a 1000-token caller gets more room on that path."
+      }
+    },
+    {
+      "binding": "OpenAICompatProvider Responses API, non-streaming (responses.create)",
+      "file": "core/providers/openai_compat.py",
+      "line": 1251,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "core/providers/openai_compat.py:638",
+        "note": "OpenAI caches implicitly (page line 971: implicit mode, OpenAI chooses breakpoint locations); no marker is needed and none is sent. No prompt_cache_key is sent either; the page says the key only helps routing on models before GPT-5.6."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "core/providers/openai_responses/parsing.py:164",
+        "note": "prompt_tokens = input_tokens, which already contains the cached part (page line 1401: cache-hit rate = total cached tokens over total input tokens).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "core/providers/openai_responses/parsing.py:168",
+        "note": "cached_tokens is forwarded (input_tokens_details.cached_tokens). cache_write_tokens, which the page reports for cache writes (line 954), is never read, although the Anthropic adapter forwards its cache_creation_input_tokens.",
+        "note_ref": "The LLM Ops cost summary prices cached prompt tokens at the full input rate"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "core/providers/openai_responses/parsing.py:19",
+        "note": "Responses status 'incomplete' maps to 'length'; the runner acts on it (runner.py:1018)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "core/providers/base.py:932",
+        "note": "Same shared loop as the Anthropic adapter (3 retries, persistent mode capped at 10 identical errors). SDK retries are off (openai_compat.py:284). A Responses-API call that fails with 400/404/422 and a compatibility marker is resent once on Chat Completions (openai_compat.py:1259), a different endpoint, not an identical request."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "core/providers/openai_compat.py:638",
+        "note": "max_output_tokens = the caller's max_tokens. On a reasoning model the cap also has to cover reasoning tokens (inferred, not read from a fact)."
+      }
+    },
+    {
+      "binding": "OpenAICompatProvider Chat Completions, non-streaming (chat.completions.create)",
+      "file": "core/providers/openai_compat.py",
+      "line": 1278,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "core/providers/openai_compat.py:469",
+        "note": "cache_control is added only for claude models on gateways whose spec has supports_prompt_caching (system message, messages[-2], last one or two tools; openai_compat.py:335). A direct OpenAI call needs none (implicit caching)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "core/providers/openai_compat.py:795",
+        "note": "prompt_tokens as returned; for OpenAI it already contains cached tokens (page line 1401). Cached count read from prompt_tokens_details.cached_tokens, then two top-level fallbacks (openai_compat.py:811-826).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "core/providers/openai_compat.py:811",
+        "note": "Only the cache-read count is normalised into cached_tokens. A gateway that reports cache writes (a Claude model behind OpenRouter) or cache_write_tokens is not forwarded.",
+        "note_ref": "The LLM Ops cost summary prices cached prompt tokens at the full input rate"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "core/providers/openai_compat.py:873",
+        "note": "finish_reason is read from the choice and passed on; the runner acts on 'length' (runner.py:1018). A stream with no finish_reason is treated as an error (openai_compat.py:1405)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "core/providers/base.py:932",
+        "note": "Same shared loop as the Anthropic adapter (3 retries, persistent mode capped at 10 identical errors). SDK retries are off (openai_compat.py:284). A Responses-API call that fails with 400/404/422 and a compatibility marker is resent once on Chat Completions (openai_compat.py:1259), a different endpoint, not an identical request."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "core/providers/openai_compat.py:487",
+        "note": "The caller's max_tokens goes into the field the model needs (max_tokens or max_completion_tokens, chosen in model_compat)."
+      }
+    },
+    {
+      "binding": "OpenAICompatProvider Responses API, streaming (responses.create stream)",
+      "file": "core/providers/openai_compat.py",
+      "line": 1329,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "core/providers/openai_compat.py:638",
+        "note": "OpenAI caches implicitly (page line 971: implicit mode, OpenAI chooses breakpoint locations); no marker is needed and none is sent. No prompt_cache_key is sent either; the page says the key only helps routing on models before GPT-5.6."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "core/providers/openai_responses/parsing.py:164",
+        "note": "prompt_tokens = input_tokens, which already contains the cached part (page line 1401: cache-hit rate = total cached tokens over total input tokens).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "core/providers/openai_responses/parsing.py:168",
+        "note": "cached_tokens is forwarded (input_tokens_details.cached_tokens). cache_write_tokens, which the page reports for cache writes (line 954), is never read, although the Anthropic adapter forwards its cache_creation_input_tokens.",
+        "note_ref": "The LLM Ops cost summary prices cached prompt tokens at the full input rate"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "core/providers/openai_responses/parsing.py:19",
+        "note": "Responses status 'incomplete' maps to 'length'; the runner acts on it (runner.py:1018)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "core/providers/base.py:932",
+        "note": "Same shared loop as the Anthropic adapter (3 retries, persistent mode capped at 10 identical errors). SDK retries are off (openai_compat.py:284). A Responses-API call that fails with 400/404/422 and a compatibility marker is resent once on Chat Completions (openai_compat.py:1259), a different endpoint, not an identical request."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "core/providers/openai_compat.py:638",
+        "note": "max_output_tokens = the caller's max_tokens. On a reasoning model the cap also has to cover reasoning tokens (inferred, not read from a fact)."
+      }
+    },
+    {
+      "binding": "OpenAICompatProvider Chat Completions, streaming (chat.completions.create stream)",
+      "file": "core/providers/openai_compat.py",
+      "line": 1383,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "core/providers/openai_compat.py:469",
+        "note": "cache_control is added only for claude models on gateways whose spec has supports_prompt_caching (system message, messages[-2], last one or two tools; openai_compat.py:335). A direct OpenAI call needs none (implicit caching)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "core/providers/openai_compat.py:1382",
+        "note": "stream_options include_usage is set, so the last chunk carries usage; the same extraction as the non-streaming path.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "core/providers/openai_compat.py:811",
+        "note": "Only the cache-read count is normalised into cached_tokens. A gateway that reports cache writes (a Claude model behind OpenRouter) or cache_write_tokens is not forwarded.",
+        "note_ref": "The LLM Ops cost summary prices cached prompt tokens at the full input rate"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "core/providers/openai_compat.py:873",
+        "note": "finish_reason is read from the choice and passed on; the runner acts on 'length' (runner.py:1018). A stream with no finish_reason is treated as an error (openai_compat.py:1405)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "core/providers/base.py:932",
+        "note": "Same shared loop as the Anthropic adapter (3 retries, persistent mode capped at 10 identical errors). SDK retries are off (openai_compat.py:284). A Responses-API call that fails with 400/404/422 and a compatibility marker is resent once on Chat Completions (openai_compat.py:1259), a different endpoint, not an identical request."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "core/providers/openai_compat.py:487",
+        "note": "The caller's max_tokens goes into the field the model needs (max_tokens or max_completion_tokens, chosen in model_compat)."
+      }
+    },
+    {
+      "binding": "AgentRunner request loop (chat_with_retry / chat_stream_with_retry)",
+      "file": "core/agent_runtime/runner.py",
+      "line": 1311,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:534",
+        "note": "Marks come from the provider adapter; across turns the newest-message marker is read on the next turn, so a loop pays the write once and reads it after. Skill and MCP context is merged into the single system message each turn."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:609",
+        "note": "Every numeric usage key is summed over the run (_accumulate_usage), so cache keys are carried; total_tokens = prompt + completion, with prompt already containing the cached part for both providers.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:609",
+        "note": "cached_tokens and the Anthropic cache keys survive in the run usage dict; the event stream and the LLM log keep only cached_tokens (core/events/llm_events.py:113, core/observability/records.py:198).",
+        "note_ref": "The LLM Ops cost summary prices cached prompt tokens at the full input rate"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:1018",
+        "note": "'length' with visible text: up to 3 continuations with a recovery prompt (runner.py:125). 'length' with named tool calls or reasoning only and no text: the tool calls are ignored (runner.py:979), the blank reply is retried once with the same request and cap (runner.py:989), then finalized without tools.",
+        "finding": "truncated-reply-retry"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:989",
+        "note": "One unchanged retry of a blank reply, including a blank reply cut off by the output limit.",
+        "finding": "truncated-reply-retry"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "core/providers/base.py:709",
+        "note": "spec.max_tokens, else the provider's generation default (8192, core/config.py:104); session turns set none, so 8192 applies."
+      }
+    },
+    {
+      "binding": "AgentRunner finalization retry (empty reply, no tools)",
+      "file": "core/agent_runtime/runner.py",
+      "line": 1361,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:534",
+        "note": "Marks as above, but the request drops the tool list (tools=None), which on Anthropic is the first part of the cached prefix.",
+        "finding": "finalize-no-tools"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:609",
+        "note": "Every numeric usage key is summed over the run (_accumulate_usage), so cache keys are carried; total_tokens = prompt + completion, with prompt already containing the cached part for both providers.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:609",
+        "note": "cached_tokens and the Anthropic cache keys survive in the run usage dict; the event stream and the LLM log keep only cached_tokens (core/events/llm_events.py:113, core/observability/records.py:198).",
+        "note_ref": "The LLM Ops cost summary prices cached prompt tokens at the full input rate"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "core/agent_runtime/runner.py:1018",
+        "note": "The finalization reply is taken as is; a second 'length' is not handled separately.",
+        "note_ref": "The code indexer never reads the finish reason, so a cut-off reply becomes a failure placeholder"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "core/agent_runtime/runner.py:1361",
+        "note": "Runs once, with an extra user message; not an identical request."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:1225",
+        "note": "Same spec.max_tokens / provider default as the main loop."
+      }
+    },
+    {
+      "binding": "AgentRunner token-budget wrap-up (no tools)",
+      "file": "core/agent_runtime/runner.py",
+      "line": 1403,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:534",
+        "note": "As the finalization retry: tools=None changes the prefix.",
+        "finding": "finalize-no-tools"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:609",
+        "note": "Every numeric usage key is summed over the run (_accumulate_usage), so cache keys are carried; total_tokens = prompt + completion, with prompt already containing the cached part for both providers.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:609",
+        "note": "cached_tokens and the Anthropic cache keys survive in the run usage dict; the event stream and the LLM log keep only cached_tokens (core/events/llm_events.py:113, core/observability/records.py:198).",
+        "note_ref": "The LLM Ops cost summary prices cached prompt tokens at the full input rate"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "core/agent_runtime/runner.py:1416",
+        "note": "Only 'error' or blank text falls back to the fixed budget message; a cut-off wrap-up is shown as is.",
+        "note_ref": "The code indexer never reads the finish reason, so a cut-off reply becomes a failure placeholder"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "core/agent_runtime/runner.py:1403",
+        "note": "One call per budget stop."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:1225",
+        "note": "spec.max_tokens or provider default."
+      }
+    },
+    {
+      "binding": "AgentRunner compaction summarizer (_summarize)",
+      "file": "core/agent_runtime/runner.py",
+      "line": 2361,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:534",
+        "note": "Replays the routed request view with the same tool schemas and appends one instruction, so it is a prefix of the last request (runner.py:2343-2349)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:609",
+        "note": "Every numeric usage key is summed over the run (_accumulate_usage), so cache keys are carried; total_tokens = prompt + completion, with prompt already containing the cached part for both providers.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:609",
+        "note": "cached_tokens and the Anthropic cache keys survive in the run usage dict; the event stream and the LLM log keep only cached_tokens (core/events/llm_events.py:113, core/observability/records.py:198).",
+        "note_ref": "The LLM Ops cost summary prices cached prompt tokens at the full input rate"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "core/agent_runtime/runner.py:2370",
+        "note": "Only 'error' is checked; a summary cut off by the output limit would replace the old turns.",
+        "note_ref": "The code indexer never reads the finish reason, so a cut-off reply becomes a failure placeholder"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:2240",
+        "note": "A history on which summarization failed or did not shrink is not tried again until it changes (_refused_compaction)."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:1225",
+        "note": "spec.max_tokens or provider default."
+      }
+    },
+    {
+      "binding": "Session turn loop (also goal reviewer, autodream, sub-agents via build_agent_session)",
+      "file": "core/events/session.py",
+      "line": 1094,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:534",
+        "note": "Runs through AgentRunner; see that row."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:609",
+        "note": "Per-turn usage comes from the runner and goes to UsageInfo (prompt, completion, total, cached).",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "core/events/llm_events.py:113",
+        "note": "UsageInfo.cached_tokens reads cache_read_input_tokens or the OpenAI cached fields; cache writes are not carried.",
+        "note_ref": "The LLM Ops cost summary prices cached prompt tokens at the full input rate"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:1018",
+        "note": "Handled by the runner."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:989",
+        "note": "As the runner row.",
+        "finding": "truncated-reply-retry"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "core/providers/base.py:709",
+        "note": "No spec.max_tokens is set here, so the provider generation default (8192) applies."
+      }
+    },
+    {
+      "binding": "Legacy workflow agents (core/compat/agent.py: planning and analysis via attach_workflow_llm)",
+      "file": "core/compat/agent.py",
+      "line": 283,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:534",
+        "note": "Runs through AgentRunner."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:609",
+        "note": "Runner usage.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:609",
+        "note": "As the runner row."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:1018",
+        "note": "Handled by the runner."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "core/agent_runtime/runner.py:989",
+        "note": "As the runner row.",
+        "finding": "truncated-reply-retry"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "core/compat/agent.py:292",
+        "note": "spec.max_tokens = max_tokens computed from the request params."
+      }
+    },
+    {
+      "binding": "CodeIndexer._call_llm (pre-filter, per-file analysis, relationships)",
+      "file": "tools/code_indexer.py",
+      "line": 341,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:534",
+        "note": "On an Anthropic target the newest-message marker is written on every one-shot call; the relationship prompt also puts the per-file block before the shared target structure, so nothing is reused.",
+        "finding": "oneshot-cache-write"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "tools/code_indexer.py:357",
+        "note": "Usage is not read; the indexer keeps no token counter. The provider adapter logs usage to the LLM log."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "tools/code_indexer.py:357",
+        "note": "No counter of its own."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "tools/code_indexer.py:352",
+        "note": "Only 'error' is checked; a reply cut off at 1000, 1500 or 2000 tokens is parsed as if complete and, if the JSON does not parse, becomes a placeholder.",
+        "note_ref": "The code indexer never reads the finish reason, so a cut-off reply becomes a failure placeholder"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "tools/code_indexer.py:350",
+        "note": "chat_with_retry(retry_mode='persistent') sits inside a 3-attempt loop (code_indexer.py:332), so one failing request can be sent up to 3 x (up to 10 identical errors) times; a non-transient error is sent 3 times.",
+        "finding": "indexer-retry-stack"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "tools/code_indexer.py:723",
+        "note": "The configured llm.max_tokens (4000) is never sent: every caller passes its own 1000, 1500 or 2000.",
+        "note_ref": "The code indexer sends 1000/1500/2000 output tokens, not the 4000 its config sets"
+      }
+    },
+    {
+      "binding": "ConciseMemoryAgent summary call, provider branch (chat_with_retry)",
+      "file": "workflows/agents/memory_agent_concise.py",
+      "line": 1431,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "core/providers/anthropic.py:534",
+        "note": "One-shot call per written file; on an Anthropic target the marker writes an entry nothing reads.",
+        "finding": "oneshot-cache-write"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "workflows/agents/memory_agent_concise.py:1440",
+        "note": "Usage is not read here; the adapter logs it."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "workflows/agents/memory_agent_concise.py:1440",
+        "note": "No counter of its own."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "workflows/agents/memory_agent_concise.py:1438",
+        "note": "Only 'error' is checked; a summary cut off at 5000 tokens is parsed into sections as if whole.",
+        "note_ref": "The code indexer never reads the finish reason, so a cut-off reply becomes a failure placeholder"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "workflows/agents/memory_agent_concise.py:1436",
+        "note": "retry_mode='standard': the shared 3-retry loop, transient errors only."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "workflows/agents/memory_agent_concise.py:1434",
+        "note": "max_tokens=5000 is sent."
+      }
+    },
+    {
+      "binding": "ConciseMemoryAgent raw Anthropic client branch (messages.create)",
+      "file": "workflows/agents/memory_agent_concise.py",
+      "line": 1443,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Unreachable from the app: the only caller passes client_type 'provider' (workflows/code_implementation_workflow.py:834), so these legacy branches are never selected."
+    },
+    {
+      "binding": "ConciseMemoryAgent raw OpenAI client branch (chat.completions.create)",
+      "file": "workflows/agents/memory_agent_concise.py",
+      "line": 1472,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Unreachable from the app: the only caller passes client_type 'provider' (workflows/code_implementation_workflow.py:834), so these legacy branches are never selected."
+    },
+    {
+      "binding": "ConciseMemoryAgent raw Gemini client branch (generate_content)",
+      "file": "workflows/agents/memory_agent_concise.py",
+      "line": 1523,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Unreachable from the app: the only caller passes client_type 'provider' (workflows/code_implementation_workflow.py:834), so these legacy branches are never selected."
+    },
+    {
+      "binding": "Model probe (provider.chat, 16 tokens)",
+      "file": "core/application/llm_configuration_service.py",
+      "line": 573,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "core/application/llm_configuration_service.py:576",
+        "note": "A 16-token probe is below every cacheable minimum on the page (smallest 1,024 tokens, line 683)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "core/application/llm_configuration_service.py:576",
+        "note": "Usage is not read; only success or failure."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "core/application/llm_configuration_service.py:576",
+        "note": "No counter."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "core/application/llm_configuration_service.py:606",
+        "note": "Only error status is read; the probe does not use the text."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "core/application/llm_configuration_service.py:573",
+        "note": "Single call, no retry wrapper (provider.chat)."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "core/application/llm_configuration_service.py:576",
+        "note": "max_tokens = min(16, profile.max_output_tokens)."
+      }
+    },
+    {
+      "binding": "Provider verification (provider.chat_stream, 1024 tokens)",
+      "file": "core/application/provider_verification.py",
+      "line": 89,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "core/application/provider_verification.py:92",
+        "note": "Short verification prompt, one-off; no reuse expected."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "core/application/provider_verification.py:99",
+        "note": "Usage is not read."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "core/application/provider_verification.py:99",
+        "note": "No counter."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "core/application/provider_verification.py:99",
+        "note": "Only 'error' is read; the check is about reachability and reasoning support."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "core/application/provider_verification.py:89",
+        "note": "Single call, no retry wrapper."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "core/application/provider_verification.py:92",
+        "note": "max_tokens = min(1024, profile.max_output_tokens)."
+      }
+    },
+    {
+      "binding": "mcp-builder evaluation script (Anthropic client, messages.create in a tool loop)",
+      "file": "core/skills/builtin/mcp-builder/scripts/evaluation.py",
+      "line": 99,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "core/skills/builtin/mcp-builder/scripts/evaluation.py:99",
+        "note": "No cache_control: the system prompt, tool list and growing history are resent on every loop turn unmarked. Vendored from Anthropic's skills repository (THIRD_PARTY_NOTICES.md:62), a dev helper, so not raised."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "core/skills/builtin/mcp-builder/scripts/evaluation.py:99",
+        "note": "The script keeps no token counter."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "core/skills/builtin/mcp-builder/scripts/evaluation.py:99",
+        "note": "No counter."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "core/skills/builtin/mcp-builder/scripts/evaluation.py:111",
+        "note": "The loop runs while stop_reason is tool_use; a final answer cut off at max_tokens is returned as the answer."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "core/skills/builtin/mcp-builder/scripts/evaluation.py:242",
+        "note": "Anthropic() uses the SDK's default retry count; identical requests are retried on SDK-retryable errors only (inferred from SDK defaults, not read)."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "core/skills/builtin/mcp-builder/scripts/evaluation.py:101",
+        "note": "max_tokens=4096."
+      }
+    },
+    {
+      "binding": "SpeechToTextClient.transcribe (audio transcription POST)",
+      "file": "core/dictation/client.py",
+      "line": 100,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Audio transcription endpoint: no prompt, tokens, cache or stop reason; the request carries audio bytes only."
+    },
+    {
+      "binding": "Model catalog fetch (httpx GET)",
+      "file": "core/providers/catalog_service.py",
+      "line": 284,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Fetches model lists and metadata from the provider; sends no prompt."
+    },
+    {
+      "binding": "Web search tool (aiohttp)",
+      "file": "core/harness/tools/web_search.py",
+      "line": 91,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Calls a search API for the agent's tool; not an LLM request."
+    },
+    {
+      "binding": "OAuth token exchange (httpx)",
+      "file": "core/providers/oauth.py",
+      "line": 185,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Token exchange for provider sign-in; sends no prompt."
+    },
+    {
+      "binding": "SWE-bench prediction runner",
+      "file": "eval/swebench/predict.py",
+      "line": 35,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Shells out to the app's own CLI (cli.exec_cli); it makes no provider request itself, the CLI path is covered by the runner rows."
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "default-model-gpt4o-mini",
+      "terms": "gpt-4o-mini,default model,deprecated,gpt-4o,shutdown",
+      "files": [
+        "core/config.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#251",
+        "pr#50",
+        "pr#138",
+        "commit#049db664",
+        "pr#304",
+        "pr#398",
+        "issue#33",
+        "issue#54",
+        "pr#130",
+        "pr#162"
+      ],
+      "pr_file_hits": [
+        "#455",
+        "#431",
+        "#417",
+        "#374",
+        "#304",
+        "#276",
+        "#260",
+        "#251",
+        "#250",
+        "#248",
+        "#211",
+        "#396",
+        "#281"
+      ],
+      "coverage": "issues 125, prs 326, discussions 0, commits 300, capped=False"
+    },
+    {
+      "finding": "indexer-truncation",
+      "terms": "code_indexer,finish_reason,truncated,max_tokens,JSON parsing error,indexer",
+      "files": [
+        "tools/code_indexer.py",
+        "tools/indexer_config.yaml"
+      ],
+      "before": null,
+      "matches": [
+        "pr#139",
+        "pr#174",
+        "pr#156",
+        "pr#175",
+        "pr#197",
+        "issue#291",
+        "pr#392",
+        "pr#457",
+        "issue#15",
+        "pr#108"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 125, prs 326, discussions 0, commits 300, capped=False"
+    },
+    {
+      "finding": "cost-meter-cache-price",
+      "terms": "llmops,cost,cached_tokens,cache,usd,price",
+      "files": [
+        "core/observability/llmops.py",
+        "core/providers/catalog.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#332",
+        "pr#221",
+        "pr#249",
+        "commit#773437d0",
+        "pr#45",
+        "pr#27",
+        "pr#280",
+        "pr#356",
+        "pr#260",
+        "pr#248"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 125, prs 326, discussions 0, commits 300, capped=False"
+    },
+    {
+      "finding": "oneshot-cache-write",
+      "terms": "cache_control,prompt cache,ephemeral,cache write,one-shot",
+      "files": [
+        "core/providers/anthropic.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#393",
+        "pr#383",
+        "pr#356",
+        "pr#260",
+        "issue#70",
+        "pr#159",
+        "pr#280",
+        "pr#413",
+        "issue#414",
+        "pr#415"
+      ],
+      "pr_file_hits": [
+        "#443",
+        "#357",
+        "#438",
+        "#413",
+        "#381",
+        "#392"
+      ],
+      "coverage": "issues 125, prs 326, discussions 0, commits 300, capped=False"
+    },
+    {
+      "finding": "finalize-no-tools",
+      "terms": "finalization,wrap-up,tools=None,cache,empty response,token budget",
+      "files": [
+        "core/agent_runtime/runner.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#27",
+        "pr#280",
+        "pr#332",
+        "issue#435",
+        "pr#436",
+        "commit#773437d0",
+        "commit#a6d57728",
+        "commit#9ffd6701",
+        "pr#393",
+        "pr#374"
+      ],
+      "pr_file_hits": [
+        "#357",
+        "#436",
+        "#395",
+        "#391",
+        "#383",
+        "#382",
+        "#377",
+        "#376",
+        "#359",
+        "#358",
+        "#293"
+      ],
+      "coverage": "issues 125, prs 326, discussions 0, commits 300, capped=False"
+    },
+    {
+      "finding": "indexer-retry-stack",
+      "terms": "persistent,retry,code_indexer,max_retries,identical",
+      "files": [
+        "tools/code_indexer.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#392",
+        "pr#359",
+        "issue#59",
+        "pr#139",
+        "pr#390",
+        "commit#51d0689f",
+        "commit#5699dbd5",
+        "pr#394",
+        "pr#381",
+        "pr#380"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 125, prs 326, discussions 0, commits 300, capped=False"
+    },
+    {
+      "finding": "eval-default-model",
+      "terms": "evaluation.py,claude-3-7-sonnet,mcp-builder,retired model",
+      "files": [
+        "core/skills/builtin/mcp-builder/scripts/evaluation.py"
+      ],
+      "before": null,
+      "matches": [
+        "pr#181",
+        "pr#183",
+        "pr#190"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 125, prs 326, discussions 0, commits 300, capped=False"
+    },
+    {
+      "finding": "truncated-tool-call-retry",
+      "terms": "length,truncated,tool call,max_tokens,empty response,output limit,write_file",
+      "files": [
+        "core/agent_runtime/runner.py"
+      ],
+      "before": null,
+      "matches": [
+        "issue#153",
+        "issue#245",
+        "pr#258",
+        "pr#293",
+        "pr#322",
+        "pr#331",
+        "issue#291",
+        "pr#392",
+        "pr#50",
+        "commit#71e0251b"
+      ],
+      "pr_file_hits": [
+        "#357",
+        "#436",
+        "#395",
+        "#391",
+        "#383",
+        "#382",
+        "#377",
+        "#376",
+        "#359",
+        "#358",
+        "#293"
+      ],
+      "coverage": "issues 125, prs 326, discussions 0, commits 300, capped=False"
+    },
+    {
+      "finding": "truncated-reply-retry",
+      "terms": "length,truncated,empty response,output limit,max_tokens,tool call",
+      "files": [
+        "core/agent_runtime/runner.py"
+      ],
+      "before": null,
+      "matches": [
+        "issue#153",
+        "issue#245",
+        "pr#258",
+        "pr#293",
+        "pr#322",
+        "pr#331",
+        "issue#291",
+        "pr#392",
+        "pr#50",
+        "commit#71e0251b"
+      ],
+      "pr_file_hits": [
+        "#357",
+        "#436",
+        "#395",
+        "#391",
+        "#383",
+        "#382",
+        "#377",
+        "#376",
+        "#359",
+        "#358",
+        "#293"
+      ],
+      "coverage": "issues 125, prs 326, discussions 0, commits 300, capped=False"
+    }
+  ]
+}
