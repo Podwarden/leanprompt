@@ -1,0 +1,1066 @@
+{
+  "v": 1,
+  "unattended": true,
+  "average_call": {
+    "prompt_tokens": 1500,
+    "output_tokens": 500
+  },
+  "run": "one promptfoo eval over a user config, many provider calls",
+  "findings": [],
+  "notes": [
+    {
+      "title": "Provider cache reads are stored in the response-cache counter tokenUsage.cached on Gemini, Azure and Agents paths",
+      "rule": "LP-GE-11",
+      "severity": "low",
+      "file": "src/providers/google/ai.studio.ts",
+      "line": 513,
+      "quote": "cached: lastData.usageMetadata.cachedContentTokenCount,",
+      "problem": "Fresh Gemini responses write cachedContentTokenCount to tokenUsage.cached (ai.studio.ts:513, vertex.ts:1288); Azure does the same (azure/responses.ts:444, azure/chat.ts:589). Anthropic, OpenAI and Bedrock use completionDetails.cacheReadInputTokens, and the code says cached is reserved for replays (managedAgents.ts:249, ollama.ts:457-458). EvalOutputCell.tsx:745 then shows only 'N (cached)' for the row (inferred from the code, UI not run).",
+      "change": "Write the provider cache read to completionDetails.cacheReadInputTokens only and keep tokenUsage.cached for replays. Tests pin the old shape (test/providers/google/ai.studio.test.ts:1237 expects cached: 500) and need the same edit.",
+      "why": "One counter carries two meanings, so the table cell and the eval-level cached total mix replays with provider cache hits. Cost is not affected.",
+      "verify": "Run a Gemini eval twice with a long shared prefix; the second row shows prompt and completion counts and completionDetails.cacheReadInputTokens, and the eval cached total stays 0."
+    },
+    {
+      "title": "Mistral chat usage drops prompt_tokens_details.cached_tokens",
+      "rule": "LP-GE-11",
+      "severity": "low",
+      "file": "src/providers/mistral.ts",
+      "line": 447,
+      "quote": "function getTokenUsage(data: any, cached: boolean): Partial<TokenUsage> {",
+      "problem": "Mistral's chat API reports prompt_tokens_details.cached_tokens as prompt tokens read from the cache (fact fetch:d3fb187d, captured 2026-12-31). The provider's getTokenUsage keeps prompt, completion and total only, so the cached share never reaches completionDetails.cacheReadInputTokens as it does for the Anthropic, OpenAI, Bedrock and Ollama bindings.",
+      "change": "Read usage.prompt_tokens_details?.cached_tokens and store it in completionDetails.cacheReadInputTokens. Leave cost alone: no Mistral cached rate was checked.",
+      "why": "Cache hits on Mistral are invisible next to the other providers.",
+      "verify": "With a repeated long prompt on a caching Mistral model, the second result's completionDetails.cacheReadInputTokens equals the API's cached_tokens."
+    },
+    {
+      "title": "MCP tool texts suggest openai:gpt-4 and openai:gpt-4-turbo, retired by OpenAI",
+      "rule": "LP-GE-13",
+      "severity": "low",
+      "file": "src/commands/mcp/tools/redteamGenerate.ts",
+      "line": 133,
+      "quote": "Example: \"openai:gpt-4-turbo\"",
+      "problem": "MCP tool text suggests openai:gpt-4-turbo (redteamGenerate.ts:133) and openai:gpt-4 (redteamRun.ts:259, validatePromptfooConfig.ts:177, lib/security.ts:113). OpenAI's deprecations page lists both with shutdown on Oct 23, 2026 (checked on 2026-12-30). Docs only: no code path defaults to these ids.",
+      "change": "Use a current id in these strings, for example gpt-6-sol, which src/providers/openai/defaults.ts:11 uses as its default.",
+      "why": "Agents that call these MCP tools may copy the example into a config that then fails.",
+      "verify": "grep the MCP tool descriptions for openai:gpt-4."
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "Anthropic Messages (AnthropicMessagesProvider)",
+      "file": "src/providers/anthropic/messages.ts",
+      "line": 1075,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "src/providers/anthropic/messages.ts:1083",
+        "note": "cache_control is forwarded only when the user's provider config sets it. The prompt is the user's eval input, the app prepends no stable prefix of its own, and Anthropic needs the opt-in (fact anthropic-prompt-caching: 'Opt in with cache_control'). Not a finding for an eval harness."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/anthropic/util.ts:1141",
+        "note": "prompt = input_tokens + cache_read + cache_creation, matching the documented total-input formula; cache-aware cost in util.ts:966-1103.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/providers/anthropic/util.ts:1167",
+        "note": "cacheReadInputTokens and cacheCreationInputTokens go to completionDetails; tokenUsage.cached stays reserved for replays."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/anthropic/messages.ts:885",
+        "note": "stop_reason normalised to finishReason and returned; pause_turn is resumed (messages.ts:458-465)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/anthropic/generic.ts:409",
+        "note": "Client built with maxRetries from config (undefined = SDK default); bounded and configurable."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/providers/anthropic/messages.ts:1075",
+        "note": "max_tokens defaults to 1024 (2048 when thinking consumes tokens) and is sent on every request."
+      }
+    },
+    {
+      "binding": "Anthropic legacy Text Completions (claude-2.x)",
+      "file": "src/providers/anthropic/completion.ts",
+      "line": 100,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Legacy completions endpoint for claude-2.0/2.1, listed retired in the retirement table; the response carries no usage (completion.ts:167)."
+    },
+    {
+      "binding": "Anthropic Managed Agents sessions",
+      "file": "src/providers/anthropic/managedAgents.ts",
+      "line": 238,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/providers/anthropic/managedAgents.ts:238",
+        "note": "Managed Agents caching is always on (fact anthropic-prompt-caching: 'Managed Agents Always on'); there is no marker to send."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/anthropic/managedAgents.ts:243",
+        "note": "prompt = input + cacheRead + cacheWrite (5m and 1h).",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/providers/anthropic/managedAgents.ts:250",
+        "note": "completionDetails carries cacheReadInputTokens and cacheCreationInputTokens; line 249 states the convention that cached is reserved for replays."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/anthropic/managedAgents.ts:120",
+        "note": "session stop_reason read; anything but end_turn becomes a failure (line 124)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "src/providers/anthropic/managedAgents.ts:341",
+        "note": "Create and send calls set maxRetries 0; only archive and read calls retry (line 487, maxRetries 2). No identical failing generation request is replayed."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "src/providers/anthropic/managedAgents.ts:238",
+        "note": "The session runs an agent; the app sends no max_tokens."
+      }
+    },
+    {
+      "binding": "OpenAI Chat Completions (OpenAiChatCompletionProvider)",
+      "file": "src/providers/openai/chat.ts",
+      "line": 521,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/providers/openai/chat.ts:521",
+        "note": "OpenAI caches prefixes implicitly (fact openai-prompt-caching: 'Only implicit caching is supported' for the hidden-context case; the guide has no request marker for chat)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/openai/util.ts:1546",
+        "note": "prompt = prompt_tokens, which already includes cached_tokens, so nothing is added twice; cost via billing.ts calculateOpenAIUsageCost with a cached-input rate.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/providers/openai/util.ts:1559",
+        "note": "cacheReadInputTokens and cacheCreationInputTokens recorded in completionDetails."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/openai/chat.ts:928",
+        "note": "finish_reason normalised and returned; empty answer on length becomes an error (finishReason.ts:5-12)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/openai/chat.ts:1011",
+        "note": "maxRetries passed to fetchWithCache; fetchWithRetries bounds it (util/fetch/index.ts:782, default 4) and fails fast on hard quota 429s (index.ts:722)."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/providers/openai/chat.ts:521",
+        "note": "Default max_tokens 1024 for non-reasoning models; reasoning and GPT-5 models get max_completion_tokens only when configured, so reasoning is not clipped."
+      }
+    },
+    {
+      "binding": "OpenAI Responses API (OpenAiResponsesProvider, default text route)",
+      "file": "src/providers/openai/responses.ts",
+      "line": 1251,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/providers/openai/responses.ts:1251",
+        "note": "OpenAI caches implicitly (fact openai-prompt-caching); the request has no cache marker."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/responses/processor.ts:75",
+        "note": "input_tokens (which includes cached_tokens) used as prompt; cost from billing.ts with cachedInput rates.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/providers/openai/util.ts:1416",
+        "note": "getOpenAICompletionTokenDetails writes cacheReadInputTokens; called from processor.ts:81."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/responses/processor.ts:120",
+        "note": "incomplete_details.reason mapped to finishReason."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/openai/responses.ts:1703",
+        "note": "fetchWithRetries, bounded; no extra identical retry loop."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/providers/openai/responses.ts:1251",
+        "note": "max_output_tokens defaults to 1024 for non-reasoning models, unset for reasoning models."
+      }
+    },
+    {
+      "binding": "OpenAI legacy Completions (OpenAiCompletionProvider)",
+      "file": "src/providers/openai/completion.ts",
+      "line": 86,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/providers/openai/completion.ts:86",
+        "note": "Implicit OpenAI caching (fact openai-prompt-caching); no marker. Endpoint serves only gpt-3.5-turbo-instruct, retired 2026-09-28 per the retirement table."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/openai/completion.ts:191",
+        "note": "getTokenUsage from openai/util.ts (prompt_tokens includes cached).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/providers/openai/util.ts:1559",
+        "note": "same shared getTokenUsage records cacheReadInputTokens."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "src/providers/openai/completion.ts:191",
+        "note": "No finishReason is returned on this path. Endpoint is legacy and its only model is retired, so not worth a note."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/openai/completion.ts:160",
+        "note": "maxRetries passed to fetchWithCache, bounded."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/providers/openai/completion.ts:86",
+        "note": "max_tokens defaults to 1024 (OPENAI_MAX_TOKENS)."
+      }
+    },
+    {
+      "binding": "Azure OpenAI Chat (AzureChatCompletionProvider)",
+      "file": "src/providers/azure/chat.ts",
+      "line": 583,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/providers/azure/chat.ts:583",
+        "note": "Azure OpenAI caches implicitly like OpenAI (fact openai-prompt-caching); no marker."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/azure/chat.ts:588",
+        "note": "prompt = prompt_tokens (includes cached); cached_tokens passed to calculateAzureCost (line 598).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/providers/azure/chat.ts:579",
+        "note": "getOpenAICompletionTokenDetails records cacheReadInputTokens; but line 589 also writes the same count to tokenUsage.cached.",
+        "note_ref": "Provider cache reads are stored in the response-cache counter tokenUsage.cached on Gemini, Azure and Agents paths"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/azure/chat.ts:583",
+        "note": "finishReason returned from the choice."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/azure/chat.ts:583",
+        "note": "Goes through fetchWithCache, same bounded retry as OpenAI chat."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/providers/azure/chat.ts:583",
+        "note": "max_tokens/max_completion_tokens handled by the shared Azure request builder; configurable."
+      }
+    },
+    {
+      "binding": "Azure OpenAI Responses (AzureResponsesProvider)",
+      "file": "src/providers/azure/responses.ts",
+      "line": 443,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/providers/azure/responses.ts:443",
+        "note": "Implicit caching (fact openai-prompt-caching)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/azure/responses.ts:441",
+        "note": "cached_tokens read for cost and usage.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "src/providers/azure/responses.ts:444",
+        "note": "The cached count is written to tokenUsage.cached, the replay counter, instead of only completionDetails.",
+        "note_ref": "Provider cache reads are stored in the response-cache counter tokenUsage.cached on Gemini, Azure and Agents paths"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/azure/responses.ts:344",
+        "note": "finishReason extracted via shared ResponsesProcessor."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/azure/responses.ts:344",
+        "note": "Shared bounded transport."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/providers/azure/responses.ts:249",
+        "note": "max_output_tokens sent when configured or defaulted (lines 195, 249)."
+      }
+    },
+    {
+      "binding": "Azure OpenAI legacy Completions",
+      "file": "src/providers/azure/completion.ts",
+      "line": 148,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/providers/azure/completion.ts:148",
+        "note": "Implicit caching (fact openai-prompt-caching); legacy instruct models."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/azure/completion.ts:148",
+        "note": "prompt_tokens from usage.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "src/providers/azure/completion.ts:154",
+        "note": "cached_tokens goes to tokenUsage.cached only.",
+        "note_ref": "Provider cache reads are stored in the response-cache counter tokenUsage.cached on Gemini, Azure and Agents paths"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "src/providers/azure/completion.ts:148",
+        "note": "No finishReason on this legacy path; legacy only."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/azure/completion.ts:148",
+        "note": "Shared bounded transport."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "src/providers/azure/completion.ts:148",
+        "note": "Cap is user config only on this legacy path."
+      }
+    },
+    {
+      "binding": "Google AI Studio Gemini generateContent (callGemini)",
+      "file": "src/providers/google/ai.studio.ts",
+      "line": 272,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/providers/google/ai.studio.ts:272",
+        "note": "Fact fetch:6430e813: 'Implicit caching is enabled by default on all Gemini 2.5 and newer models'; explicit cachedContent is a user config reference.",
+        "fact": "fetch:6430e813"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/google/ai.studio.ts:506",
+        "note": "prompt = promptTokenCount + toolUsePromptTokenCount; cost uses cachedContentTokenCount at the cache-read rate (util.ts:943).",
+        "fact": "fetch:6430e813"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "src/providers/google/ai.studio.ts:513",
+        "note": "cachedContentTokenCount is stored in tokenUsage.cached (replay counter) rather than completionDetails.cacheReadInputTokens.",
+        "note_ref": "Provider cache reads are stored in the response-cache counter tokenUsage.cached on Gemini, Azure and Agents paths"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/google/ai.studio.ts:471",
+        "note": "finishReason STOP and MAX_TOKENS read on the stream path; non-stream via util.ts:1505."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/google/ai.studio.ts:272",
+        "note": "fetchProviderApi with bounded retry."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/providers/google/ai.studio.ts:337",
+        "note": "maxOutputTokens sent when configured."
+      }
+    },
+    {
+      "binding": "Google AI Studio legacy PaLM generateMessage",
+      "file": "src/providers/google/ai.studio.ts",
+      "line": 215,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "PaLM v1beta3 generateMessage endpoint, legacy and rarely used; separate from callGemini."
+    },
+    {
+      "binding": "Vertex AI Gemini (VertexChatProvider)",
+      "file": "src/providers/google/vertex.ts",
+      "line": 1090,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/providers/google/vertex.ts:1090",
+        "note": "Implicit caching; explicit cachedContent is user config. Fact: fetch:6430e813."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/google/vertex.ts:1284",
+        "note": "prompt = promptTokenCount + toolUsePromptTokenCount; cost via calculateGoogleCostFromUsage with cached count.",
+        "fact": "fetch:6430e813"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "src/providers/google/vertex.ts:1288",
+        "note": "cachedContentTokenCount written to tokenUsage.cached.",
+        "note_ref": "Provider cache reads are stored in the response-cache counter tokenUsage.cached on Gemini, Azure and Agents paths"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/google/vertex.ts:1231",
+        "note": "MAX_TOKENS and other finish reasons read."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/google/vertex.ts:1090",
+        "note": "fetchWithProxy single request; no retry loop here (provider-level retry config)."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/providers/google/vertex.ts:894",
+        "note": "maxOutputTokens sent when configured."
+      }
+    },
+    {
+      "binding": "Vertex AI Claude (partner models)",
+      "file": "src/providers/google/vertex.ts",
+      "line": 720,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "src/providers/google/vertex.ts:720",
+        "note": "Marker is user config; prompts are the user's. Same reasoning as the Anthropic row."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/google/vertex.ts:752",
+        "note": "calculateAnthropicCost gets input, output, cache_read, cache_creation and 1h split; getTokenUsage (anthropic/util.ts:1139) adds all three.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/providers/google/vertex.ts:720",
+        "note": "getTokenUsage records cacheRead/CreationInputTokens in completionDetails."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/google/vertex.ts:717",
+        "note": "stop_reason normalised to finishReason."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/google/vertex.ts:720",
+        "note": "Bounded transport."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/providers/google/vertex.ts:479",
+        "note": "max_tokens from config or default."
+      }
+    },
+    {
+      "binding": "Vertex AI Llama / MaaS chat",
+      "file": "src/providers/google/vertex.ts",
+      "line": 1475,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "OpenAI-shaped open-weight MaaS endpoint; usage maps prompt, completion and total only (vertex.ts:1617-1621). Cache semantics of these models not verified against a provider page, so not judged."
+    },
+    {
+      "binding": "Vertex AI PaLM2 chat/completion",
+      "file": "src/providers/google/vertex.ts",
+      "line": 1391,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "PaLM2 models are long retired; legacy compatibility path."
+    },
+    {
+      "binding": "Google Interactions API",
+      "file": "src/providers/google/interactions.ts",
+      "line": 1507,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/providers/google/interactions.ts:1507",
+        "note": "Implicit caching on Gemini 4 per the caching page (fact fetch:6430e813: 'implicit caching on Gemini 4 with the Interactions API')."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/google/interactions.ts:1500",
+        "note": "total_input_tokens as prompt; total_cached_tokens read.",
+        "fact": "fetch:6430e813"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "src/providers/google/interactions.ts:1507",
+        "note": "total_cached_tokens stored in tokenUsage.cached.",
+        "note_ref": "Provider cache reads are stored in the response-cache counter tokenUsage.cached on Gemini, Azure and Agents paths"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/google/interactions.ts:1500",
+        "note": "status/finish mapped (shared Google helpers)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/google/interactions.ts:1507",
+        "note": "Bounded transport."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "src/providers/google/interactions.ts:1507",
+        "note": "Cap is user config."
+      }
+    },
+    {
+      "binding": "Google Live (websocket realtime)",
+      "file": "src/providers/google/live.ts",
+      "line": 1237,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/providers/google/live.ts:1237",
+        "note": "Streaming session; no app-built prefix, caching is the service's."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/google/live.ts:1115",
+        "note": "Sums promptTokenCount plus tool-use and thought tokens.",
+        "fact": "fetch:6430e813"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "src/providers/google/live.ts:1291",
+        "note": "Cached prompt tokens stored in tokenUsage.cached.",
+        "note_ref": "Provider cache reads are stored in the response-cache counter tokenUsage.cached on Gemini, Azure and Agents paths"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "src/providers/google/live.ts:1237",
+        "note": "Session-level; turn completion is the signal."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "src/providers/google/live.ts:1237",
+        "note": "Websocket session, no replay of failing HTTP request."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "src/providers/google/live.ts:1237",
+        "note": "Cap is user config."
+      }
+    },
+    {
+      "binding": "Google embedding, image, video and transcription providers",
+      "file": "src/providers/google/embedding.ts",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Non-text-generation modalities (embeddings, image, video, transcription): no prompt prefix to cache and no output cap or stop reason to check."
+    },
+    {
+      "binding": "Bedrock Converse (AwsBedrockConverseProvider)",
+      "file": "src/providers/bedrock/converse.ts",
+      "line": 1476,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "src/providers/bedrock/converse.ts:1476",
+        "note": "cachePoint is not added by the app; cache checkpoints only appear if the user's messages carry them. Prompts are user input. (fact bedrock-prompt-caching: 'place cachePoint')"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/bedrock/converse.ts:1484",
+        "note": "prompt = inputTokens + cacheReadInputTokens + cacheWriteInputTokens, matching the documented total.",
+        "fact": "bedrock-usage-total-input"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/providers/bedrock/converse.ts:1493",
+        "note": "cacheReadInputTokens and cacheCreationInputTokens in completionDetails."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/bedrock/converse.ts:1187",
+        "note": "stopReason read, finishReasons set; malformed stop reasons turn into errors (line 1584)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/bedrock/base.ts:313",
+        "note": "SDK retryMode adaptive (bounded by SDK); no extra loop."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/providers/bedrock/converse.ts:878",
+        "note": "maxTokens from config; omitted if unset (line 907 skips it for high effort)."
+      }
+    },
+    {
+      "binding": "Bedrock InvokeModel family (index.ts: Claude, Llama, Nova, Titan, Mistral, Cohere)",
+      "file": "src/providers/bedrock/index.ts",
+      "line": 1578,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "src/providers/bedrock/index.ts:1578",
+        "note": "Marker only if the user's body carries it; not added by the app."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/bedrock/index.ts:2670",
+        "note": "Cache read/write counts normalised and subtracted/added per model family; Anthropic shape adds cache fields.",
+        "fact": "bedrock-usage-total-input"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/providers/bedrock/index.ts:687",
+        "note": "cacheReadInputTokens in completionDetails."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/bedrock/index.ts:1578",
+        "note": "stop reasons mapped per model family."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/bedrock/base.ts:313",
+        "note": "SDK adaptive retry mode."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/providers/bedrock/index.ts:1578",
+        "note": "max tokens per model family from config."
+      }
+    },
+    {
+      "binding": "Bedrock Anthropic Messages (anthropicMessages.ts)",
+      "file": "src/providers/bedrock/anthropicMessages.ts",
+      "line": 97,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "src/providers/bedrock/anthropicMessages.ts:97",
+        "note": "cache_control only if configured (extends AnthropicMessagesProvider)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/bedrock/anthropicMessages.ts:97",
+        "note": "input + cache_read + cache_creation summed.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/providers/bedrock/anthropicMessages.ts:97",
+        "note": "Inherited getTokenUsage records the split."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/bedrock/anthropicMessages.ts:97",
+        "note": "Inherits stop_reason handling."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/bedrock/anthropicMessages.ts:97",
+        "note": "Inherits bounded retry."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/providers/bedrock/anthropicMessages.ts:97",
+        "note": "Inherits max_tokens default."
+      }
+    },
+    {
+      "binding": "Bedrock OpenAI-shaped chat (mantleChat, runtimeOpenai, openaiResponses)",
+      "file": "src/providers/bedrock/index.ts",
+      "line": 680,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/providers/bedrock/index.ts:680",
+        "note": "OpenAI-shaped models on Bedrock; OpenAI caches implicitly (fact openai-prompt-caching)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/bedrock/index.ts:680",
+        "note": "prompt_tokens_details.cached_tokens read.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/providers/bedrock/index.ts:687",
+        "note": "cacheReadInputTokens recorded in completionDetails."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/bedrock/mantleChat.ts:1",
+        "note": "Inherits OpenAI chat finish handling."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/bedrock/mantleChat.ts:1",
+        "note": "Inherits bounded chat transport."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/providers/bedrock/mantleChat.ts:1",
+        "note": "Inherits default cap."
+      }
+    },
+    {
+      "binding": "Bedrock agents, knowledge base, Nova Sonic/Reel, Luma Ray",
+      "file": "src/providers/bedrock/agents.ts",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Agent/RAG orchestration and media-generation endpoints; the app builds no prompt prefix and no per-request cap for them."
+    },
+    {
+      "binding": "OpenAI-chat subclasses (DeepSeek, xAI, Groq, Fireworks, Moonshot, MiniMax, OpenRouter, Perplexity and ~25 more)",
+      "file": "src/providers/deepseek.ts",
+      "line": 36,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/providers/deepseek.ts:36",
+        "note": "These providers inherit the OpenAI chat request; no marker is built. Providers with their own marker are not in this set."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/deepseek.ts:111",
+        "note": "DeepSeek splits cached and uncached prompt tokens in cost; xAI, Moonshot and MiniMax have cacheReadCost too (moonshot.ts:55-73).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/providers/openai/util.ts:1559",
+        "note": "Inherit getTokenUsage; cache read recorded in completionDetails."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/openai/chat.ts:928",
+        "note": "Inherited finish handling."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/openai/chat.ts:1011",
+        "note": "Inherited bounded retry."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/providers/openai/chat.ts:521",
+        "note": "Inherited default cap."
+      }
+    },
+    {
+      "binding": "Mistral native (MistralChatCompletionProvider)",
+      "file": "src/providers/mistral.ts",
+      "line": 447,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/providers/mistral.ts:423",
+        "note": "No marker is built by the app; Mistral's API doc describes cached_tokens as read from the cache (fact fetch:d3fb187d)."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "src/providers/mistral.ts:447",
+        "note": "getTokenUsage keeps prompt_tokens and completion_tokens only; the cached count the API reports is not read, and cost uses plain rates (line 703).",
+        "fact": "fetch:d3fb187d",
+        "note_ref": "Mistral chat usage drops prompt_tokens_details.cached_tokens"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "src/providers/mistral.ts:454",
+        "note": "prompt_tokens_details.cached_tokens is available but not forwarded to completionDetails.",
+        "note_ref": "Mistral chat usage drops prompt_tokens_details.cached_tokens"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/mistral.ts:701",
+        "note": "finishReason returned."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/providers/mistral.ts:651",
+        "note": "Dedupe plus bounded transport."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/providers/mistral.ts:423",
+        "note": "max_tokens defaults to 1024."
+      }
+    },
+    {
+      "binding": "Cohere native",
+      "file": "src/providers/cohere.ts",
+      "line": 912,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "No Cohere caching page in the fact store; the code reuses tokenUsage.cached for the server cached count (cohere.ts:912), the same pattern as the Gemini note, not judged further."
+    },
+    {
+      "binding": "Ollama",
+      "file": "src/providers/ollama.ts",
+      "line": 444,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Local runtime, nothing billed and no cache marker; it records prompt_eval_cached_count in completionDetails (ollama.ts:466) and is the reference convention in the Gemini note."
+    },
+    {
+      "binding": "Other standalone clients (ai21, replicate, llama, localai, huggingface inference, webhook, n8n, sagemaker, watsonx, etc.)",
+      "file": "src/providers/ai21.ts",
+      "line": 40,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Smaller or user-hosted endpoints with no documented cache semantic captured; usage is prompt/completion only (ai21.ts:40-60 shows the shape). Listed as not individually audited."
+    },
+    {
+      "binding": "HTTP provider (user-defined endpoint)",
+      "file": "src/providers/http.ts",
+      "line": 1,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/providers/http.ts:1",
+        "note": "The request body is the user's template; the app builds no provider body."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "src/providers/http.ts:1",
+        "note": "Usage comes from the user's transform."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "src/providers/http.ts:1",
+        "note": "User-defined."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "src/providers/http.ts:1",
+        "note": "User-defined."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "src/providers/http.ts:1",
+        "note": "User-defined."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "src/providers/http.ts:1",
+        "note": "User-defined."
+      }
+    },
+    {
+      "binding": "Grader calls (llm-rubric, model-graded assertions, classifier)",
+      "file": "src/matchers/rubric.ts",
+      "line": 759,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/matchers/rubric.ts:759",
+        "note": "Grading prompts are short per-case prompts built with the output; below Anthropic's minimum cacheable size for the stable part (not measured)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "src/matchers/rubric.ts:810",
+        "note": "Grader tokenUsage is passed through unchanged; counting cache tokens is the job of the provider rows above."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "src/matchers/rubric.ts:810",
+        "note": "Passes the provider's tokenUsage through."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "src/providers/anthropic/defaults.ts:101",
+        "note": "Anthropic grader treats a max_tokens cutoff as 'incomplete grade_output call' error; generic path returns 'Could not extract JSON' (rubric.ts:773) without checking finishReason."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/matchers/rubric.ts:927",
+        "note": "Grader errors become failures; no identical retry loop in the matcher."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "src/providers/anthropic/defaults.ts:101",
+        "note": "Grader inherits provider caps."
+      }
+    },
+    {
+      "binding": "Red team attacker/grader loops (iterative, iterativeTree, crescendo, goat, hydra)",
+      "file": "src/redteam/providers/iterative.ts",
+      "line": 440,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/redteam/providers/shared.ts:1",
+        "note": "Attacker defaults to OpenAI models (constants.ts:3), which cache implicitly; no marker."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "src/util/tokenUsageUtils.ts:458",
+        "note": "Accumulates whatever tokenUsage each provider returns; counting is the provider rows' job."
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "src/util/tokenUsageUtils.ts:164",
+        "note": "cacheRead/Creation details summed via accumulateCompletionDetails."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "src/redteam/providers/iterative.ts:440",
+        "note": "Loops are bounded by numIterations; attacker JSON parse failures continue the loop."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "src/redteam/providers/iterativeTree.ts:1161",
+        "note": "MAX_ATTEMPTS and MAX_NO_IMPROVEMENT bound the loop; distinct prompts each iteration."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "src/redteam/providers/iterative.ts:440",
+        "note": "Caps come from the attacker provider config."
+      }
+    },
+    {
+      "binding": "OpenAI embedding, moderation, image, audio/TTS/transcription, realtime, assistants",
+      "file": "src/providers/openai/embedding.ts",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Non-chat modalities; no stable prompt prefix and no output cap or stop reason to evaluate for the cache and cap questions."
+    },
+    {
+      "binding": "OpenAI Agents SDK and Codex SDK providers",
+      "file": "src/providers/openai/agents.ts",
+      "line": 282,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "src/providers/openai/agents.ts:282",
+        "note": "SDK-managed agent loop; OpenAI caches implicitly (fact openai-prompt-caching)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "src/providers/openai/agents.ts:289",
+        "note": "inputTokens from SDK usage, cached from inputTokensDetails.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "src/providers/openai/agents.ts:311",
+        "note": "cached count written to both completionDetails (line 304) and tokenUsage.cached (line 311).",
+        "note_ref": "Provider cache reads are stored in the response-cache counter tokenUsage.cached on Gemini, Azure and Agents paths"
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "src/providers/openai/agents.ts:282",
+        "note": "Agent loop owned by the SDK."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "src/providers/openai/agents.ts:282",
+        "note": "SDK-owned retries."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "src/providers/openai/agents.ts:282",
+        "note": "User config."
+      }
+    },
+    {
+      "binding": "promptfoo hosted generation (promptfoo.ts, remote generation)",
+      "file": "src/providers/promptfoo.ts",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Calls Promptfoo's own service, not a model provider the user bills; no provider body built here."
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "note-cached-semantics",
+      "terms": "cachedContentTokenCount,cached tokens gemini,cacheReadInputTokens,provider cache cached field,tokenUsage.cached",
+      "files": [
+        "src/providers/google/ai.studio.ts",
+        "src/providers/google/vertex.ts",
+        "src/providers/azure/chat.ts",
+        "src/app/src/pages/eval/components/EvalOutputCell.tsx"
+      ],
+      "before": null,
+      "matches": [
+        "pr#12229"
+      ],
+      "pr_file_hits": [
+        "#13327",
+        "#13212",
+        "#13219",
+        "#13407",
+        "#13307",
+        "#13256",
+        "#12768"
+      ],
+      "coverage": "issues 82, prs 1500, discussions 0, commits 300, capped=True"
+    },
+    {
+      "finding": "note-retired-example-ids",
+      "terms": "gpt-4-turbo,openai:gpt-4,retired model,mcp tool example,gpt-4 deprecated",
+      "files": [
+        "src/commands/mcp/tools/redteamGenerate.ts",
+        "src/commands/mcp/tools/redteamRun.ts",
+        "src/commands/mcp/tools/validatePromptfooConfig.ts",
+        "src/commands/mcp/lib/security.ts"
+      ],
+      "before": null,
+      "matches": [
+        "pr#13420",
+        "pr#12109",
+        "pr#12518",
+        "pr#13424",
+        "pr#12829"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 82, prs 1500, discussions 0, commits 300, capped=True"
+    }
+  ]
+}

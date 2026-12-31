@@ -1,0 +1,18 @@
+repo: https://github.com/promptfoo/promptfoo
+visibility: public
+commit: 0223784b365aca7dcdb43457893b71ea5c7e5ae1
+leanprompt: 0.1.0-dev.17
+date: 2026-12-31
+status: draft
+headline: "Provider cache reads are stored in the counter kept for Promptfoo's own replays"
+subtitle: "A tool for testing and red teaming prompts, agents and RAG apps; its Anthropic, OpenAI and Bedrock paths already keep provider cache reads apart from its own replay cache."
+kind: Blind spend meter
+figure:
+  finding: none
+  label: no token figure; the items change what the usage fields mean, not the cost
+diagram:
+  app: "Gemini and Azure providers"
+  call: "A fresh response that hit the provider's cache"
+  reports: "The provider's cached token count"
+  meter: "Written to tokenUsage.cached, the replay counter"
+  wrong: "A provider cache hit and a replay share one counter"
