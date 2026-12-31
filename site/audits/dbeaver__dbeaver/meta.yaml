@@ -1,0 +1,18 @@
+repo: https://github.com/dbeaver/dbeaver
+visibility: public
+commit: a244710edb7d36b5ffeb77aec103810b259f38f9
+leanprompt: 0.1.0-dev.17
+date: 2026-12-31
+status: draft
+headline: "The streaming fallback to chat/completions repeats the rejected request"
+subtitle: "A universal database tool and SQL client with an AI assistant; its Responses stream consumer already handles a response that ends incomplete."
+kind: Retry loop
+figure:
+  finding: none
+  label: no token figure; the finding costs no tokens of its own
+diagram:
+  app: "OpenAI engine, streaming mode"
+  request: "A Responses request for the chosen model"
+  reply: "400 with a \"not supported\" message"
+  then: "The fallback posts the same body to responses again"
+  wrong: "The chat/completions fallback never calls chat/completions"
