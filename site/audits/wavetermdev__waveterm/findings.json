@@ -1,0 +1,454 @@
+{
+  "v": 1,
+  "unattended": true,
+  "average_call": {
+    "prompt_tokens": 9000,
+    "output_tokens": 600
+  },
+  "findings": [
+    {
+      "id": "anthropic-no-cache-control",
+      "rule": "LP-PC-01",
+      "file": "pkg/aiusechat/anthropic/anthropic-convertmessage.go",
+      "line": 105,
+      "quote": "reqBody := &anthropicStreamRequest{",
+      "saves": "prefill",
+      "severity": "high",
+      "share": 0.023,
+      "status": "frequency-unknown",
+      "confirm": "what share of sessions run a mode with ai:apitype anthropic-messages (that value is missing from the enum at pkg/wconfig/settingsconfig.go:292 and the backend is listed as in development at docs/docs/releasenotes.mdx:81)",
+      "reach": "only modes that set ai:apitype to anthropic-messages (backend in development)",
+      "tokens_per_1k": {
+        "uncached": 210000,
+        "cache_write": 45000
+      },
+      "problem": "The Anthropic request carries no cache_control anywhere. The field exists on the content block type (anthropic-backend.go:79) but no code sets it, so the tools, the system prompt and the growing history of the tool loop are billed as fresh input on every step.",
+      "change": "Mark the last tool, the system block and the last stored content block of the history. Set the history mark before the per-step TabState, PlatformInfo and app-file blocks are appended, because those change on every step.",
+      "why": "Anthropic caches only at a mark. A tool-loop step follows the previous one within seconds, so a 1.25x write is repaid by the first 0.1x read.",
+      "estimate": "about 210k uncached prompt tokens per 1,000 calls of the whole app (estimate), net of about 45k newly written",
+      "assumptions": "about 7,000 reusable tokens per Anthropic call (about 2,500 for tools and system, about 4,500 history); 3% of the app's calls use this backend; the prefix is above the model's minimum cacheable length (1,024 to 4,096 tokens by model); average call 9,000 prompt tokens.",
+      "verify": "Send two requests a minute apart in one chat: cache_read_input_tokens on the second is close to the size of the marked prefix."
+    },
+    {
+      "id": "tabstate-turn-prefix",
+      "rule": "LP-PC-06",
+      "file": "pkg/aiusechat/openai/openai-convertmessage.go",
+      "line": 214,
+      "quote": "if chatOpts.TabState != \"\" {",
+      "saves": "prefill",
+      "severity": "medium",
+      "share": 0.04,
+      "status": "size-unknown",
+      "confirm": "cached_tokens on the first request of a second user turn, compared before and after the tab-state block is kept on the earlier message",
+      "tokens_per_1k": {
+        "uncached": 350000
+      },
+      "problem": "At request time the tab-state block (and PlatformInfo and app files in builder mode) is appended to the newest user message, but the stored message is not changed. On the next user turn that message is sent without the block, so its bytes differ from the previous request, and everything after it (tool calls, tool outputs, the answer) is a cache miss once per turn. The Anthropic, Gemini and chat-completions builders do the same.",
+      "change": "Store the injected block on the user message when it is first sent, so later requests replay identical bytes, or send it only when the tab state changed since the last request.",
+      "why": "The provider matches the prompt from its first token. A message whose content changed splits the cached prefix there, and the later tokens are recomputed at full price.",
+      "estimate": "about 350k prompt tokens per 1,000 calls not served from cache (estimate)",
+      "assumptions": "one user turn per 3 requests; items after the user message in the previous turn average 1,500 tokens; 70% of next turns start inside the cache lifetime; keeping the block adds roughly 100 to 300 tokens per turn, itself cached later; how a provider matches at a message boundary depends on the model; average call 9,000 prompt tokens.",
+      "verify": "Two-turn chat, one tool call in turn one: after the change, cached_tokens of the first request of turn two covers turn one's tool output; before it, it stops at the user message."
+    }
+  ],
+  "notes": [
+    {
+      "title": "A cut-off answer ends silently on three of four backends",
+      "rule": "LP-GE-12",
+      "severity": "medium",
+      "file": "pkg/web/sse/ssehandler.go",
+      "line": 401,
+      "quote": "func (h *SSEHandlerCh) AiMsgFinish(finishReason string, usage interface{}) error {",
+      "problem": "The Anthropic (max_tokens), Gemini (MAX_TOKENS) and chat-completions (length) streams set StopKindMaxTokens, but RunAIChat just leaves its loop and AiMsgFinish never uses its finishReason argument, so the panel is not told. Only the Responses path sends an error (openai-backend.go:890). With the 4,096-token default cap (usechat.go:37) an answer cut mid-sentence can look complete. On chat-completions a tool call cut off by the cap is also kept in the history with no result (openaichat-backend.go:254).",
+      "change": "Pass the stop reason through AiMsgFinish, or send an error as the Responses path does, when the kind is max_tokens. Drop an assistant tool call whose arguments did not parse.",
+      "why": "The reader cannot tell a finished answer from one cut at the cap, and a dangling tool call may make the next request fail (inferred, not run).",
+      "verify": "Set the output cap to 50 and ask for a long answer on each backend: the panel shows that the answer was cut off."
+    },
+    {
+      "title": "The chat-completions backend never records token usage",
+      "rule": "LP-GE-11",
+      "severity": "medium",
+      "file": "pkg/aiusechat/openaichat/openaichat-backend.go",
+      "line": 254,
+      "quote": "assistantMsg := &StoredChatMessage{",
+      "problem": "The assistant message built at the end of the stream never gets a Usage value, the request sets no stream_options (openaichat-convertmessage.go:103), and chunks with empty choices, where a usage object arrives, are skipped (line 159). OpenRouter, Groq, NanoGPT, Azure, OpenAI chat and local servers use this backend, so waveai:inputtokens and outputtokens (usechat.go:539) are zero for them.",
+      "change": "Send stream_options with include_usage true, read the usage chunk before the empty-choices skip, and store it on the message.",
+      "why": "OpenAI's streaming reference (checked on 2026-12-31, fetch:3c317456) says the usage object is present only when stream_options include_usage is set, and then only on the last chunk.",
+      "verify": "One request in a chat-completions mode logs non-zero input and output tokens in the 'usage:' line."
+    },
+    {
+      "title": "Usage counters drop cached and thinking tokens",
+      "rule": "LP-GE-11",
+      "severity": "medium",
+      "file": "pkg/aiusechat/gemini/gemini-types.go",
+      "line": 37,
+      "quote": "InputTokens:  m.Usage.PromptTokenCount,",
+      "problem": "Gemini output is candidatesTokenCount only (gemini-types.go:38); Google's reference lists thoughtsTokenCount separately and totals prompt, thoughts and candidates (checked on 2026-12-31, fetch:05084ccd), and thinking is set for gemini-3 models (gemini-backend.go:91). Anthropic input_tokens counts only tokens after the last cache mark; the cache fields are parsed (anthropic-backend.go:237) and dropped by GetUsage (line 62), latent until marks are sent. AIUsage (uctypes.go:271) has no cached field for any backend.",
+      "change": "Add the thinking tokens to the Gemini output count, add cache read and write fields to AIUsage, and sum Anthropic input as input plus cache read plus cache creation.",
+      "why": "The telemetry fields waveai:inputtokens and outputtokens then undercount what is billed on those paths.",
+      "verify": "For one Gemini request with thinking, the logged output equals candidates plus thoughts from the response."
+    },
+    {
+      "title": "ai:timeoutms never reaches the request; no deadline on streaming calls",
+      "rule": "LP-GE-15",
+      "severity": "medium",
+      "file": "pkg/aiusechat/usechat.go",
+      "line": 109,
+      "quote": "opts := &uctypes.AIOptsType{",
+      "problem": "Each backend sets a deadline only when Config.TimeoutMs is above 0 (anthropic-backend.go:427), but no code sets AIOptsType.TimeoutMs, and the HTTP client has Timeout 0 (aiutil.go:192). The shipped default settings still carry ai:timeoutms 60000 (defaultconfig/settings.json:4) and the schema lists it, so the key looks live but does nothing.",
+      "change": "Copy a timeout into AIOptsType (a per-mode field), or remove the dead key. Prefer an idle-read limit, since a total deadline would cut long streams.",
+      "why": "A provider that accepts the request and then stalls keeps it open until the user cancels (inferred from Timeout 0; not run).",
+      "verify": "Point a mode at a server that accepts and never answers: the request ends at the configured time."
+    },
+    {
+      "title": "Developer defaults name models the providers have retired",
+      "rule": "LP-GE-13",
+      "severity": "low",
+      "file": "pkg/aiusechat/uctypes/uctypes.go",
+      "line": 13,
+      "quote": "const DefaultAnthropicModel = \"claude-sonnet-4-5\"",
+      "problem": "uctypes.go:13 and :14 name claude-sonnet-4-5 and gpt-5-mini, and cmd/testai/main-testai.go:27 names claude-sonnet-4-5. Anthropic's deprecations page lists claude-sonnet-4-5-20250929 as Retired with a retirement date of November 30, 2026; OpenAI's lists gpt-5-mini with December 11, 2026 (both checked on 2026-12-30). The two uctypes constants have no readers in the tree, and the open pull request #3588 changes the OpenAI one.",
+      "change": "Point the Anthropic default at a model the page lists as Active (claude-sonnet-5-5 per the page) or delete the unused constants.",
+      "why": "A default that is not read today fails the day someone wires it up.",
+      "verify": "Grep for the retired ids returns nothing outside tests and samples."
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "OpenAI Responses API (default backend; OpenAI and Azure responses)",
+      "file": "pkg/aiusechat/openai/openai-convertmessage.go",
+      "line": 233,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "pkg/aiusechat/openai/openai-convertmessage.go:122",
+        "note": "OpenAI caches implicitly (fact openai-prompt-caching, 'Only implicit caching is supported' for earlier models). prompt_cache_key exists on the request type and is never set; the page says a stable key helps routing only on models before GPT-5.6, so not raised."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "pkg/aiusechat/openai/openai-backend.go:168",
+        "note": "Reads input_tokens and output_tokens. The page computes the hit rate as cached tokens divided by total input tokens, so input_tokens already contains the cached part.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "pkg/aiusechat/openai/openai-backend.go:377",
+        "note": "input_tokens_details.cached_tokens is parsed and never forwarded: AIUsage (uctypes.go:271) has no cached field.",
+        "note_ref": "Usage counters drop cached and thinking tokens"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "pkg/aiusechat/openai/openai-backend.go:890",
+        "note": "incomplete_details max_output_tokens is mapped to StopKindMaxTokens and an error is sent to the panel."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "pkg/aiusechat/openai/openai-backend.go:568",
+        "note": "One retry only, after a 400 about the reasoning summary, and the retry drops the summary option (not identical)."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "pkg/aiusechat/openai/openai-convertmessage.go:238",
+        "note": "max_output_tokens is sent; default 4,096 (usechat.go:37), owner value from rtInfo."
+      }
+    },
+    {
+      "binding": "OpenAI-compatible chat completions (OpenAI legacy, OpenRouter, NanoGPT, Groq, Azure, custom and local)",
+      "file": "pkg/aiusechat/openaichat/openaichat-convertmessage.go",
+      "line": 103,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "pkg/aiusechat/openaichat/openaichat-convertmessage.go:90",
+        "note": "System prompt and messages go out as plain string content, which cannot carry a mark. Needed only if a user routes a Claude or Gemini model through a router; no router fact captured, so not raised as a finding."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "pkg/aiusechat/openaichat/openaichat-backend.go:254",
+        "note": "No usage is read at all: Usage is never set on the stored message and the request sets no stream_options.",
+        "fact": "fetch:3c317456",
+        "note_ref": "The chat-completions backend never records token usage"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "pkg/aiusechat/openaichat/openaichat-types.go:225",
+        "note": "ChatUsage has no cached field and is never filled.",
+        "note_ref": "The chat-completions backend never records token usage"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "pkg/aiusechat/openaichat/openaichat-backend.go:217",
+        "note": "finish_reason length is mapped to StopKindMaxTokens, then not shown to the user.",
+        "note_ref": "A cut-off answer ends silently on three of four backends"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "pkg/aiusechat/openaichat/openaichat-backend.go:68",
+        "note": "Non-200 returns the error; no retry."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "pkg/aiusechat/openaichat/openaichat-convertmessage.go:116",
+        "note": "max_tokens or max_completion_tokens (reasoning models) is sent; default 4,096."
+      }
+    },
+    {
+      "binding": "Anthropic Messages (anthropic-messages api type)",
+      "file": "pkg/aiusechat/anthropic/anthropic-convertmessage.go",
+      "line": 105,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "pkg/aiusechat/anthropic/anthropic-backend.go:79",
+        "note": "cache_control field exists on the content block and nothing sets it; tools, system and history carry no mark.",
+        "fact": "anthropic-prompt-caching",
+        "finding": "anthropic-no-cache-control"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "pkg/aiusechat/anthropic/anthropic-backend.go:62",
+        "note": "GetUsage returns input_tokens and output_tokens only. input_tokens covers just the tokens after the last cache mark (fact), so cache reads and writes are left out; latent while no marks are sent.",
+        "fact": "anthropic-prompt-caching",
+        "note_ref": "Usage counters drop cached and thinking tokens"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "pkg/aiusechat/anthropic/anthropic-backend.go:872",
+        "note": "cache_read and cache_creation tokens are collected in the stream state and dropped by GetUsage.",
+        "note_ref": "Usage counters drop cached and thinking tokens"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "pkg/aiusechat/anthropic/anthropic-backend.go:891",
+        "note": "max_tokens is mapped to StopKindMaxTokens and not surfaced.",
+        "note_ref": "A cut-off answer ends silently on three of four backends"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "pkg/aiusechat/anthropic/anthropic-backend.go:468",
+        "note": "No retry on a failed request."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "pkg/aiusechat/anthropic/anthropic-convertmessage.go:47",
+        "note": "max_tokens is required and sent (default 4,096); thinking budget is 1,024 within it (anthropic-backend.go:359)."
+      }
+    },
+    {
+      "binding": "Google Gemini streamGenerateContent",
+      "file": "pkg/aiusechat/gemini/gemini-backend.go",
+      "line": 77,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "pkg/aiusechat/gemini/gemini-backend.go:77",
+        "note": "Gemini caches implicitly on 2.5 and newer ('Implicit caching is enabled by default on all Gemini 2.5 and newer models'); explicit cached_content not used.",
+        "fact": "fetch:6430e813"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "pkg/aiusechat/gemini/gemini-types.go:37",
+        "note": "Input is promptTokenCount, which Google's reference says includes cached content tokens; output is candidatesTokenCount only, so thinking tokens are left out.",
+        "fact": "fetch:05084ccd",
+        "note_ref": "Usage counters drop cached and thinking tokens"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "pkg/aiusechat/gemini/gemini-types.go:111",
+        "note": "cachedContentTokenCount is parsed and never forwarded.",
+        "note_ref": "Usage counters drop cached and thinking tokens"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "pkg/aiusechat/gemini/gemini-backend.go:423",
+        "note": "MAX_TOKENS is mapped to StopKindMaxTokens and not surfaced.",
+        "note_ref": "A cut-off answer ends silently on three of four backends"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "pkg/aiusechat/gemini/gemini-backend.go:239",
+        "note": "No retry."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "pkg/aiusechat/gemini/gemini-backend.go:80",
+        "note": "maxOutputTokens is sent; default 8,192."
+      }
+    },
+    {
+      "binding": "Gemini file summariser (google-summarize.go, genai SDK)",
+      "file": "pkg/aiusechat/google/google-summarize.go",
+      "line": 248,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Its only caller is the cmd/testsummarize developer harness (main-testsummarize.go:79); no app path reaches it."
+    },
+    {
+      "binding": "cmd/testai manual harness (OpenAI, OpenRouter, NanoGPT, Anthropic, Gemini)",
+      "file": "cmd/testai/main-testai.go",
+      "line": 172,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Developer smoke tool run by hand; it sends through the same aiusechat backends rows above, so no separate request builder (its retired default model id is in the note on developer defaults)."
+    },
+    {
+      "binding": "cmd/testopenai raw Responses request",
+      "file": "cmd/testopenai/main-testopenai.go",
+      "line": 57,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Developer smoke tool with its own raw request to api.openai.com; run by hand, not shipped in the app."
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "anthropic-no-cache-control",
+      "terms": "cache_control,prompt caching,anthropic cache,claude cache",
+      "files": [
+        "pkg/aiusechat/anthropic/anthropic-convertmessage.go",
+        "pkg/aiusechat/anthropic/anthropic-backend.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2509"
+      ],
+      "pr_file_hits": [
+        "#3627"
+      ],
+      "coverage": "issues 539, prs 1500, discussions 107, commits 300, capped=True"
+    },
+    {
+      "finding": "openaichat-usage-missing",
+      "terms": "token usage,usage telemetry,include_usage,stream_options,input tokens openai-chat,openrouter usage",
+      "files": [
+        "pkg/aiusechat/openaichat/openaichat-backend.go",
+        "pkg/aiusechat/openaichat/openaichat-convertmessage.go",
+        "pkg/aiusechat/openaichat/openaichat-types.go"
+      ],
+      "before": null,
+      "matches": [
+        "issue#2472",
+        "pr#3566"
+      ],
+      "pr_file_hits": [
+        "#3627",
+        "#3290"
+      ],
+      "coverage": "issues 539, prs 1500, discussions 107, commits 300, capped=True"
+    },
+    {
+      "finding": "max-tokens-silent-stop",
+      "terms": "max_tokens,truncated,cut off,finish reason,length,max output tokens,response cut",
+      "files": [
+        "pkg/aiusechat/usechat.go",
+        "pkg/web/sse/ssehandler.go",
+        "pkg/aiusechat/gemini/gemini-backend.go"
+      ],
+      "before": null,
+      "matches": [
+        "pr#1857",
+        "discussion#1672",
+        "issue#2439",
+        "issue#2868",
+        "pr#3184",
+        "issue#3253",
+        "issue#3288",
+        "issue#3085",
+        "issue#3370",
+        "pr#3590"
+      ],
+      "pr_file_hits": [
+        "#3627",
+        "#3588"
+      ],
+      "coverage": "issues 539, prs 1500, discussions 107, commits 300, capped=True"
+    },
+    {
+      "finding": "ai-timeout-setting-unused",
+      "terms": "ai:timeoutms,timeout,timed out,hang,stuck stream,request timeout",
+      "files": [
+        "pkg/aiusechat/usechat.go",
+        "pkg/aiusechat/aiutil/aiutil.go",
+        "pkg/wconfig/defaultconfig/settings.json"
+      ],
+      "before": null,
+      "matches": [
+        "pr#1736",
+        "discussion#900",
+        "discussion#980",
+        "discussion#895",
+        "issue#1507",
+        "issue#3354",
+        "pr#3460",
+        "pr#3547",
+        "issue#3439",
+        "pr#3553"
+      ],
+      "pr_file_hits": [
+        "#3627",
+        "#3575",
+        "#3588",
+        "#3407",
+        "#3331"
+      ],
+      "coverage": "issues 539, prs 1500, discussions 107, commits 300, capped=True"
+    },
+    {
+      "finding": "usage-cache-thinking-fields",
+      "terms": "cached tokens,cache tokens,thinking tokens,reasoning tokens,cost,token count,usage metadata",
+      "files": [
+        "pkg/aiusechat/gemini/gemini-types.go",
+        "pkg/aiusechat/anthropic/anthropic-backend.go",
+        "pkg/aiusechat/uctypes/uctypes.go"
+      ],
+      "before": null,
+      "matches": [
+        "issue#709",
+        "issue#2866",
+        "issue#3248",
+        "issue#3422",
+        "issue#3371",
+        "issue#2472"
+      ],
+      "pr_file_hits": [
+        "#3627",
+        "#3626",
+        "#3616",
+        "#3588",
+        "#3574"
+      ],
+      "coverage": "issues 539, prs 1500, discussions 107, commits 300, capped=True"
+    },
+    {
+      "finding": "tabstate-turn-prefix",
+      "terms": "tab state,TabState,prompt cache,cache hit,cached input,prefix,context injection",
+      "files": [
+        "pkg/aiusechat/openai/openai-convertmessage.go",
+        "pkg/aiusechat/anthropic/anthropic-convertmessage.go",
+        "pkg/aiusechat/tools.go"
+      ],
+      "before": null,
+      "matches": [
+        "issue#3344",
+        "pr#1630",
+        "pr#2002",
+        "pr#1998",
+        "issue#3355",
+        "pr#3408",
+        "issue#3483",
+        "pr#2145",
+        "pr#2186",
+        "issue#2471"
+      ],
+      "pr_file_hits": [
+        "#3627",
+        "#3626"
+      ],
+      "coverage": "issues 539, prs 1500, discussions 107, commits 300, capped=True"
+    }
+  ]
+}
