@@ -1,0 +1,18 @@
+repo: https://github.com/xinnan-tech/xiaozhi-esp32-server
+visibility: public
+commit: b57ff1f1c07f7832bb67a02bf927d4d107afdb76
+leanprompt: 0.1.0-dev.17
+date: 2026-12-31
+status: draft
+headline: "The error text of a memory summary call is saved as the agent's memory"
+subtitle: "A backend service for xiaozhi-esp32 voice devices with many model providers; its OpenAI provider already sends the configured output cap and temperature."
+kind: Error saved as the answer
+figure:
+  finding: none
+  label: no token figure; the problems found cost no tokens of their own
+diagram:
+  app: "Memory summary in manager-api"
+  request: "End-of-session summary call to the model"
+  reply: "Any provider error comes back as a fixed error sentence"
+  saved: "Stored as the agent's memory in place of the old one"
+  wrong: "The caller filters two strings the service never returns"
