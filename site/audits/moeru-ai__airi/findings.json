@@ -1,0 +1,1461 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 4000,
+  "output_tokens": 400
+ },
+ "findings": [
+  {
+   "id": "bedrock-cache",
+   "rule": "LP-PC-01",
+   "file": "packages/provider-inference/src/providers/cloud/amazon-bedrock/index.ts",
+   "line": 113,
+   "quote": "converseBody.system = system",
+   "saves": "prefill",
+   "severity": "high",
+   "share": 0.5,
+   "status": "frequency-unknown",
+   "confirm": "how many users chat through the Amazon Bedrock provider with a Claude model, and the cached_tokens shown in a Bedrock usage record after the change",
+   "reach": "only users of the Amazon Bedrock provider with a Claude model that supports explicit caching",
+   "tokens_per_1k": {
+    "uncached": 2400000,
+    "cache_write": 600000
+   },
+   "problem": "The Amazon Bedrock adapter builds the Converse body from system text and messages and puts no cachePoint block anywhere. Every chat request resends the long system prompt and the whole history at the full input rate. The Anthropic provider caches the same chat (#3900), so Claude on Bedrock is the one Claude path left without it.",
+   "change": "After the system blocks, and after the last message before the current turn, add { cachePoint: { type: \"default\" } } for models the Bedrock page lists for explicit caching. Leave Nova alone, which has its own rules on that page.",
+   "why": "Bedrock caches nothing for Claude without a cache checkpoint in the request (fact bedrock-prompt-caching, \"Your request must include the cache controls supported by the model and API\"). A chat returns within the cache lifetime, so the stable head is paid at the read rate on every later turn instead of the input rate.",
+   "estimate": "about 2.4M prompt tokens per 1,000 Bedrock chat calls not served from cache, plus about 0.6M written (estimate)",
+   "assumptions": "average call 4,000 prompt tokens with about 3,000 in the stable head (system prompt and earlier history); 80 percent of calls arrive within the 5-minute lifetime of the previous one; the model is a Claude model whose minimum checkpoint size the head exceeds. Share is of Bedrock chat prompt tokens only. The Bedrock fact lists minimums from 512 to 4,096 tokens by model.",
+   "verify": "Send two chat turns a minute apart on a Claude model on Bedrock. The second response usage shows cacheReadInputTokens near the size of the head (needs the usage fix below to be visible in the app; the raw Converse response shows it)."
+  }
+ ],
+ "notes": [
+  {
+   "title": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap",
+   "rule": "LP-GE-12",
+   "severity": "high",
+   "file": "packages/stage-ui/src/stores/chat.ts",
+   "line": 1402,
+   "quote": "maxTokens: 2048,",
+   "problem": "The compaction summary request is capped at 2048 output tokens. Its text is accepted if it is not empty (conversation-compact.ts:255) and then replaces the earlier turns in later requests as \"summarized by a model\". A reply that stopped at the cap is not told apart from a finished one: the finish reason is stored in the round (core-agent generation.ts:136) and nothing in the app reads it. The same holds for every chat reply.",
+   "change": "In the summarise function, read the finish reason of the step (for example from onGeneratedTurn, last round modelCall.finishReason) and throw when it is length, so the compaction falls back as it does for an empty summary; show a cut chat reply as cut.",
+   "why": "A summary cut in the middle drops the identifiers and open questions it was told to preserve, and the next requests treat it as the full record. Nobody sees it because the call succeeds.",
+   "verify": "With a model stub that answers a long summary with finish_reason length, the compaction does not store the text."
+  },
+  {
+   "title": "The Amazon Bedrock adapter drops the Converse usage object, so Bedrock chats report no usage",
+   "rule": "LP-GE-11",
+   "severity": "medium",
+   "file": "packages/provider-inference/src/providers/cloud/amazon-bedrock/index.ts",
+   "line": 132,
+   "quote": "const data = await response.json() as {",
+   "problem": "The adapter types the Converse response as output and stopReason only. The usage object (inputTokens, outputTokens, cacheReadInputTokens, cacheWriteInputTokens) is never read, and the SSE it builds has no usage chunk. The app records usageSource unavailable for every Bedrock chat, and a cache hit would show nowhere.",
+   "change": "Read data.usage and emit a final chunk with usage: { prompt_tokens, completion_tokens, total_tokens, prompt_tokens_details: { cached_tokens } } before [DONE]. Per the Converse page, count cacheRead and cacheWrite with inputTokens for the total.",
+   "why": "Without usage the Bedrock path cannot show whether a cache fix works, and any per-chat token display or analytics lose the whole path.",
+   "verify": "A Bedrock chat produces a usage record with source reported and non-zero token counts."
+  },
+  {
+   "title": "The cached share of input tokens is dropped before the app records usage",
+   "rule": "LP-GE-11",
+   "severity": "low",
+   "file": "packages/core-agent/src/types/llm.ts",
+   "line": 12,
+   "quote": "export interface LlmUsage {",
+   "problem": "The SDK reports cacheReadInputTokens and cacheCreationInputTokens and sumUsage keeps them, but LlmUsage, mergeGenerationUsage and the onLlmGeneration and onMessageRound events carry input, output and total only. The totals are right; the cached share is thrown away.",
+   "change": "Add optional cacheReadInputTokens and cacheCreationInputTokens to LlmUsage, sum them in mergeGenerationUsage, and forward them in the two events.",
+   "why": "The Anthropic caching merged in #3900 cannot be seen working in the app counters.",
+   "verify": "A second turn within 5 minutes on the Anthropic provider shows non-zero cacheReadInputTokens in the event."
+  },
+  {
+   "title": "The satori-bot example and README name gpt-4, which OpenAI retired on 2026-10-23",
+   "rule": "LP-GE-13",
+   "severity": "medium",
+   "file": "integrations/satori-bot/.env.example",
+   "line": 9,
+   "quote": "LLM_MODEL=gpt-4",
+   "problem": "The satori-bot .env.example (line 9) and README (line 57) set LLM_MODEL=gpt-4. The OpenAI deprecations page, captured 2026-12-30 by our fact store, lists gpt-4 with shutdown Oct 23, 2026 and replacement gpt-5.6-sol. Examples and README only; the code has no default.",
+   "change": "Name a current model in both files.",
+   "why": "A user who copies the example gets a retired model and a failing first request.",
+   "verify": "grep for gpt-4 in integrations/satori-bot returns nothing."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "Core chat loop: xsai streamText for the chat-completions, responses and messages protocols",
+   "file": "packages/core-agent/src/runtime/text-stream.ts",
+   "line": 120,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/core-agent/src/runtime/text-stream.ts:120",
+    "note": "The core adds no marker. The provider adapter does (see the Anthropic row). OpenAI and compatible hosts need none (fact openai-prompt-caching: the prefix cache needs only a prefix of the minimum length)."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/text-stream.ts:61",
+    "note": "sumUsage adds inputTokens, outputTokens and totalTokens over the steps as the SDK reports them. For Anthropic the SDK adapter sets inputTokens to input_tokens + cache read + cache creation (xsai text-messages 1.0.0-beta.15, dist/index.js:32, read from the published package, not the clone), which is the total in the fact; for chat-completions and responses prompt_tokens and input_tokens already include the cached part.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:238",
+    "note": "The SDK reports cacheReadInputTokens and cacheCreationInputTokens and sumUsage keeps them (text-stream.ts), but mergeGenerationUsage and LlmUsage carry only input, output and total, so the cached share is not recorded.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/generation.ts:136",
+    "note": "step.reason (length, stop, tool-calls) is stored in modelCall.finishReason and nothing reads it; only a failed step ends the turn.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:207",
+    "note": "Identical request again only before any stream event reached the consumer, only on HTTP 408, 429 or 5xx, at most 3 times after 3, 6 and 12 seconds (Retry-After up to 30 seconds is honoured)."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/text-stream.ts:126",
+    "note": "The main chat passes no maxTokens, so the provider default applies. Only the compaction summary (2048) and the auto-approval review set one."
+   }
+  },
+  {
+   "binding": "Anthropic Messages adapter (provider anthropic)",
+   "file": "packages/provider-inference/src/providers/cloud/anthropic/index.ts",
+   "line": 247,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "packages/provider-inference/src/providers/cloud/anthropic/index.ts:256",
+    "note": "Three breakpoints: last leading system message, last text before the current turn, and a request-level one (merged in #3900)."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/text-stream.ts:61",
+    "note": "Totals come from the SDK adapter as in the core row; input is the sum of the three fields.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:238",
+    "note": "Same loss as in the core row.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/generation.ts:136",
+    "note": "max_tokens maps to finish reason length in the SDK and is not read by the app.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/provider-inference/src/providers/cloud/anthropic/index.ts:301",
+    "note": "One retry after the \"bound to a different conversation\" error, which the API raises before streaming; plus retryWrittenCalls, at most 2 resends (text-call-retry.ts:57) only while nothing was shown."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/provider-inference/src/providers/cloud/anthropic/index.ts:253",
+    "note": "The API needs a limit: the caller value or the catalog limit of the model, so the cap is real and large."
+   }
+  },
+  {
+   "binding": "Anthropic Compatible provider",
+   "file": "packages/provider-inference/src/providers/cloud/anthropic-compatible/index.ts",
+   "line": 73,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "packages/provider-inference/src/providers/cloud/anthropic-compatible/index.ts:73",
+    "note": "Reuses createAnthropic with the Messages protocol, so it sends the same breakpoints."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/text-stream.ts:61",
+    "note": "Same adapter and totals as the Anthropic row.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:238",
+    "note": "Same loss.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/generation.ts:136",
+    "note": "Same.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/provider-inference/src/providers/cloud/anthropic/index.ts:301",
+    "note": "Same bounds as the Anthropic row."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/provider-inference/src/providers/cloud/anthropic/index.ts:253",
+    "note": "Same; a model the catalog does not list gets the smallest catalog limit."
+   }
+  },
+  {
+   "binding": "OpenAI provider (Responses API by default, Chat Completions optional)",
+   "file": "packages/provider-inference/src/providers/cloud/openai/index.ts",
+   "line": 67,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/provider-inference/src/providers/cloud/openai/index.ts:67",
+    "note": "OpenAI reuses a matching prefix by itself; prompt_cache_key is an optional routing hint (fact openai-prompt-caching). The core sends store:false on Responses (text-stream.ts:23) and replays encrypted reasoning, which keeps the prefix stable."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/text-stream.ts:61",
+    "note": "Responses input_tokens and Chat Completions prompt_tokens include the cached tokens (fact: read usage.input_tokens_details.cached_tokens for the share), and the SDK passes them as inputTokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:238",
+    "note": "The SDK maps cached_tokens to cacheReadInputTokens (xsai text-responses dist/index.js:261) and the app drops it.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/generation.ts:136",
+    "note": "incomplete with max_output_tokens maps to length in the SDK and is not read by the app.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:207",
+    "note": "Core retry as above."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/text-stream.ts:126",
+    "note": "No cap on the main chat."
+   }
+  },
+  {
+   "binding": "Generic OpenAI-compatible provider and the catalog providers built on it (about 35: openai-compatible, deepseek, groq, openrouter-ai, mistral-ai, xai, together-ai, and the rest of providers/cloud)",
+   "file": "packages/provider-inference/src/xsai.ts",
+   "line": 196,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "packages/provider-inference/src/xsai.ts:196",
+    "note": "No marker is sent. Hosts with automatic prefix caching need none. A Claude model behind a router (openrouter-ai, aihubmix, 302-ai) would need one; the routers documentation is not in the fact store, so this is not raised."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/text-stream.ts:61",
+    "note": "prompt_tokens is the total and includes cached tokens (fact openai-prompt-caching describes cached_tokens as the cached share); the SDK also reads prompt_cache_hit_tokens for DeepSeek (xsai text-chat dist/index.js:27).",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:238",
+    "note": "Dropped as above.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/generation.ts:136",
+    "note": "Same.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:207",
+    "note": "Core retry as above."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/text-stream.ts:126",
+    "note": "No cap on the main chat."
+   }
+  },
+  {
+   "binding": "Azure OpenAI chat-completions fetch shim",
+   "file": "packages/provider-inference/src/providers/cloud/azure-openai/index.ts",
+   "line": 139,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/provider-inference/src/providers/cloud/azure-openai/index.ts:139",
+    "note": "The shim forwards the body and adds no marker; the page in the store is the OpenAI prefix-cache guide, Azure pages are not in the store, so nothing more is asserted."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/text-stream.ts:61",
+    "note": "Usage chunk is passed through unchanged to the SDK, as for OpenAI chat-completions.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:238",
+    "note": "Dropped in core as above.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/generation.ts:136",
+    "note": "Same.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:207",
+    "note": "Core retry; the shim itself does not retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/provider-inference/src/providers/cloud/azure-openai/index.ts:143",
+    "note": "Maps whichever cap the caller set to max_completion_tokens, so a configured cap reaches Azure."
+   }
+  },
+  {
+   "binding": "Amazon Bedrock Converse fetch shim (non-streaming /converse re-emitted as one SSE chunk)",
+   "file": "packages/provider-inference/src/providers/cloud/amazon-bedrock/index.ts",
+   "line": 104,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "packages/provider-inference/src/providers/cloud/amazon-bedrock/index.ts:113",
+    "note": "No cachePoint block is placed after the system prompt or the history. The Anthropic provider caches the same chat; this path does not.",
+    "finding": "bedrock-cache"
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "packages/provider-inference/src/providers/cloud/amazon-bedrock/index.ts:132",
+    "note": "The response type has output and stopReason only. usage (inputTokens, outputTokens, cacheReadInputTokens, cacheWriteInputTokens, fact bedrock-converse-usage) is never read and no usage chunk is emitted, so the app records usage as unavailable.",
+    "fact": "bedrock-converse-usage",
+    "note_ref": "The Amazon Bedrock adapter drops the Converse usage object, so Bedrock chats report no usage"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/provider-inference/src/providers/cloud/amazon-bedrock/index.ts:132",
+    "note": "Nothing about cache tokens survives the shim.",
+    "note_ref": "The Amazon Bedrock adapter drops the Converse usage object, so Bedrock chats report no usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/provider-inference/src/providers/cloud/amazon-bedrock/index.ts:142",
+    "note": "stopReason is mapped (end_turn to stop, others pass through; max_tokens becomes length in the SDK) and then lost in core, which does not read it.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:207",
+    "note": "Core retry; the shim does not retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/provider-inference/src/providers/cloud/amazon-bedrock/index.ts:107",
+    "note": "Every request carries a cap: the caller value, or 4096 when the caller sent none (the main chat sends none). A reply longer than 4096 tokens ends with max_tokens."
+   }
+  },
+  {
+   "binding": "Google Gemini through its OpenAI-compatible endpoint",
+   "file": "packages/provider-inference/src/providers/cloud/google-generative-ai/index.ts",
+   "line": 19,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/provider-inference/src/providers/cloud/google-generative-ai/index.ts:19",
+    "note": "Implicit caching needs no marker (fact fetch:6430e813, captured 2026-12-31: \"Implicit context caching reuses matching prompt prefixes with no setup calls or storage fees\")."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/text-stream.ts:61",
+    "note": "The compatible endpoint reports prompt_tokens as the total; that the cached part is inside it is read from the fact, not from a response.",
+    "fact": "fetch:6430e813"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:238",
+    "note": "Dropped as above.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/generation.ts:136",
+    "note": "Same.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:207",
+    "note": "Core retry as above."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/text-stream.ts:126",
+    "note": "No cap on the main chat."
+   }
+  },
+  {
+   "binding": "Provider validation probe (\"ping\")",
+   "file": "packages/provider-inference/src/validators/openai-compatible.ts",
+   "line": 159,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/provider-inference/src/validators/openai-compatible.ts:159",
+    "note": "One 4-character prompt; far below any cacheable size."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/provider-inference/src/validators/openai-compatible.ts:159",
+    "note": "The probe reads no usage.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/provider-inference/src/validators/openai-compatible.ts:159",
+    "note": "No counter on this path."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "packages/provider-inference/src/validators/openai-compatible.ts:159",
+    "note": "Only success or failure is used."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/provider-inference/src/validators/openai-compatible.ts:188",
+    "note": "On failure the probe repeats once without the output limit, which changes the request; not an identical retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/provider-inference/src/validators/openai-compatible.ts:162",
+    "note": "Cap of 16 tokens, sent."
+   }
+  },
+  {
+   "binding": "Conversation compaction summariser",
+   "file": "packages/stage-ui/src/stores/chat.ts",
+   "line": 1390,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "packages/provider-inference/src/providers/cloud/anthropic/index.ts:256",
+    "note": "Goes through the selected provider adapter, so Anthropic gets its breakpoints; other providers cache by themselves."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/stage-ui/src/stores/chat.ts:1390",
+    "note": "The call passes no onUsage, so no counter sees the summary request.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/stage-ui/src/stores/chat.ts:1390",
+    "note": "No counter on this path."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/stage-ui/src/stores/chat.ts:1412",
+    "note": "The summary is joined from text deltas; only an empty text is rejected (conversation-compact.ts:255), a cut one is accepted.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:207",
+    "note": "Core retry as above."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "packages/stage-ui/src/stores/chat.ts:1402",
+    "note": "Cap of 2048 tokens, sent (documented in docs/ai/adr/2026-11-08-conversation-compact.md:20)."
+   }
+  },
+  {
+   "binding": "Tool auto-approval review (stage-tamagotchi)",
+   "file": "apps/stage-tamagotchi/src/renderer/stores/tools/mcp.ts",
+   "line": 47,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "apps/stage-tamagotchi/src/renderer/stores/tools/mcp.ts:47",
+    "note": "Short one-shot review prompts through the shared text-generation path; provider adapter rules apply."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "apps/stage-tamagotchi/src/renderer/stores/tools/mcp.ts:47",
+    "note": "Reply text only; usage is not read.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "apps/stage-tamagotchi/src/renderer/stores/tools/mcp.ts:47",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/stage-ui/src/composables/text-generation.ts:46",
+    "note": "Returns the reply string; the finish reason is not read. The review parses the reply, so a cut reply fails to parse rather than passing.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:207",
+    "note": "Core retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "apps/stage-tamagotchi/src/renderer/stores/tools/mcp.ts:51",
+    "note": "Caps AUTO_REVIEW_FAST_MAX_TOKENS or AUTO_REVIEW_THINKING_MAX_TOKENS, sent through useTextGeneration."
+   }
+  },
+  {
+   "binding": "Side tasks through useTextGeneration: voice end judge, voice rephrase, profile facts review, tool cards, card ask",
+   "file": "packages/stage-ui/src/composables/text-generation.ts",
+   "line": 46,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/stage-ui/src/composables/text-generation.ts:46",
+    "note": "Short task prompts below any cacheable size on most providers; adapter rules apply."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/stage-ui/src/composables/text-generation.ts:46",
+    "note": "Usage is not read on this path.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/stage-ui/src/composables/text-generation.ts:46",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/stage-ui/src/composables/text-generation.ts:62",
+    "note": "Returns the reply text; the finish reason is not read. The JSON consumers (rephrase, facts review) reject unparsable text.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:207",
+    "note": "Core retry."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "packages/stage-ui/src/composables/text-generation.ts:53",
+    "note": "The cap is optional and no caller in the repo sets it except the auto-approval review."
+   }
+  },
+  {
+   "binding": "generateTextFrom for evals and scripts (packages/agents)",
+   "file": "packages/agents/src/generate-text.ts",
+   "line": 29,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/agents/src/generate-text.ts:29",
+    "note": "Same core path; provider adapter rules apply."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/agents/src/generate-text.ts:29",
+    "note": "Usage is not read.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/agents/src/generate-text.ts:29",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/agents/src/generate-text.ts:46",
+    "note": "Returns text only.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:207",
+    "note": "Core retry."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "packages/agents/src/generate-text.ts:29",
+    "note": "No cap."
+   }
+  },
+  {
+   "binding": "Vision frame description (stage-ui)",
+   "file": "packages/stage-ui/src/composables/vision/use-vision-inference.ts",
+   "line": 88,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/stage-ui/src/composables/vision/use-vision-inference.ts:88",
+    "note": "Frame image per call; no repeated text prefix worth marking."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "packages/stage-ui/src/composables/vision/use-vision-inference.ts:88",
+    "note": "Usage is not read.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "packages/stage-ui/src/composables/vision/use-vision-inference.ts:88",
+    "note": "No counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/stage-ui/src/composables/vision/use-vision-inference.ts:95",
+    "note": "Description text is used as returned.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:207",
+    "note": "Core retry; the 60-second style timeout aborts the request (VISION_INFERENCE_TIMEOUT_MS)."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "packages/stage-ui/src/composables/vision/use-vision-inference.ts:88",
+    "note": "No cap."
+   }
+  },
+  {
+   "binding": "Character orchestrator stream",
+   "file": "packages/stage-ui/src/stores/character/orchestrator/store.ts",
+   "line": 67,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "packages/stage-ui/src/stores/character/orchestrator/store.ts:67",
+    "note": "Same core path as the chat; adapter rules apply."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/text-stream.ts:61",
+    "note": "Same totals as the core row.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:238",
+    "note": "Same loss.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/generation.ts:136",
+    "note": "Same.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "packages/core-agent/src/runtime/llm-service.ts:207",
+    "note": "Core retry."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "packages/core-agent/src/runtime/text-stream.ts:126",
+    "note": "No cap."
+   }
+  },
+  {
+   "binding": "Minecraft bot decision call (OpenAI-compatible chat)",
+   "file": "integrations/minecraft/src/cognitive/conscious/llm-agent.ts",
+   "line": 88,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "integrations/minecraft/src/cognitive/conscious/llm-agent.ts:88",
+    "note": "OpenAI-compatible hosts; automatic prefix caching needs no marker (fact openai-prompt-caching)."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "integrations/minecraft/src/cognitive/conscious/brain.ts:1921",
+    "note": "Logs the SDK usage object whole (prompt_tokens style total, as the SDK reports it).",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "integrations/minecraft/src/cognitive/conscious/brain.ts:106",
+    "note": "The debug type holds prompt, completion and total only.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "integrations/minecraft/src/cognitive/conscious/llm-agent.ts:113",
+    "note": "Only the text is used; a cut JSON reply fails the parse and burns an attempt.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "integrations/minecraft/src/cognitive/conscious/brain.ts:1848",
+    "note": "At most 3 attempts, only for errors that look recoverable (llmlogic.ts shouldRetryError), 150 ms or a rate-limit backoff up to 5 s between them, each attempt with a 60 s timeout."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "integrations/minecraft/src/cognitive/conscious/llm-agent.ts:95",
+    "note": "No cap is sent."
+   }
+  },
+  {
+   "binding": "Satori bot action planner",
+   "file": "integrations/satori-bot/src/core/planner/llm-client.ts",
+   "line": 61,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "integrations/satori-bot/src/core/planner/llm-client.ts:61",
+    "note": "OpenAI-compatible hosts; the date is in the last user message, after the stable system prompt and history, so the prefix is not broken."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "integrations/satori-bot/src/core/planner/llm-client.ts:81",
+    "note": "Logs the SDK total.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "integrations/satori-bot/src/core/planner/llm-client.ts:81",
+    "note": "Logs prompt, completion and total only.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "integrations/satori-bot/src/core/planner/llm-client.ts:70",
+    "note": "Only text is used; a cut JSON action fails the schema parse and the turn throws.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "integrations/satori-bot/src/core/planner/llm-client.ts:61",
+    "note": "No retry in this function."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "integrations/satori-bot/src/core/planner/llm-client.ts:61",
+    "note": "No cap is sent."
+   }
+  },
+  {
+   "binding": "Telegram bot reply planner",
+   "file": "integrations/telegram-bot/src/llm/actions.ts",
+   "line": 75,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "integrations/telegram-bot/src/llm/actions.ts:75",
+    "note": "OpenAI-compatible hosts; automatic caching."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "integrations/telegram-bot/src/llm/actions.ts:75",
+    "note": "Logs or uses the SDK total only.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/actions.ts:75",
+    "note": "No cached count is recorded.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/actions.ts:75",
+    "note": "Only the text is used.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/actions.ts:75",
+    "note": "No retry here."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/actions.ts:75",
+    "note": "No cap is sent."
+   }
+  },
+  {
+   "binding": "Telegram bot message splitter",
+   "file": "integrations/telegram-bot/src/bots/telegram/agent/actions/send-message.ts",
+   "line": 87,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "integrations/telegram-bot/src/bots/telegram/agent/actions/send-message.ts:87",
+    "note": "OpenAI-compatible hosts; automatic caching."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "integrations/telegram-bot/src/bots/telegram/agent/actions/send-message.ts:87",
+    "note": "Logs or uses the SDK total only.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/bots/telegram/agent/actions/send-message.ts:87",
+    "note": "No cached count is recorded.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/bots/telegram/agent/actions/send-message.ts:87",
+    "note": "Only the text is used.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/bots/telegram/agent/actions/send-message.ts:87",
+    "note": "No retry here."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/bots/telegram/agent/actions/send-message.ts:87",
+    "note": "No cap is sent."
+   }
+  },
+  {
+   "binding": "Telegram bot sticker description",
+   "file": "integrations/telegram-bot/src/llm/sticker.ts",
+   "line": 41,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "integrations/telegram-bot/src/llm/sticker.ts:41",
+    "note": "Image call; no repeated text prefix."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "integrations/telegram-bot/src/llm/sticker.ts:41",
+    "note": "Logs or uses the SDK total only.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/sticker.ts:41",
+    "note": "No cached count is recorded.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/sticker.ts:41",
+    "note": "Only the text is used.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/sticker.ts:41",
+    "note": "No retry here."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/sticker.ts:41",
+    "note": "No cap is sent."
+   }
+  },
+  {
+   "binding": "Telegram bot photo description",
+   "file": "integrations/telegram-bot/src/llm/photo.ts",
+   "line": 28,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "integrations/telegram-bot/src/llm/photo.ts:28",
+    "note": "Image call; no repeated text prefix."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "integrations/telegram-bot/src/llm/photo.ts:28",
+    "note": "Logs or uses the SDK total only.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/photo.ts:28",
+    "note": "No cached count is recorded.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/photo.ts:28",
+    "note": "Only the text is used.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/photo.ts:28",
+    "note": "No retry here."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/photo.ts:28",
+    "note": "No cap is sent."
+   }
+  },
+  {
+   "binding": "Telegram bot animated sticker, one vision call per sampled frame (at most 8)",
+   "file": "integrations/telegram-bot/src/llm/animated-sticker.ts",
+   "line": 100,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "integrations/telegram-bot/src/llm/animated-sticker.ts:100",
+    "note": "The system prompt is about 200 tokens and carries the frame number; below any cacheable size."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "integrations/telegram-bot/src/llm/animated-sticker.ts:100",
+    "note": "Logs or uses the SDK total only.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/animated-sticker.ts:100",
+    "note": "No cached count is recorded.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/animated-sticker.ts:100",
+    "note": "Only the text is used.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/animated-sticker.ts:100",
+    "note": "No retry; a failed frame is skipped."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/animated-sticker.ts:100",
+    "note": "No cap is sent."
+   }
+  },
+  {
+   "binding": "Telegram bot animated sticker, consolidation call",
+   "file": "integrations/telegram-bot/src/llm/animated-sticker.ts",
+   "line": 155,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "integrations/telegram-bot/src/llm/animated-sticker.ts:155",
+    "note": "One call per sticker; the prompt is built from the frame descriptions."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "integrations/telegram-bot/src/llm/animated-sticker.ts:155",
+    "note": "Logs or uses the SDK total only.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/animated-sticker.ts:155",
+    "note": "No cached count is recorded.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/animated-sticker.ts:155",
+    "note": "Only the text is used.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/animated-sticker.ts:155",
+    "note": "No retry here."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/animated-sticker.ts:155",
+    "note": "No cap is sent."
+   }
+  },
+  {
+   "binding": "Telegram bot embeddings: sticker",
+   "file": "integrations/telegram-bot/src/llm/sticker.ts",
+   "line": 77,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "integrations/telegram-bot/src/llm/sticker.ts:77",
+    "note": "Embedding; no cache concept."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "integrations/telegram-bot/src/llm/sticker.ts:77",
+    "note": "Logs or uses the SDK total only.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/sticker.ts:77",
+    "note": "No cached count is recorded.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/sticker.ts:77",
+    "note": "Only the text is used.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/sticker.ts:77",
+    "note": "No retry here."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/sticker.ts:77",
+    "note": "No cap is sent."
+   }
+  },
+  {
+   "binding": "Telegram bot embeddings: photo",
+   "file": "integrations/telegram-bot/src/llm/photo.ts",
+   "line": 63,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "integrations/telegram-bot/src/llm/photo.ts:63",
+    "note": "Embedding; no cache concept."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "integrations/telegram-bot/src/llm/photo.ts:63",
+    "note": "Logs or uses the SDK total only.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/photo.ts:63",
+    "note": "No cached count is recorded.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/photo.ts:63",
+    "note": "Only the text is used.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/photo.ts:63",
+    "note": "No retry here."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/llm/photo.ts:63",
+    "note": "No cap is sent."
+   }
+  },
+  {
+   "binding": "Telegram bot embeddings: stored chat message",
+   "file": "integrations/telegram-bot/src/models/chat-message.ts",
+   "line": 37,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "integrations/telegram-bot/src/models/chat-message.ts:37",
+    "note": "Embedding; no cache concept."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "integrations/telegram-bot/src/models/chat-message.ts:37",
+    "note": "Logs or uses the SDK total only.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/models/chat-message.ts:37",
+    "note": "No cached count is recorded.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/models/chat-message.ts:37",
+    "note": "Only the text is used.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/models/chat-message.ts:37",
+    "note": "No retry here."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/models/chat-message.ts:37",
+    "note": "No cap is sent."
+   }
+  },
+  {
+   "binding": "Telegram bot embeddings: unread messages, retried",
+   "file": "integrations/telegram-bot/src/bots/telegram/agent/actions/read-message.ts",
+   "line": 52,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "integrations/telegram-bot/src/bots/telegram/agent/actions/read-message.ts:52",
+    "note": "Embedding; no cache concept."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "integrations/telegram-bot/src/bots/telegram/agent/actions/read-message.ts:52",
+    "note": "Logs or uses the SDK total only.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/bots/telegram/agent/actions/read-message.ts:52",
+    "note": "No cached count is recorded.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/bots/telegram/agent/actions/read-message.ts:52",
+    "note": "Only the text is used.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/bots/telegram/agent/actions/read-message.ts:52",
+    "note": "withRetry(..., { retry: 5 }) repeats the same embedding up to 5 times on any failure it is given."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "integrations/telegram-bot/src/bots/telegram/agent/actions/read-message.ts:52",
+    "note": "No cap is sent."
+   }
+  },
+  {
+   "binding": "Telegram bot embeddings: backfill script",
+   "file": "integrations/telegram-bot/scripts/embed-all-chat-messages.ts",
+   "line": 62,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "integrations/telegram-bot/scripts/embed-all-chat-messages.ts:62",
+    "note": "Embedding; no cache concept."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "integrations/telegram-bot/scripts/embed-all-chat-messages.ts:62",
+    "note": "Logs or uses the SDK total only.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "integrations/telegram-bot/scripts/embed-all-chat-messages.ts:62",
+    "note": "No cached count is recorded.",
+    "note_ref": "The cached share of input tokens is dropped before the app records usage"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "integrations/telegram-bot/scripts/embed-all-chat-messages.ts:62",
+    "note": "Only the text is used.",
+    "note_ref": "A reply cut at the output limit is stored as complete, and the conversation summary can be cut at its 2048-token cap"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "integrations/telegram-bot/scripts/embed-all-chat-messages.ts:62",
+    "note": "No retry here."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "integrations/telegram-bot/scripts/embed-all-chat-messages.ts:62",
+    "note": "No cap is sent."
+   }
+  },
+  {
+   "binding": "Server gateway: OpenAI-compatible chat completions and responses proxy with LLM router and flux billing",
+   "file": "server/apps/api/src/services/adapters/llm/responses.ts",
+   "line": 41,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "server/apps/api/src/services/adapters/llm/responses.ts:41",
+    "note": "The gateway forwards the client body; any marker is the client's. It adds none."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "server/apps/api/src/services/domain/generation-usage.ts:76",
+    "note": "Charge comes from the cost the upstream reports (OpenRouter cost field, adapters/llm/cost.ts), which already prices cached tokens; token counts are logged separately.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "server/apps/api/src/services/domain/generation-usage.ts:77",
+    "note": "cached_tokens and cache_write_tokens are recorded in llm_request_log and the OpenTelemetry counters (otel/index.ts cacheReadInputTokens, cacheWriteInputTokens)."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "server/apps/api/src/services/domain/generation-usage.ts:82",
+    "note": "finish_reason is extracted and logged for each request."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "server/apps/api/src/services/domain/llm-router/router.ts:484",
+    "note": "Falls over to the next key or upstream on 401, 402, 403, 429 and 5xx by default; each candidate is tried once per attempt chain with a 30 s attempt and 60 s chain timeout. Moving to another key on 401/402/403 is key rotation, not a repeat of the same key."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "server/apps/api/src/services/domain/llm-router/router.ts:484",
+    "note": "The gateway sets no cap of its own; the client's cap is forwarded."
+   }
+  },
+  {
+   "binding": "Server audio transcription stream route",
+   "file": "server/apps/api/src/routes/audio-transcription-stream/route.ts",
+   "line": 24,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Speech to text: audio in, text out. There is no repeated text prefix, no cache marker, and usage is billed by audio duration."
+  },
+  {
+   "binding": "Speech synthesis and transcription providers: mimo-audio, openrouter-audio-speech, google-gemini-audio-speech, google-gemini-transcription, openai-audio, minimax-speech, elevenlabs, unspeech",
+   "file": "packages/provider-inference/src/providers/cloud/mimo-audio/index.ts",
+   "line": 93,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Audio generation or recognition requests: no reusable text prefix, no cache semantics, no retry or cap policy to audit for tokens."
+  },
+  {
+   "binding": "Embedding provider binding (embeddings() in createOpenAICompatibleProvider)",
+   "file": "packages/provider-inference/src/xsai.ts",
+   "line": 203,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Embeddings have no cache marker, no stop reason and no output cap; the only callers are the Telegram rows above and memory code, which sends a single input per call."
+  },
+  {
+   "binding": "Apple Vision on-device provider",
+   "file": "packages/stage-ui/src/libs/providers/providers/apple-vision/index.ts",
+   "line": 9,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Runs on the device through a native plugin; no provider request."
+  },
+  {
+   "binding": "Component calling demo page",
+   "file": "apps/component-calling/src/pages/index.vue",
+   "line": 356,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Demo page in the repo that streams one chat request; no loop, no cache or usage handling, and not shipped in the stage apps."
+  },
+  {
+   "binding": "Image generation widget (Nano Banana, Gemini generateContent)",
+   "file": "apps/stage-tamagotchi/src/main/services/airi/widgets/providers/nanobanana.ts",
+   "line": 69,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Image output from one prompt and one image; no repeated prefix, no stop reason acted on, billed per image."
+  },
+  {
+   "binding": "Eval: asr-rewrite voice transcription rephrase",
+   "file": "evals/asr-rewrite/evals/voice-transcription-rephrase.eval.ts",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Eval harness run by developers on demand, calling the same agent code as the app (packages/agents); nothing separate to audit."
+  },
+  {
+   "binding": "Eval: tts-speech-formula judge, listener, speech and telemetry helpers",
+   "file": "evals/tts-speech-formula/eval/shared/telemetry.ts",
+   "line": 40,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Eval harness run by developers on demand; one call per case with the model the developer names, no loop and no shipped behaviour."
+  },
+  {
+   "binding": "Discord bot transcription",
+   "file": "integrations/discord-bot/src/pipelines/tts.ts",
+   "line": 12,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Speech to text; no text prefix, no cache semantics."
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "bedrock-cache",
+   "terms": "bedrock,converse,cachePoint,prompt cache,cache",
+   "files": [
+    "packages/provider-inference/src/providers/cloud/amazon-bedrock/index.ts"
+   ],
+   "before": null,
+   "matches": [
+    "pr#2815",
+    "pr#3404",
+    "pr#826",
+    "pr#1350",
+    "pr#2213",
+    "pr#2608",
+    "pr#2833",
+    "pr#2896",
+    "pr#3548",
+    "pr#3900"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 169, prs 1500, discussions 105, commits 300, capped=True"
+  },
+  {
+   "finding": "compact-summary-cut",
+   "terms": "summary,compact,truncat,finish reason,maxTokens,length",
+   "files": [
+    "packages/stage-ui/src/stores/chat.ts",
+    "packages/core-agent/src/messages/conversation-compact.ts"
+   ],
+   "before": null,
+   "matches": [
+    "pr#3387",
+    "pr#2876",
+    "issue#3031",
+    "pr#3496",
+    "pr#3744",
+    "pr#3853",
+    "pr#3943",
+    "issue#3335",
+    "pr#3045",
+    "pr#3378"
+   ],
+   "pr_file_hits": [
+    "#4001",
+    "#3990",
+    "#1518",
+    "#3596",
+    "#3979",
+    "#3860",
+    "#3943",
+    "#3946",
+    "#3895",
+    "#3632",
+    "#3714"
+   ],
+   "coverage": "issues 169, prs 1500, discussions 105, commits 300, capped=True"
+  },
+  {
+   "finding": "bedrock-usage",
+   "terms": "bedrock,usage,token usage,converse,usageSource",
+   "files": [
+    "packages/provider-inference/src/providers/cloud/amazon-bedrock/index.ts"
+   ],
+   "before": null,
+   "matches": [
+    "pr#3738",
+    "pr#171",
+    "pr#170",
+    "pr#169",
+    "pr#2783",
+    "pr#3173",
+    "pr#3373",
+    "pr#3389",
+    "pr#3811",
+    "issue#3335"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 169, prs 1500, discussions 105, commits 300, capped=True"
+  },
+  {
+   "finding": "cache-breakdown",
+   "terms": "cache tokens,cachedTokens,cacheRead,usage,LlmUsage,token usage",
+   "files": [
+    "packages/core-agent/src/types/llm.ts",
+    "packages/core-agent/src/runtime/llm-service.ts"
+   ],
+   "before": null,
+   "matches": [
+    "pr#3738",
+    "pr#171",
+    "pr#170",
+    "pr#169",
+    "pr#2783",
+    "pr#3173",
+    "pr#3373",
+    "pr#3389",
+    "pr#3811",
+    "issue#3335"
+   ],
+   "pr_file_hits": [
+    "#2902"
+   ],
+   "coverage": "issues 169, prs 1500, discussions 105, commits 300, capped=True"
+  },
+  {
+   "finding": "satori-gpt4",
+   "terms": "satori,gpt-4,LLM_MODEL,retired model",
+   "files": [
+    "integrations/satori-bot/.env.example",
+    "integrations/satori-bot/README.md"
+   ],
+   "before": null,
+   "matches": [
+    "pr#3352",
+    "pr#1155",
+    "pr#1029",
+    "issue#3180",
+    "pr#3767",
+    "pr#1983",
+    "pr#3993",
+    "pr#3996"
+   ],
+   "pr_file_hits": [
+    "#3903"
+   ],
+   "coverage": "issues 169, prs 1500, discussions 105, commits 300, capped=True"
+  },
+  {
+   "finding": "finish-reason",
+   "terms": "finishReason,finish reason,truncated,max tokens,cut off",
+   "files": [
+    "packages/core-agent/src/runtime/generation.ts"
+   ],
+   "before": null,
+   "matches": [
+    "issue#2161",
+    "pr#193",
+    "pr#2675",
+    "pr#2791",
+    "pr#3189",
+    "issue#3170",
+    "pr#3281",
+    "pr#3378",
+    "issue#2479",
+    "pr#3542"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 169, prs 1500, discussions 105, commits 300, capped=True"
+  }
+ ]
+}

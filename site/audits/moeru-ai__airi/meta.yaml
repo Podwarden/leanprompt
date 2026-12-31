@@ -1,0 +1,18 @@
+repo: https://github.com/moeru-ai/airi
+visibility: public
+commit: dc102dc2d9df1a308307bca65dbe0db7f13b1f8b
+leanprompt: 0.1.0-dev.17
+date: 2026-12-31
+status: draft
+headline: "Claude chats through Amazon Bedrock send no cache checkpoint"
+subtitle: "A self-hosted AI companion with realtime voice chat and game playing; its Anthropic provider already caches the chat prompt with three breakpoints."
+kind: Cache never hits
+figure:
+  finding: bedrock-cache
+  label: prompt tokens per 1,000 Bedrock chat calls that the cache could have served
+diagram:
+  app: "Amazon Bedrock adapter"
+  prompt: "System prompt and the whole chat history"
+  cache: "No cachePoint block in the Converse body"
+  bill: "about 2.4M prompt tokens per 1,000 Bedrock chat calls"
+  wrong: "The Anthropic path caches the same chat; this one does not"
