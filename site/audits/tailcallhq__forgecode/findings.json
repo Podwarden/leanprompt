@@ -1,0 +1,668 @@
+{
+  "v": 1,
+  "unattended": true,
+  "average_call": {
+    "prompt_tokens": 30000,
+    "output_tokens": 800
+  },
+  "findings": [
+    {
+      "id": "length-resend",
+      "rule": "LP-GE-05",
+      "file": "crates/forge_app/src/orch.rs",
+      "line": 332,
+      "saves": "both",
+      "severity": "high",
+      "status": "frequency-unknown",
+      "confirm": "how often a Forge response ends with finish_reason length (default max_tokens 20480) in Forge's own request logs",
+      "quote": "message.finish_reason == Some(FinishReason::Stop) && message.tool_calls.is_empty();",
+      "problem": "The agent loop treats only finish_reason stop with no tool calls as a finished turn. A reply cut off at the output limit (finish_reason length, which the Anthropic, Bedrock, Google and Responses adapters all produce) is neither an error nor a stop, so the loop appends the partial reply and sends the next request at once. There is no notice and no change to the cap, and this repeats up to max_requests_per_turn (100 by default). For Claude models a reply that is only reasoning is dropped before the next request, so that request repeats the previous one.",
+      "change": "On finish_reason length, end the turn with a visible message, or raise the cap once and say so; do not re-ask unchanged.",
+      "why": "Each repeat pays the whole prompt again (mostly cache reads) plus up to 20480 output tokens that are thrown away or re-spent on the same reasoning.",
+      "estimate": "no figure: depends on how often replies hit the 20480 cap, which the code cannot show",
+      "assumptions": "default config max_tokens = 20480 and max_requests_per_turn = 100 (crates/forge_config/.forge.toml:19 and :12); no share is given because the code gives no way to estimate how often the cap is hit",
+      "verify": "Mock one adapter to return finish_reason length with reasoning only: the number of requests sent in that turn should be 1, not up to 100."
+    },
+    {
+      "id": "title-main-model",
+      "rule": "LP-GE-08",
+      "file": "crates/forge_app/src/hooks/title_generation.rs",
+      "line": 63,
+      "saves": "both",
+      "severity": "medium",
+      "status": "size-unknown",
+      "confirm": "reasoning tokens a title call spends when the agent has reasoning on (read from one request's usage)",
+      "quote": "event.model_id.clone(),",
+      "problem": "The one-off call that writes a conversation title uses the agent's main model (line 63) and copies the agent's reasoning settings onto the request (line 66). A title of a few words is requested from the largest model the user picked, with thinking on when the agent has it on.",
+      "change": "Send the title call with reasoning off (or the lowest effort) and, where the provider has one, a small model; a config key for a title model would match the existing commit and suggest model keys.",
+      "why": "Thinking tokens are billed as output, and the call runs once for every new conversation.",
+      "estimate": "one extra call per conversation; size depends on the reasoning setting, not computed",
+      "assumptions": "agent reasoning is configured; Anthropic adaptive thinking or a budget, or an OpenAI effort, reaches the request through Context::reasoning",
+      "verify": "Start a conversation with reasoning on: the title request body should carry no reasoning or thinking field."
+    }
+  ],
+  "notes": [
+    {
+      "title": "A reply cut off at the output limit is not told apart from a finished one; cut-off tool arguments are repaired and run",
+      "rule": "LP-GE-12",
+      "severity": "high",
+      "finding": "length-resend",
+      "file": "crates/forge_domain/src/tools/catalog.rs",
+      "line": 1165,
+      "quote": "let parsed_args = value.arguments.parse()?;",
+      "problem": "Tool arguments go through json_repair (crates/forge_domain/src/tools/call/args.rs:100), which closes open strings and brackets: the repo's test turns {\"foo\":\"bar into {\"foo\":\"bar\"} (crates/forge_json_repair/tests/truncation.rs:64). The loop runs every tool call whatever the finish reason (orch.rs:332 reads only Stop), so a write whose content was cut at the output limit runs as a normal write with shorter content. The data command (crates/forge_app/src/data_gen.rs:136) never reads the finish reason either.",
+      "change": "When the finish reason is length, do not execute tool calls whose arguments were repaired; return an error to the model, or stop the turn with a message.",
+      "verify": "Feed an adapter a write tool call with arguments cut mid-content and finish_reason length: no file should be written."
+    },
+    {
+      "title": "Cache and prompt token counters mean different things in the Bedrock and Anthropic adapters",
+      "rule": "LP-GE-11",
+      "severity": "medium",
+      "file": "crates/forge_repo/src/provider/bedrock.rs",
+      "line": 429,
+      "quote": "prompt_tokens: forge_domain::TokenCount::Actual(u.input_tokens as usize),",
+      "problem": "With caching on, Bedrock inputTokens is the non-cached part only (AWS prompt-caching page, checked 2026-12-30). The adapter stores it as prompt_tokens (line 429) and puts reads plus writes in cached_tokens (line 426). The Anthropic adapter adds creation and reads to prompt_tokens (dto/anthropic/response.rs:180) and counts reads only in cached_tokens (line 189), though its comment at line 188 says creation is included. Bedrock total_tokens (line 433) feeds the compaction trigger (context.rs:624); whether AWS totalTokens counts cache is not stated.",
+      "change": "Use one definition: prompt_tokens = input + cache read + cache write, cached_tokens = cache reads, total = prompt + output, in both adapters; fix the comment at response.rs:188.",
+      "why": "The tracing log (crates/forge_app/src/hooks/tracing.rs:71) and, if AWS totalTokens leaves cache out, the compaction threshold read a smaller number than the request really carried.",
+      "verify": "For one Bedrock request with a cache hit, prompt_tokens equals inputTokens + cacheReadInputTokens + cacheWriteInputTokens."
+    },
+    {
+      "title": "Eval task files pin Claude Sonnet 4.5 (dated id), retired on 2026-11-30",
+      "rule": "LP-GE-13",
+      "severity": "medium",
+      "file": "benchmarks/evals/suggest/task.yml",
+      "line": 26,
+      "quote": "model: \"claude-sonnet-4-5-20250929\"",
+      "problem": "benchmarks/evals/suggest/task.yml:26 and benchmarks/evals/commit_no_markdown/task.yml:50 run the eval against claude-sonnet-4-5-20250929. Anthropic's deprecations page (checked 2026-12-30) lists it as Retired with retirement date November 30, 2026, and claude-sonnet-5-5 as Active.",
+      "change": "Point the eval sources at a model the provider still serves, for example claude-sonnet-5-5.",
+      "verify": "Run the two eval tasks against the anthropic provider entry: the request should no longer fail with a model-not-found error."
+    },
+    {
+      "title": "Semantic-search eval judge calls gemini-3-pro-preview, listed as retired on 2026-03-09",
+      "rule": "LP-GE-13",
+      "severity": "medium",
+      "file": "benchmarks/evals/semantic_search_quality/llm_judge.ts",
+      "line": 292,
+      "quote": "model: vertex(\"gemini-3-pro-preview\"),",
+      "problem": "llm_judge.ts:292 and test_queries.ts:64 call vertex(\"gemini-3-pro-preview\"). The leanprompt retirement table (retirements.md, checked 2026-11-27) lists it as retired with shutdown 2026-03-09 and replacement gemini-3.1-pro-preview. The Gemini deprecations page capture is not usable (script-rendered), so this is table evidence only and not confirmed from the page.",
+      "change": "Check the id on Google's deprecations page, then switch both calls to a served model.",
+      "verify": "Run run_eval.sh against Vertex: the judge call should return an evaluation instead of a model error."
+    },
+    {
+      "title": "Retry settings max_delay_secs and initial_backoff_ms never reach the retry strategy",
+      "file": "crates/forge_app/src/retry.rs",
+      "line": 20,
+      "quote": ".with_max_times(config.max_attempts)",
+      "problem": "retry_with_config builds the backoff from min_delay_ms, backoff_factor and max_attempts only (crates/forge_app/src/retry.rs:16-21). max_delay_secs (crates/forge_config/src/retry.rs:23) is never read, and initial_backoff_ms is only printed by the info command (crates/forge_main/src/info.rs:322, shown as 'Initial Backoff'), so a user who sets either gets no effect. Retry-After headers are not read either (no match in crates).",
+      "change": "Apply max_delay_secs with with_max_delay and honour Retry-After on 429, or remove the unused keys.",
+      "verify": "Set max_delay_secs = 5 and force repeated 503s: the gaps between attempts should stay at or below 5 seconds."
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "Anthropic Messages API (anthropic, claude_code, vertex_ai_anthropic, minimax, alibaba_coding, anthropic_compatible, OpenCode Zen Claude models)",
+      "file": "crates/forge_repo/src/provider/anthropic.rs",
+      "line": 124,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "crates/forge_app/src/dto/anthropic/transforms/set_cache.rs:35",
+        "note": "every system message gets cache_control (two blocks: static and non-static) plus one rolling marker on the last message (line 51); at most 3 breakpoints, tools sit before the system prefix"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "crates/forge_app/src/dto/anthropic/response.rs:180",
+        "note": "prompt_tokens = input + cache creation + cache read, as the provider page defines total input",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "crates/forge_app/src/dto/anthropic/response.rs:189",
+        "note": "cache reads are recorded separately (cached_tokens); cache creation tokens are only folded into prompt_tokens, the comment at line 188 says the field includes them but the code does not",
+        "note_ref": "Cache and prompt token counters mean different things in the Bedrock and Anthropic adapters"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "crates/forge_app/src/dto/anthropic/response.rs:217",
+        "note": "max_tokens is mapped to FinishReason::Length but the loop reads only Stop (orch.rs:332), so a cut-off is not acted on",
+        "finding": "length-resend"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "crates/forge_app/src/orch.rs:288",
+        "note": "the whole chat turn is retried on retryable errors: statuses 429/5xx/408/52x, overloaded events, up to 8 attempts with exponential backoff (.forge.toml:42); a length cut-off is also re-asked by the loop",
+        "finding": "length-resend"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "crates/forge_repo/src/provider/anthropic.rs:124",
+        "note": "max_tokens = context cap or 4000; the default config sets 20480 (apply_tunable_parameters.rs:28) so the cap reaches the request"
+      }
+    },
+    {
+      "binding": "OpenAI-compatible Chat Completions via OpenRouter, Forge (antinomy.ai) and Z.ai (cache marks added)",
+      "file": "crates/forge_app/src/dto/openai/transformers/pipeline.rs",
+      "line": 59,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "crates/forge_app/src/dto/openai/transformers/pipeline.rs:59",
+        "note": "cache_control on the first and last message for gemini, anthropic and minimax models, only when supports_open_router_params (OpenRouter, Forge, Z.ai)"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "crates/forge_app/src/dto/openai/response.rs:263",
+        "note": "prompt_tokens taken as reported (includes cached); cached_tokens read from prompt_tokens_details, not added on top",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "crates/forge_app/src/dto/openai/response.rs:268",
+        "note": "cached share recorded in cached_tokens; cache write tokens are not read"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "crates/forge_app/src/dto/openai/response.rs:344",
+        "note": "finish_reason parsed into FinishReason but only Stop ends the turn",
+        "finding": "length-resend"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "crates/forge_repo/src/provider/openai.rs:417",
+        "note": "errors pass through into_retry then the loop retry in orch.rs:288 (8 attempts)"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "crates/forge_app/src/dto/openai/request.rs:385",
+        "note": "max_tokens reaches the request (sent as max_tokens on OpenRouter-style hosts)"
+      }
+    },
+    {
+      "binding": "OpenAI-compatible Chat Completions, all other hosts (openai, azure, deepseek, xai, requesty, github_copilot, vllm, ollama, llama_cpp, nvidia, cerebras, fireworks and others in provider.json)",
+      "file": "crates/forge_repo/src/provider/openai.rs",
+      "line": 399,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "crates/forge_app/src/dto/openai/transformers/pipeline.rs:59",
+        "note": "no cache marks are sent to these hosts (MakeOpenAiCompat runs instead, pipeline.rs). OpenAI caches implicit prefixes with no marker (fact: only implicit caching is supported); for Requesty and GitHub Copilot serving Claude or Gemini models whether a marker is needed is unknown, check the provider docs",
+        "fact": "openai-prompt-caching"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "crates/forge_app/src/dto/openai/response.rs:263",
+        "note": "same reader as above: prompt_tokens as reported, cached_tokens from prompt_tokens_details",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "crates/forge_app/src/dto/openai/response.rs:268",
+        "note": "cached share recorded; cache_write_tokens (reported by OpenAI per the capture) is not read"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "crates/forge_app/src/dto/openai/response.rs:344",
+        "note": "same as the OpenRouter row",
+        "finding": "length-resend"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "crates/forge_repo/src/provider/openai.rs:417",
+        "note": "same retry path, 8 attempts"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "crates/forge_app/src/dto/openai/transformers/make_openai_compat.rs:39",
+        "note": "max_tokens is moved to max_completion_tokens on these hosts, so the cap reaches the request"
+      }
+    },
+    {
+      "binding": "OpenAI Responses API (codex, vivgrid, lm_studio, meta, openai_responses_compatible, OpenCode GPT-5 models)",
+      "file": "crates/forge_repo/src/provider/openai_responses/repository.rs",
+      "line": 697,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "crates/forge_repo/src/provider/openai_responses/request.rs:380",
+        "note": "implicit caching with no marker (fact); prompt_cache_key = conversation id is sent",
+        "fact": "openai-prompt-caching"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "crates/forge_repo/src/provider/openai_responses/response.rs:136",
+        "note": "input_tokens as reported, cached_tokens from input_tokens_details",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "crates/forge_repo/src/provider/openai_responses/response.rs:136",
+        "note": "cached share recorded; cache_write_tokens not read"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "crates/forge_repo/src/provider/openai_responses/response.rs:534",
+        "note": "incomplete responses are mapped to FinishReason::Length, then ignored by the loop (orch.rs:332)",
+        "finding": "length-resend"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "crates/forge_repo/src/provider/openai_responses/repository.rs:697",
+        "note": "into_retry plus the loop retry (8 attempts)"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "crates/forge_repo/src/provider/openai_responses/request.rs:354",
+        "note": "max_output_tokens is sent, except the codex backend where CodexTransformer sets it to None (codex_transformer.rs:24) because the backend rejects it, so the cap does nothing there"
+      }
+    },
+    {
+      "binding": "AWS Bedrock Converse stream (bedrock)",
+      "file": "crates/forge_repo/src/provider/bedrock.rs",
+      "line": 226,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "crates/forge_repo/src/provider/bedrock.rs:217",
+        "note": "cache points after the first system block and at the end of the last message, only for ids containing anthropic or claude (supports_caching, line 123); Nova models get none although the doc comment says Nova supports it"
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "crates/forge_repo/src/provider/bedrock.rs:429",
+        "note": "prompt_tokens = inputTokens, which excludes cache reads and writes when caching is on; cached_tokens = reads + writes",
+        "fact": "bedrock-usage-total-input",
+        "note_ref": "Cache and prompt token counters mean different things in the Bedrock and Anthropic adapters"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "crates/forge_repo/src/provider/bedrock.rs:426",
+        "note": "reads and writes are summed into one cached_tokens figure, so the hit share cannot be told from writes",
+        "note_ref": "Cache and prompt token counters mean different things in the Bedrock and Anthropic adapters"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "crates/forge_repo/src/provider/bedrock.rs:406",
+        "note": "MaxTokens mapped to Length, then ignored by the loop",
+        "finding": "length-resend"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "crates/forge_repo/src/provider/bedrock.rs:1085",
+        "note": "into_retry plus the loop retry (8 attempts)"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "crates/forge_repo/src/provider/bedrock.rs:591",
+        "note": "max_tokens set in InferenceConfiguration from the configured cap (20480 by default); the cap reaches the request"
+      }
+    },
+    {
+      "binding": "Google Gemini generateContent (vertex_ai, google_ai_studio, OpenCode Gemini models)",
+      "file": "crates/forge_repo/src/provider/google.rs",
+      "line": 195,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "crates/forge_repo/src/provider/google.rs:195",
+        "note": "no cache marker is sent; Gemini 2.5 and newer cache implicitly by default (checked 2026-12-31, caching.md.txt, line 111)",
+        "fact": "fetch:6430e813"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "crates/forge_app/src/dto/google/response.rs:364",
+        "note": "prompt_token_count taken as the prompt and cached_content_token_count as the cached share; the captured page documents the Interactions API fields (total_input_tokens, total_cached_tokens, hit rate = cached / total input), not these generateContent fields, so the field semantics are inferred",
+        "fact": "fetch:6430e813"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "crates/forge_app/src/dto/google/response.rs:364",
+        "note": "cachedContentTokenCount recorded in cached_tokens"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "crates/forge_app/src/dto/google/response.rs:381",
+        "note": "MAX_TOKENS mapped to Length, then ignored by the loop",
+        "finding": "length-resend"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "crates/forge_repo/src/provider/google.rs:210",
+        "note": "into_retry plus the loop retry (8 attempts)"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "crates/forge_app/src/dto/google/request.rs:380",
+        "note": "maxOutputTokens sent from the configured cap"
+      }
+    },
+    {
+      "binding": "OpenCode Zen and Go router",
+      "file": "crates/forge_repo/src/provider/opencode.rs",
+      "line": 45,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "router only: each model id is sent to the Anthropic, Responses, Google or OpenAI adapter, which have their own rows above"
+    },
+    {
+      "binding": "Main agent loop and sub-agents (Orchestrator, task tool via AgentExecutor)",
+      "file": "crates/forge_app/src/orch.rs",
+      "line": 288,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "crates/forge_app/src/system_prompt.rs:137",
+        "note": "markers are added per adapter (rows above); the system prompt is split into a static block and a non-static block, which lets the markers cover a stable prefix"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "crates/forge_domain/src/context.rs:613",
+        "note": "usage of each reply is stored on its message and read back as total_tokens for compaction; correctness depends on the adapter rows",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "crates/forge_domain/src/message.rs:29",
+        "note": "the Usage struct has one cached_tokens field and no separate write counter; see the adapter rows"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "crates/forge_app/src/orch.rs:332",
+        "note": "only FinishReason::Stop ends the turn; Length is not read",
+        "finding": "length-resend"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "crates/forge_app/src/orch.rs:288",
+        "note": "retry_with_config around execute_chat_turn: up to 8 attempts, jitter, no Retry-After, includes empty completions (result_stream_ext.rs:285)"
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "crates/forge_app/src/apply_tunable_parameters.rs:28",
+        "note": "agent max_tokens (config default 20480) applied to the context"
+      }
+    },
+    {
+      "binding": "Conversation title generation",
+      "file": "crates/forge_app/src/title_generator.rs",
+      "line": 79,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "crates/forge_app/src/title_generator.rs:79",
+        "note": "one short call per conversation with its own random conversation id; nothing to reuse"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "crates/forge_app/src/title_generator.rs:79",
+        "note": "usage is dropped (only content is read); not metered",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "crates/forge_app/src/title_generator.rs:79",
+        "note": "usage not recorded for this call"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "crates/forge_app/src/title_generator.rs:81",
+        "note": "finish reason not read; a cut-off title is stored as the title",
+        "note_ref": "A reply cut off at the output limit is not told apart from a finished one; cut-off tool arguments are repaired and run"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "crates/forge_app/src/title_generator.rs:79",
+        "note": "no retry wrapper; a failure leaves the title unset"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "crates/forge_app/src/title_generator.rs:66",
+        "note": "no max_tokens set for a title call; on Anthropic the fallback is 4000, elsewhere the provider default",
+        "finding": "title-main-model"
+      }
+    },
+    {
+      "binding": "Commit message generation (forge commit)",
+      "file": "crates/forge_app/src/git_app.rs",
+      "line": 369,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "crates/forge_app/src/git_app.rs:369",
+        "note": "single call with a different diff every time; no stable prefix to cache"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "crates/forge_app/src/git_app.rs:370",
+        "note": "usage dropped; call is not metered",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "crates/forge_app/src/git_app.rs:370",
+        "note": "usage not recorded"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "crates/forge_app/src/git_app.rs:370",
+        "note": "finish reason not read; a cut-off JSON reply falls back to plain text and is used as the commit message",
+        "note_ref": "A reply cut off at the output limit is not told apart from a finished one; cut-off tool arguments are repaired and run"
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "crates/forge_app/src/git_app.rs:216",
+        "note": "retry_with_config wraps the call: same 8 attempts on retryable errors only"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "crates/forge_app/src/git_app.rs:369",
+        "note": "no max_tokens on this context (Context::default); Anthropic fallback 4000, others provider default"
+      }
+    },
+    {
+      "binding": "Shell command suggestion (forge suggest / command_generator)",
+      "file": "crates/forge_app/src/command_generator.rs",
+      "line": 96,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "crates/forge_app/src/command_generator.rs:96",
+        "note": "one short call per request; no repeated prefix"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "crates/forge_app/src/command_generator.rs:97",
+        "note": "usage dropped; not metered",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "crates/forge_app/src/command_generator.rs:97",
+        "note": "usage not recorded"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "crates/forge_app/src/command_generator.rs:97",
+        "note": "finish reason not read; the reply is parsed as JSON and a cut-off reply fails the parse with an error"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "crates/forge_app/src/command_generator.rs:96",
+        "note": "no retry wrapper"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "crates/forge_app/src/command_generator.rs:96",
+        "note": "no cap set for this call"
+      }
+    },
+    {
+      "binding": "Structured data generation (forge data / data_gen)",
+      "file": "crates/forge_app/src/data_gen.rs",
+      "line": 136,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "crates/forge_app/src/data_gen.rs:136",
+        "note": "per-record calls share the system prompt and tool schema; this path sets no marker itself, so only the adapter defaults apply (markers added by the Anthropic and Bedrock adapters, none elsewhere)"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "crates/forge_app/src/data_gen.rs:137",
+        "note": "usage dropped; not metered",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "crates/forge_app/src/data_gen.rs:137",
+        "note": "usage not recorded"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "crates/forge_app/src/data_gen.rs:137",
+        "note": "finish reason not read; repaired cut-off arguments become output records",
+        "note_ref": "A reply cut off at the output limit is not told apart from a finished one; cut-off tool arguments are repaired and run"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "crates/forge_app/src/data_gen.rs:136",
+        "note": "no retry wrapper; a failed record fails the stream"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "crates/forge_app/src/data_gen.rs:136",
+        "note": "no cap set for this call"
+      }
+    },
+    {
+      "binding": "Context compaction",
+      "file": "crates/forge_app/src/compact.rs",
+      "line": 11,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "builds the summary locally with templates and transformers; compact.model is set but no request is sent from this path"
+    },
+    {
+      "binding": "Workspace search server (forge_services provider, semantic search)",
+      "file": "crates/forge_services/src/context_engine.rs",
+      "line": 1,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "calls Forge's own workspace server, which holds the embeddings; the app sends no provider request body from this repo"
+    },
+    {
+      "binding": "Eval harness: benchmarks task.yml runners and shell scripts",
+      "file": "benchmarks/evals/suggest/task.yml",
+      "line": 3,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "run the forge binary with --provider and --model, so the requests are the adapter rows above; the exception, the Vertex judge, has its own row"
+    },
+    {
+      "binding": "Eval judge: semantic search quality (Vercel AI SDK generateObject on Vertex)",
+      "file": "benchmarks/evals/semantic_search_quality/llm_judge.ts",
+      "line": 292,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "benchmarks/evals/semantic_search_quality/llm_judge.ts:292",
+        "note": "dev-only judge, one call per run; Gemini caches implicitly by default (fetch:6430e813 line 111)",
+        "fact": "fetch:6430e813"
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "benchmarks/evals/semantic_search_quality/llm_judge.ts:292",
+        "note": "usage not read or reported",
+        "fact": "fetch:6430e813"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "benchmarks/evals/semantic_search_quality/llm_judge.ts:292",
+        "note": "usage not read"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "benchmarks/evals/semantic_search_quality/llm_judge.ts:294",
+        "note": "finishReason of generateObject not read; the SDK raises when no object is produced"
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "benchmarks/evals/semantic_search_quality/llm_judge.ts:299",
+        "note": "the catch logs and rethrows; the SDK's own default retries apply (not read from the SDK at its pinned version)"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "benchmarks/evals/semantic_search_quality/llm_judge.ts:295",
+        "note": "no maxOutputTokens set",
+        "note_ref": "Semantic-search eval judge calls gemini-3-pro-preview, listed as retired on 2026-03-09"
+      }
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "title-main-model",
+      "terms": "title generation,generate title,title model,conversation title reasoning",
+      "files": [
+        "crates/forge_app/src/hooks/title_generation.rs",
+        "crates/forge_app/src/title_generator.rs"
+      ],
+      "before": null,
+      "matches": [
+        "pr#2573",
+        "pr#2905"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 249, prs 1500, discussions 18, commits 300, capped=True"
+    },
+    {
+      "finding": "bedrock-usage",
+      "terms": "bedrock cache tokens,bedrock usage,cacheReadInputTokens,prompt_tokens bedrock,compaction threshold bedrock",
+      "files": [
+        "crates/forge_repo/src/provider/bedrock.rs"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [],
+      "coverage": "issues 249, prs 1500, discussions 18, commits 300, capped=True"
+    },
+    {
+      "finding": "truncated-tool-args",
+      "terms": "truncated write,json repair,max_tokens cut,file truncated,incomplete tool call arguments,finish reason",
+      "files": [
+        "crates/forge_domain/src/tools/call/args.rs",
+        "crates/forge_json_repair/src/parser.rs"
+      ],
+      "before": null,
+      "matches": [
+        "issue#3624",
+        "pr#2561",
+        "issue#3191",
+        "issue#2874",
+        "pr#3640"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 249, prs 1500, discussions 18, commits 300, capped=True"
+    },
+    {
+      "finding": "length-resend",
+      "terms": "finish_reason length,truncated response,max_tokens reached,cut off response,incomplete response",
+      "files": [
+        "crates/forge_app/src/orch.rs"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [],
+      "coverage": "issues 249, prs 1500, discussions 18, commits 300, capped=True"
+    }
+  ]
+}

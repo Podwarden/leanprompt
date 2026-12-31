@@ -1,0 +1,17 @@
+repo: https://github.com/tailcallhq/forgecode
+visibility: public
+commit: a22b49288856d5b3f3ca57e8532683d54a662c8c
+leanprompt: 0.1.0-dev.17
+date: 2026-12-31
+status: draft
+headline: "A reply cut off at the output limit is not stopped, and its tool calls still run"
+subtitle: "An AI pair programmer for the terminal with adapters for many model providers; it already keeps a refusal out of the retry loop."
+kind: Cut-off answer
+figure:
+  finding: none
+  label: not estimated, how often a reply reaches the cap is not in the code
+diagram:
+  app: "Agent loop"
+  cap: "20,480 tokens in the default config"
+  then: "Appended, and the next request is sent at once"
+  wrong: "Only a stop finish ends the turn; a length finish is not read"
