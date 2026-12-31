@@ -1,0 +1,17 @@
+repo: https://github.com/wavetermdev/waveterm
+visibility: public
+commit: 2c128dd47baf4cf2a38153da4d2504c3720832bd
+leanprompt: 0.1.0-dev.17
+date: 2026-12-31
+status: draft
+headline: "A cut-off answer ends without any notice on three of four AI backends"
+subtitle: "An open-source terminal with a built-in AI panel; its Responses backend already tells the user when an answer hits the output cap."
+kind: Cut-off answer
+figure:
+  finding: none
+  label: not estimated, how often an answer reaches the cap is not in the code
+diagram:
+  app: "Wave AI panel"
+  cap: "4,096 tokens by default"
+  then: "The chat loop ends and the panel is not told"
+  wrong: "The finish reason is passed along and never used"
