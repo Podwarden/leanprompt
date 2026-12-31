@@ -1,0 +1,17 @@
+repo: https://github.com/harry0703/MoneyPrinterTurbo
+visibility: public
+commit: bcd9bdb78fa761ffbdb95edc864330a5a577e914
+leanprompt: 0.1.0-dev.17
+date: 2026-12-31
+status: draft
+headline: "The Cloudflare AI Gateway preset defaults to a model with a shutdown date"
+subtitle: "A tool that makes a short video from a topic or keyword, with the script written by an LLM; it already refuses a script that was cut off at the output limit."
+kind: Retired model
+figure:
+  finding: none
+  label: no token figure; a default model with a shutdown date costs no tokens of its own
+diagram:
+  app: "Cloudflare AI Gateway preset"
+  model: "openai/gpt-4.1-mini, its default"
+  provider: "OpenAI: deprecated, shutdown on 2027-01-14"
+  wrong: "A new install that leaves the model empty starts on this id"
