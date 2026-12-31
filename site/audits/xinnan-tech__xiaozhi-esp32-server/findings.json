@@ -1,0 +1,1071 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 2500,
+  "output_tokens": 120
+ },
+ "findings": [],
+ "notes": [
+  {
+   "title": "A failed memory summary is saved as the agent's memory",
+   "file": "main/manager-api/src/main/java/xiaozhi/modules/agent/service/impl/AgentChatSummaryServiceImpl.java",
+   "line": 419,
+   "quote": "if (StringUtils.isNotBlank(summary) && !summary.equals(\"服务暂不可用\") && !summary.equals(\"总结生成失败\")) {",
+   "problem": "generateSummaryWithHistory returns its error text as the summary (OpenAIStyleLLMServiceImpl.java:203 returns \"生成总结失败，请稍后重试\"; :112, :128 and :147 return other texts). The caller only rejects \"服务暂不可用\" and \"总结生成失败\", which the service never returns, and the branch at :414 checks nothing. generateChatSummary then wraps the text in a success DTO and generateAndSaveChatSummary stores it with setSummaryMemory, replacing the agent's earlier memory. The next summary is built from that error text as 历史记忆.",
+   "change": "Make the service signal failure (return null or throw) and treat blank or failed results as failure in callJavaLLMForSummaryWithHistory, so updateAgentById is not called and the earlier memory stays. Apply the same check on the :414 branch.",
+   "why": "Any provider error (bad key, 429, timeout, 5xx) wipes the agent's accumulated memory with an error sentence that is then injected into later prompts.",
+   "verify": "Point the summary model at an endpoint that returns HTTP 500, call POST /agent/chat-summary/{sessionId}/save, and check that the agent's summaryMemory is unchanged."
+  },
+  {
+   "title": "Summary and title calls to the model have no timeout",
+   "file": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java",
+   "line": 48,
+   "rule": "LP-GE-15",
+   "severity": "medium",
+   "quote": "private final RestTemplate restTemplate = new RestTemplate();",
+   "problem": "The service builds its own RestTemplate with no timeout set, while RestTemplateConfig.java:18 defines a shared bean with a 30 s read timeout that this class does not use. generateSummary, generateSummaryWithHistory and generateTitle call restTemplate.exchange (lines 185, 286, 449) from the end-of-session summary path.",
+   "change": "Inject the configured RestTemplate bean (or set connect and read timeouts here) so a stalled provider ends the call and the existing catch block returns.",
+   "why": "A provider that accepts the connection and never answers holds the calling thread open; the Python side waits on the same /agent/chat-summary request.",
+   "verify": "Point the summary model at a listener that accepts and never replies and check that the call returns after the configured timeout."
+  },
+  {
+   "title": "Gemini provider ignores the configured and requested output caps",
+   "file": "main/xiaozhi-server/core/providers/llm/gemini/gemini.py",
+   "line": 101,
+   "rule": "LP-GE-17",
+   "severity": "medium",
+   "quote": "max_output_tokens=2048,",
+   "problem": "GenerationConfig is built once with temperature=0.7, top_p=0.9, top_k=40 and max_output_tokens=2048 (lines 97-102). The provider never reads max_tokens or temperature from its config, and response(**kwargs) drops the max_tokens=2000 and temperature=0.2 that mem_local_short.py:178-182 passes for the memory summary.",
+   "change": "Read max_tokens, temperature and top_p from cfg and from kwargs, as openai.py:148-157 does, and build the GenerationConfig from them.",
+   "why": "An owner who sets a lower cap on a Gemini entry still gets 2048, and the summary call runs at 0.7 instead of the 0.2 it asks for.",
+   "verify": "Configure max_tokens: 100 for a Gemini entry and check the request's generation_config shows 100."
+  },
+  {
+   "title": "Vision provider reads max_tokens, temperature and top_p and never sends them",
+   "file": "main/xiaozhi-server/core/providers/vllm/openai.py",
+   "line": 61,
+   "rule": "LP-GE-17",
+   "severity": "medium",
+   "quote": "model=self.model_name, messages=messages, stream=False",
+   "problem": "VLLMProvider parses max_tokens (default 500), temperature (0.7) and top_p (1.0) into attributes (lines 20-35), but the only request (lines 60-62) sends model, messages and stream. The 500 cap and any value the owner sets never reach the server.",
+   "change": "Pass max_tokens, temperature and top_p to chat.completions.create, or drop the settings from the class so they do not suggest a cap exists.",
+   "why": "Image answers run to the server's own limit while the config suggests 500 tokens.",
+   "verify": "Set max_tokens: 50 for a VLLM entry and check the outgoing request body contains max_tokens 50."
+  },
+  {
+   "title": "Stream replies are accepted without reading finish_reason",
+   "file": "main/xiaozhi-server/core/providers/llm/openai/openai.py",
+   "line": 171,
+   "rule": "LP-GE-12",
+   "severity": "low",
+   "quote": "delta = chunk.choices[0].delta if getattr(chunk, \"choices\", None) else None",
+   "problem": "The stream loops in openai.py (lines 165-176 and 216-225) read only delta.content and tool_calls; choices[0].finish_reason is never read, in this provider or in ollama.py and xinference.py. When max_tokens is set (the AliLLM example sets 500) a reply cut at the limit is spoken and stored as a complete turn.",
+   "change": "Read finish_reason on the last chunk and, when it is length, log it and let the caller decide (for example end the sentence cleanly or mark the turn).",
+   "why": "A cut-off reply is added to the dialogue as if complete and shapes later turns.",
+   "verify": "Set max_tokens: 5 and check that a length finish is logged."
+  },
+  {
+   "title": "Default Gemini model id is listed as retired",
+   "file": "main/xiaozhi-server/core/providers/llm/gemini/gemini.py",
+   "line": 71,
+   "rule": "LP-GE-13",
+   "severity": "medium",
+   "quote": "self.model_name = cfg.get(\"model_name\", \"gemini-2.0-flash\")",
+   "problem": "The Gemini provider defaults to gemini-2.0-flash, and config.yaml:699 ships the same id for GeminiLLM. The leanprompt retirement table (checked 2026-11-27) lists it as retired on 2026-06-01 with gemini-3.6-flash as replacement. The live Gemini deprecations page could not be read by the capture tool (script-rendered, not proof), so this date is not confirmed from the page.",
+   "change": "Check the id against https://ai.google.dev/gemini-api/docs/deprecations and move the default to a current model.",
+   "why": "If the id is retired, a user who selects GeminiLLM with the shipped model_name gets errors on every turn.",
+   "verify": "Open the deprecations page and look up gemini-2.0-flash."
+  },
+  {
+   "title": "Java summary and title calls fall back to gpt-3.5-turbo",
+   "file": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java",
+   "line": 156,
+   "rule": "LP-GE-13",
+   "severity": "low",
+   "quote": "requestBody.put(\"model\", model != null ? model : \"gpt-3.5-turbo\");",
+   "problem": "When a model config has no model_name, the three Java calls (lines 156, 257, 422) send gpt-3.5-turbo. OpenAI's deprecations page, captured 2026-12-30, lists it with shutdown Oct 23, 2026 and replacement gpt-5.6-terra (lp-facts openai, line 1123).",
+   "change": "Fail with a clear 'model_name missing' message instead of sending a fixed model id, or use a current default.",
+   "why": "The fallback only applies to an incomplete config, but it then fails with a provider error instead of a config message.",
+   "verify": "Save an LLM config without model_name and run a summary."
+  },
+  {
+   "title": "Token usage is logged only on the tool path and never requested",
+   "file": "main/xiaozhi-server/core/providers/llm/openai/openai.py",
+   "line": 226,
+   "quote": "elif isinstance(getattr(chunk, \"usage\", None), CompletionUsage):",
+   "problem": "Token usage is logged only in response_with_functions (lines 226-232), in a branch for a chunk with no choices and a CompletionUsage. No request in the repo sets stream_options, so the branch only runs if a server sends usage unasked. response() (the plain chat path) and the ollama, xinference and gemini providers log no usage. The log line reads prompt_tokens, completion_tokens and total_tokens only.",
+   "change": "Request usage on the stream (stream_options include_usage) where the server supports it and log it on both paths, including cached tokens when the server reports them.",
+   "why": "The only usage output in the Python server may never fire, so token use per turn is not visible.",
+   "verify": "Run one turn against an OpenAI-compatible server and check the log line appears."
+  },
+  {
+   "title": "Default OpenAI-provider timeout is 300 s for every phase, connect included",
+   "file": "main/xiaozhi-server/core/providers/llm/openai/openai.py",
+   "line": 63,
+   "rule": "LP-GE-15",
+   "severity": "low",
+   "quote": "custom_timeout = httpx.Timeout(300)",
+   "problem": "With no timeout in the config, httpx.Timeout(300) sets connect, read, write and pool to 300 s (line 63), while the dict form defaults to connect 3 s and read 60 s (lines 52-57). ollama.py and xinference.py build OpenAI() with no timeout. A voice turn waits on this call.",
+   "change": "Use the same split defaults as the dict form when no timeout is configured.",
+   "why": "An unreachable LLM host can hold a voice turn for five minutes before the error reply.",
+   "verify": "Point base_url at a blackholed address and time the failure.",
+   "known": {
+    "kind": "in-progress",
+    "url": "https://github.com/xinnan-tech/xiaozhi-esp32-server/pull/3609",
+    "note": "open PR adds an optional first-segment and idle timeout for the LLM stream; default stays off"
+   }
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "openai LLM provider: chat stream (response)",
+   "file": "main/xiaozhi-server/core/providers/llm/openai/openai.py",
+   "line": 163,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/openai/openai.py:163",
+    "note": "OpenAI-protocol request; for OpenAI caching is enabled by default (fact openai-prompt-caching [887]); other vendors' cache semantics are not in the fact store and are not claimed. No marker is sent."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/openai/openai.py:163",
+    "note": "The app keeps no token or cost counter; see note 'Token usage is logged only on the tool path and never requested' for the one log line.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/openai/openai.py:163",
+    "note": "No usage counters exist, so there is no cached share to record or drop."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/llm/openai/openai.py:171",
+    "note": "finish_reason never read.",
+    "note_ref": "Stream replies are accepted without reading finish_reason"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "main/xiaozhi-server/core/providers/llm/openai/openai.py:90",
+    "note": "No max_retries is set on openai.OpenAI(), so the SDK default applies (inferred from the SDK, not read here); the app itself does not retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "main/xiaozhi-server/core/providers/llm/openai/openai.py:149",
+    "note": "max_tokens from kwargs or config is sent when set; the default ChatGLMLLM entry sets none, the AliLLM example sets 500."
+   }
+  },
+  {
+   "binding": "openai LLM provider: tool stream (response_with_functions)",
+   "file": "main/xiaozhi-server/core/providers/llm/openai/openai.py",
+   "line": 212,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/openai/openai.py:212",
+    "note": "OpenAI-protocol request; for OpenAI caching is enabled by default (fact openai-prompt-caching [887]); other vendors' cache semantics are not in the fact store and are not claimed. No marker is sent."
+   },
+   "usage_counts_cache": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/llm/openai/openai.py:226",
+    "note": "Logs prompt_tokens, completion_tokens and total_tokens only if a usage chunk arrives; nothing requests it.",
+    "fact": "openai-prompt-caching",
+    "note_ref": "Token usage is logged only on the tool path and never requested"
+   },
+   "cache_breakdown": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/llm/openai/openai.py:229",
+    "note": "Cached tokens are not logged.",
+    "note_ref": "Token usage is logged only on the tool path and never requested"
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/llm/openai/openai.py:220",
+    "note": "finish_reason never read.",
+    "note_ref": "Stream replies are accepted without reading finish_reason"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "main/xiaozhi-server/core/providers/llm/openai/openai.py:90",
+    "note": "SDK default retries (inferred), as above."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "main/xiaozhi-server/core/providers/llm/openai/openai.py:198",
+    "note": "Same max_tokens handling as response()."
+   }
+  },
+  {
+   "binding": "gemini provider (generate_content)",
+   "file": "main/xiaozhi-server/core/providers/llm/gemini/gemini.py",
+   "line": 168,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/gemini/gemini.py:168",
+    "note": "Gemini caching facts are not usable in the store (capture usable=False), so no claim is made; the request sends no cache option and no cached-content reference."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/gemini/gemini.py:168",
+    "note": "No usage counter; usage_metadata is never read."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/gemini/gemini.py:168",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/llm/gemini/gemini.py:178",
+    "note": "candidates[0].finish_reason is never read; a chunk with no candidates raises."
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/gemini/gemini.py:168",
+    "note": "No app-level retry; SDK default retry behaviour not read here."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/llm/gemini/gemini.py:101",
+    "note": "Fixed max_output_tokens=2048; config and caller values are ignored.",
+    "note_ref": "Gemini provider ignores the configured and requested output caps"
+   }
+  },
+  {
+   "binding": "ollama provider: chat stream",
+   "file": "main/xiaozhi-server/core/providers/llm/ollama/ollama.py",
+   "line": 53,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/ollama/ollama.py:53",
+    "note": "Self-hosted Ollama through its OpenAI-compatible endpoint; request sends no cache option and none exists in this API call."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/ollama/ollama.py:53",
+    "note": "No usage counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/ollama/ollama.py:53",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/llm/ollama/ollama.py:61",
+    "note": "finish_reason never read.",
+    "note_ref": "Stream replies are accepted without reading finish_reason"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "main/xiaozhi-server/core/providers/llm/ollama/ollama.py:26",
+    "note": "OpenAI() built with default SDK retries (inferred)."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/llm/ollama/ollama.py:53",
+    "note": "No max_tokens sent; the provider reads no cap from config and drops kwargs."
+   }
+  },
+  {
+   "binding": "ollama provider: tool stream",
+   "file": "main/xiaozhi-server/core/providers/llm/ollama/ollama.py",
+   "line": 97,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/ollama/ollama.py:97",
+    "note": "Self-hosted Ollama through its OpenAI-compatible endpoint; no cache option exists in this call and none is sent."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/ollama/ollama.py:97",
+    "note": "No usage counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/ollama/ollama.py:97",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/llm/ollama/ollama.py:109",
+    "note": "finish_reason never read.",
+    "note_ref": "Stream replies are accepted without reading finish_reason"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "main/xiaozhi-server/core/providers/llm/ollama/ollama.py:26",
+    "note": "SDK default retries (inferred)."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/llm/ollama/ollama.py:97",
+    "note": "No max_tokens sent."
+   }
+  },
+  {
+   "binding": "xinference provider: chat stream",
+   "file": "main/xiaozhi-server/core/providers/llm/xinference/xinference.py",
+   "line": 40,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/xinference/xinference.py:40",
+    "note": "Self-hosted Xinference, OpenAI-compatible; no cache option sent."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/xinference/xinference.py:40",
+    "note": "No usage counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/xinference/xinference.py:40",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/llm/xinference/xinference.py:48",
+    "note": "finish_reason never read.",
+    "note_ref": "Stream replies are accepted without reading finish_reason"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "main/xiaozhi-server/core/providers/llm/xinference/xinference.py:27",
+    "note": "SDK default retries (inferred)."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/llm/xinference/xinference.py:40",
+    "note": "No max_tokens sent."
+   }
+  },
+  {
+   "binding": "xinference provider: tool stream",
+   "file": "main/xiaozhi-server/core/providers/llm/xinference/xinference.py",
+   "line": 73,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/xinference/xinference.py:73",
+    "note": "Self-hosted Xinference through its OpenAI-compatible endpoint; no cache option exists in this call and none is sent."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/xinference/xinference.py:73",
+    "note": "No usage counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/xinference/xinference.py:73",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/llm/xinference/xinference.py:83",
+    "note": "finish_reason never read; chunk.choices[0] is indexed without a guard.",
+    "note_ref": "Stream replies are accepted without reading finish_reason"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "main/xiaozhi-server/core/providers/llm/xinference/xinference.py:27",
+    "note": "SDK default retries (inferred)."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/llm/xinference/xinference.py:73",
+    "note": "No max_tokens sent."
+   }
+  },
+  {
+   "binding": "vision provider (VLLM openai type)",
+   "file": "main/xiaozhi-server/core/providers/vllm/openai.py",
+   "line": 60,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/vllm/openai.py:60",
+    "note": "Single-shot image question; no repeated prefix, no marker."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/vllm/openai.py:60",
+    "note": "No usage counter.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/vllm/openai.py:64",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/vllm/openai.py:64",
+    "note": "Returns choices[0].message.content without finish_reason."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "main/xiaozhi-server/core/providers/vllm/openai.py:40",
+    "note": "SDK default retries (inferred)."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/vllm/openai.py:61",
+    "note": "max_tokens parsed at :22 and never sent.",
+    "note_ref": "Vision provider reads max_tokens, temperature and top_p and never sends them"
+   }
+  },
+  {
+   "binding": "dify provider",
+   "file": "main/xiaozhi-server/core/providers/llm/dify/dify.py",
+   "line": 49,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/dify/dify.py:49",
+    "note": "Hosted agent platform; the request carries only the last user message and a conversation id, no prompt prefix built here."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/dify/dify.py:49",
+    "note": "No usage counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/dify/dify.py:49",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/dify/dify.py:49",
+    "note": "Dify SSE events; no model finish reason is exposed by the code and none is read."
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/dify/dify.py:49",
+    "note": "requests.post, no retry in code."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/dify/dify.py:49",
+    "note": "Model and caps live in the Dify app, not in this request."
+   }
+  },
+  {
+   "binding": "fastgpt provider",
+   "file": "main/xiaozhi-server/core/providers/llm/fastgpt/fastgpt.py",
+   "line": 27,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/fastgpt/fastgpt.py:27",
+    "note": "Hosted agent platform; only the last user message is sent."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/fastgpt/fastgpt.py:27",
+    "note": "No usage counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/fastgpt/fastgpt.py:27",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/fastgpt/fastgpt.py:27",
+    "note": "Stream parsed for delta content only; model lives in the platform."
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/fastgpt/fastgpt.py:27",
+    "note": "requests.post, no retry in code."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/fastgpt/fastgpt.py:27",
+    "note": "Caps live in the FastGPT app."
+   }
+  },
+  {
+   "binding": "coze provider",
+   "file": "main/xiaozhi-server/core/providers/llm/coze/coze.py",
+   "line": 45,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/coze/coze.py:45",
+    "note": "Hosted bot platform; only the last user message is sent, history is kept by Coze."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/coze/coze.py:45",
+    "note": "No usage counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/coze/coze.py:45",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/coze/coze.py:45",
+    "note": "Only message-delta events are consumed; no model finish reason is exposed."
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/coze/coze.py:45",
+    "note": "No retry in code."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/coze/coze.py:45",
+    "note": "Caps live in the bot."
+   }
+  },
+  {
+   "binding": "home assistant conversation provider",
+   "file": "main/xiaozhi-server/core/providers/llm/homeassistant/homeassistant.py",
+   "line": 42,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/homeassistant/homeassistant.py:42",
+    "note": "Local conversation API; no LLM prompt is built here."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/homeassistant/homeassistant.py:42",
+    "note": "No usage counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/homeassistant/homeassistant.py:42",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/homeassistant/homeassistant.py:42",
+    "note": "Single JSON reply, no model finish reason."
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/homeassistant/homeassistant.py:42",
+    "note": "No retry in code."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/homeassistant/homeassistant.py:42",
+    "note": "No cap parameter exists in this API."
+   }
+  },
+  {
+   "binding": "AliBL (Alibaba Bailian application) provider",
+   "file": "main/xiaozhi-server/core/providers/llm/AliBL/AliBL.py",
+   "line": 53,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/AliBL/AliBL.py:53",
+    "note": "Hosted application call through the dashscope SDK; the app holds the prompt."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/AliBL/AliBL.py:53",
+    "note": "No usage counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/AliBL/AliBL.py:53",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/AliBL/AliBL.py:53",
+    "note": "Only output.text is read; no finish reason."
+   },
+   "retry_identical": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/AliBL/AliBL.py:53",
+    "note": "No retry in code; SDK behaviour not read."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/llm/AliBL/AliBL.py:23",
+    "note": "response() takes no **kwargs, so a max_tokens passed through response_no_stream raises TypeError; caps live in the Bailian app."
+   }
+  },
+  {
+   "binding": "intent_llm detection call (response_no_stream)",
+   "file": "main/xiaozhi-server/core/providers/intent/intent_llm/intent_llm.py",
+   "line": 214,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/intent/intent_llm/intent_llm.py:214",
+    "note": "System prompt (tool list, music names, device list) is stable per session and sits first; per-turn history goes in the user message. Provider caching is automatic or absent on the targets, and no marker is sent."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/intent/intent_llm/intent_llm.py:214",
+    "note": "No usage counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/intent/intent_llm/intent_llm.py:214",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/intent/intent_llm/intent_llm.py:233",
+    "note": "The reply is regex-extracted to JSON and parsed; finish_reason is not read, a cut-off reply fails parsing and falls back to continue_chat.",
+    "note_ref": "Stream replies are accepted without reading finish_reason"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/intent/intent_llm/intent_llm.py:219",
+    "note": "On exception the code returns continue_chat; no retry at app level."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/intent/intent_llm/intent_llm.py:214",
+    "note": "No max_tokens passed; the provider's configured cap, if any, applies."
+   }
+  },
+  {
+   "binding": "intent_llm reply call (replyResult)",
+   "file": "main/xiaozhi-server/core/providers/intent/intent_llm/intent_llm.py",
+   "line": 134,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/intent/intent_llm/intent_llm.py:134",
+    "note": "One-shot rewrite of tool output; no repeated prefix worth a marker."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/intent/intent_llm/intent_llm.py:134",
+    "note": "No usage counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/intent/intent_llm/intent_llm.py:134",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/intent/intent_llm/intent_llm.py:134",
+    "note": "finish_reason not read.",
+    "note_ref": "Stream replies are accepted without reading finish_reason"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/intent/intent_llm/intent_llm.py:139",
+    "note": "On exception returns a fixed error reply; no retry."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/intent/intent_llm/intent_llm.py:134",
+    "note": "No max_tokens passed."
+   }
+  },
+  {
+   "binding": "local short-term memory summariser (mem_local_short)",
+   "file": "main/xiaozhi-server/core/providers/memory/mem_local_short/mem_local_short.py",
+   "line": 178,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/memory/mem_local_short/mem_local_short.py:178",
+    "note": "One call per session end; prompt is rebuilt each time, no reuse within a cache lifetime."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/memory/mem_local_short/mem_local_short.py:178",
+    "note": "No usage counter."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/xiaozhi-server/core/providers/memory/mem_local_short/mem_local_short.py:178",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "main/xiaozhi-server/core/providers/memory/mem_local_short/mem_local_short.py:185",
+    "note": "The reply is parsed with json.loads before it is stored, so a cut-off reply is rejected and the old memory kept."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "main/xiaozhi-server/core/providers/memory/mem_local_short/mem_local_short.py:188",
+    "note": "Error is logged; no retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "main/xiaozhi-server/core/providers/memory/mem_local_short/mem_local_short.py:181",
+    "note": "max_tokens=2000 is sent; honoured by the openai provider, dropped by gemini, ollama and xinference.",
+    "note_ref": "Gemini provider ignores the configured and requested output caps"
+   }
+  },
+  {
+   "binding": "Java summary with history (generateSummaryWithHistory)",
+   "file": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java",
+   "line": 286,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:286",
+    "note": "Single user message per call; no marker, no repeated prefix."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:286",
+    "note": "No usage counter; the response body's usage is not read.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:286",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:293",
+    "note": "Only choices[0].message.content is read.",
+    "note_ref": "A failed memory summary is saved as the agent's memory"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:300",
+    "note": "Exception returns the error text; no retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:265",
+    "note": "max_tokens fixed at 2000."
+   }
+  },
+  {
+   "binding": "Java summary (generateSummary; callJavaLLMForSummary has no caller)",
+   "file": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java",
+   "line": 185,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:185",
+    "note": "No marker; path is unreachable in this tree."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:185",
+    "note": "No usage counter.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:185",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:192",
+    "note": "Only content is read."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:199",
+    "note": "No retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:164",
+    "note": "Uses the model config's max_tokens (the chat reply cap) or 2000."
+   }
+  },
+  {
+   "binding": "Java title generation (generateTitle)",
+   "file": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java",
+   "line": 449,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:449",
+    "note": "One short call per session."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:449",
+    "note": "No usage counter.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:449",
+    "note": "No usage counter."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:456",
+    "note": "Only content is read; the title is cut to 15 characters anyway."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:470",
+    "note": "No retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java:430",
+    "note": "max_tokens fixed at 50."
+   }
+  },
+  {
+   "binding": "mem0ai memory provider",
+   "file": "main/xiaozhi-server/core/providers/memory/mem0ai/mem0ai.py",
+   "line": 26,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Calls the Mem0 hosted API through its client library; the repo builds no model request."
+  },
+  {
+   "binding": "powermem memory provider (LLM and embedder config)",
+   "file": "main/xiaozhi-server/core/providers/memory/powermem/powermem.py",
+   "line": 115,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Only passes provider, key and base_url to the powermem library, which builds the requests; no request body in this repo."
+  },
+  {
+   "binding": "speech providers (ASR and TTS, including OpenAI audio)",
+   "file": "main/xiaozhi-server/core/providers/tts/openai.py",
+   "line": 50,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Audio transcription and speech synthesis requests carry no chat prompt, so prompt-cache and output-cap checks do not apply."
+  },
+  {
+   "binding": "performance testers (LLM and vision)",
+   "file": "main/xiaozhi-server/performance_tester/performance_tester_llm.py",
+   "line": 70,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Developer benchmark scripts that call the same provider classes; they build no request of their own."
+  },
+  {
+   "binding": "tool plugins (web_search, ragflow, weather, news)",
+   "file": "main/xiaozhi-server/plugins_func/functions/web_search.py",
+   "line": 57,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "HTTP calls to search and data services, not to a model provider."
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "sum-error-memory",
+   "terms": "summary,memory,生成总结失败,summaryMemory,总结失败",
+   "files": [
+    "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java",
+    "main/manager-api/src/main/java/xiaozhi/modules/agent/service/impl/AgentChatSummaryServiceImpl.java"
+   ],
+   "before": null,
+   "matches": [
+    "pr#3643",
+    "pr#729",
+    "issue#2837",
+    "pr#3352",
+    "issue#3601",
+    "issue#3654",
+    "pr#1262",
+    "issue#1254",
+    "pr#2556",
+    "pr#2557"
+   ],
+   "pr_file_hits": [
+    "#3621",
+    "#3524"
+   ],
+   "coverage": "issues 770, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "java-no-timeout",
+   "terms": "RestTemplate,timeout,summary",
+   "files": [
+    "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java"
+   ],
+   "before": null,
+   "matches": [
+    "issue#3051",
+    "issue#3566",
+    "pr#1129",
+    "pr#1552",
+    "pr#2739",
+    "pr#3265",
+    "pr#3231",
+    "issue#1694",
+    "issue#2720",
+    "issue#2814"
+   ],
+   "pr_file_hits": [
+    "#3524"
+   ],
+   "coverage": "issues 770, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "gemini-caps",
+   "terms": "gemini,max_output_tokens,max_tokens,temperature,gemini-2.0-flash",
+   "files": [
+    "main/xiaozhi-server/core/providers/llm/gemini/gemini.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#2303",
+    "issue#1467",
+    "pr#3645",
+    "pr#1208",
+    "pr#1211",
+    "pr#1103",
+    "issue#2933",
+    "pr#3187",
+    "pr#3315",
+    "issue#2520"
+   ],
+   "pr_file_hits": [
+    "#3579"
+   ],
+   "coverage": "issues 770, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "vllm-caps",
+   "terms": "vllm,max_tokens,vision,temperature",
+   "files": [
+    "main/xiaozhi-server/core/providers/vllm/openai.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#3074",
+    "pr#1470",
+    "issue#3340",
+    "pr#1537",
+    "pr#1730",
+    "pr#1770",
+    "issue#2572",
+    "issue#2941",
+    "issue#3253",
+    "issue#3354"
+   ],
+   "pr_file_hits": [
+    "#3648"
+   ],
+   "coverage": "issues 770, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "openai-timeout",
+   "terms": "timeout,300,connect,openai",
+   "files": [
+    "main/xiaozhi-server/core/providers/llm/openai/openai.py"
+   ],
+   "before": null,
+   "matches": [
+    "issue#3566",
+    "pr#3644",
+    "pr#3613",
+    "pr#3338",
+    "pr#3530",
+    "pr#3645",
+    "pr#1920",
+    "pr#2388",
+    "pr#3231",
+    "issue#3348"
+   ],
+   "pr_file_hits": [
+    "#3632",
+    "#3549",
+    "#3627",
+    "#3557",
+    "#3568",
+    "#3564",
+    "#3516",
+    "#3446"
+   ],
+   "coverage": "issues 770, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "finish-reason",
+   "terms": "finish_reason,truncated,max_tokens,usage,stream_options,include_usage,token",
+   "files": [
+    "main/xiaozhi-server/core/providers/llm/openai/openai.py"
+   ],
+   "before": null,
+   "matches": [
+    "issue#3321",
+    "issue#3368",
+    "issue#2983",
+    "issue#3225",
+    "pr#536",
+    "pr#609",
+    "pr#1063",
+    "pr#1092",
+    "pr#2685",
+    "pr#2698"
+   ],
+   "pr_file_hits": [
+    "#3632",
+    "#3549",
+    "#3627",
+    "#3557",
+    "#3568",
+    "#3564",
+    "#3516",
+    "#3446"
+   ],
+   "coverage": "issues 770, prs 1500, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "retired-models",
+   "terms": "gpt-3.5-turbo,gemini-2.0-flash,deprecated,retired",
+   "files": [
+    "main/xiaozhi-server/core/providers/llm/gemini/gemini.py",
+    "main/manager-api/src/main/java/xiaozhi/modules/llm/service/impl/OpenAIStyleLLMServiceImpl.java"
+   ],
+   "before": null,
+   "matches": [
+    "pr#2389",
+    "pr#2456",
+    "pr#2495",
+    "pr#2626",
+    "pr#2807",
+    "pr#2804",
+    "pr#3294",
+    "pr#3422"
+   ],
+   "pr_file_hits": [
+    "#3579",
+    "#3524"
+   ],
+   "coverage": "issues 770, prs 1500, discussions 0, commits 300, capped=True"
+  }
+ ]
+}
