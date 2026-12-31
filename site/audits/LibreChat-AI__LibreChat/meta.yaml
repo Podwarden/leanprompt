@@ -1,0 +1,17 @@
+repo: https://github.com/LibreChat-AI/LibreChat
+visibility: public
+commit: 1587bdc6226d5f812e98844c5f25fcec46e3d11a
+leanprompt: 0.1.0-dev.17
+date: 2026-12-31
+status: draft
+headline: "A chat reply cut off by Anthropic, OpenAI or Bedrock is saved as finished"
+subtitle: "An open-source, self-hosted chat platform for many model providers; its chat turn already marks a Gemini cut-off and its Agents API path reads every provider's length reason."
+kind: Cut-off answer
+figure:
+  finding: none
+  label: not estimated, how often a reply reaches the limit is not in the code
+diagram:
+  app: "Chat turn"
+  cap: "maxOutputTokens, where one is set"
+  then: "Saved with no length marker and no Continue offer"
+  wrong: "Only Gemini's finish reasons count as a cut-off"

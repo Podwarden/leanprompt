@@ -1,0 +1,1093 @@
+{
+  "v": 1,
+  "unattended": true,
+  "run": "one chat turn through the agents endpoint, 1 to many model calls",
+  "findings": [],
+  "notes": [
+    {
+      "title": "Chat replies cut off at the output limit are not marked on Anthropic, OpenAI or Bedrock",
+      "file": "packages/api/src/agents/truncation.ts",
+      "line": 11,
+      "rule": "LP-GE-12",
+      "severity": "medium",
+      "problem": "The chat turn decides that an answer was cut off only from Gemini's finish reasons (MAX_TOKENS, CONTINUATION). An Anthropic stop_reason of max_tokens, an OpenAI finish_reason of length or a Bedrock max_tokens stop leaves the saved reply without finish_reason length, so the Continue offer that the UI shows for length never appears and the text ends early with no sign. truncation.spec.ts pins these two cases as not truncated. The Agents API path already reads all of these names (remote/ending.ts LENGTH_REASONS).",
+      "change": "Add the length reasons that remote/ending.ts already lists (length, max_tokens, max_output_tokens, model_context_window_exceeded) to the check that isModelTruncated and getStopReason use, keep the has-tool-calls exception, and update the two spec rows.",
+      "why": "A successful call with a partial answer is billed once and looks complete. The user sees a reply that stops mid-sentence with no Continue button, and a cut-off answer replayed as history stays short for later turns.",
+      "verify": "Call a Claude model with maxOutputTokens 16: the saved reply should have finish_reason length and the UI should offer Continue; today it has neither. Do the same with an OpenAI chat model.",
+      "quote": "const TRUNCATED_FINISH_REASONS: ReadonlySet<string> = new Set(['MAX_TOKENS', 'CONTINUATION']);"
+    },
+    {
+      "title": "Chat Completions API usage leaves out the cached share the Responses API reports",
+      "file": "packages/api/src/agents/openai/handlers.ts",
+      "line": 939,
+      "problem": "buildCompletionUsage sums every billed call with aggregateCollectedUsage, which already returns cacheReadTokens, but the Chat Completions usage it builds has only prompt_tokens, completion_tokens, total_tokens and reasoning detail. The Responses API builder in responses/service.ts:1610 forwards the same total as input_tokens_details.cached_tokens. A client of POST /v1/chat/completions cannot see how much of its prompt was served from cache, although the app has the number.",
+      "change": "Add prompt_tokens_details: { cached_tokens: total.cacheReadTokens } to the object returned at handlers.ts:943 and to the CompletionUsage type, as buildResponsesUsage does.",
+      "why": "Callers that track cache hit rate from usage (the documented way to check caching) read zero cached tokens on this route.",
+      "verify": "Run two identical requests against an Anthropic or OpenAI agent through /v1/chat/completions: the second response's usage should carry prompt_tokens_details.cached_tokens above 0.",
+      "quote": "export function buildCompletionUsage("
+    },
+    {
+      "title": "Session spend guard only runs on gpt-4o-mini-2024-07-18, which OpenAI lists as deprecated",
+      "file": "packages/api/src/agents/sessions/budget.ts",
+      "line": 14,
+      "rule": "LP-GE-13",
+      "severity": "medium",
+      "problem": "The session spend guard accepts one model only: the constant gpt-4o-mini-2024-07-18, used in z.literal(model) and in supportsSessionSpend (options.model === model). The OpenAI deprecations page (checked on 2026-12-30) lists it as Deprecated, replacement gpt-6-luna, with Oct 14, 2026 and Jan 14, 2027 in the date columns before the id (flattened table, read as deprecation and shutdown). After shutdown no run passes supportsSessionSpend, and a run that requires a ceiling fails with SESSION_RUN_BUDGET_UNAVAILABLE.",
+      "change": "Take the guarded model, its context size and its output cap from configuration or from a short list of served models, and keep the check that the request model equals the one priced.",
+      "why": "The guard is a fail-closed spend limit. When its only model is retired the feature stops working for every run that depends on it.",
+      "verify": "Set the guarded model to a currently served OpenAI id in a test and run createSessionSpend: the ceiling check, the reservation and the settle path should work unchanged.",
+      "quote": "const model = 'gpt-4o-mini-2024-07-18';"
+    },
+    {
+      "title": "Built-in default models at v0.9.0 name retired or deprecated ids (fixed on dev)",
+      "file": "packages/data-provider/src/schemas.ts",
+      "line": 754,
+      "rule": "LP-GE-13",
+      "severity": "high",
+      "problem": "At the audited commit anthropicSettings.model.default is claude-3-5-sonnet-latest; the Anthropic deprecations page (checked on 2026-12-30) lists claude-3-5-sonnet-20241022 as retired on October 28, 2025, and the latest alias is read as pointing to it. Other defaults at this commit: openAISettings default gpt-4o-mini (schemas.ts:559) and the memory agent default gpt-4.1-mini (memory.ts:1197), both listed as Deprecated on the OpenAI page with a Jan 14, 2027 date.",
+      "change": "Changed on the dev branch on 2026-12-29 (merged pull request 22050, after the v0.9.0 commit audited here): anthropic default claude-sonnet-5-6, google default gemini-3.5-flash-lite, and dev also changes the openAI default and the memory agent default. Nothing to add except the session budget model (see the other note).",
+      "why": "A first-use default that names a retired model fails on the first call.",
+      "verify": "Read the defaults on dev.",
+      "quote": "default: 'claude-3-5-sonnet-latest' as const,"
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "Anthropic Messages (agent chat turn via @librechat/agents)",
+      "file": "packages/api/src/endpoints/anthropic/llm.ts",
+      "line": 288,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "packages/api/src/endpoints/anthropic/llm.ts:292",
+        "note": "promptCache defaults to true (schemas.ts:762) and the flag plus optional promptCacheTtl are passed on; the cache_control blocks themselves are written by @librechat/agents, which is not in the clone and was not read."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:396",
+        "note": "usage.ts:396 treats these providers' input_tokens as already including cache (schemas.ts:192 says the agents package folds cache reads and writes into input_tokens), subtracts both to get inputOnly (usage.ts:398) and bills cache reads and writes at their own rates. The Anthropic page says raw input_tokens excludes cache reads and writes, so the totals are right only if the SDK folding described in schemas.ts:192 holds; the SDK source was not read.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:398",
+        "note": "inputOnly, cacheCreation (with 1h and 12h shares) and cacheRead are kept apart and passed to prepareStructuredTokenSpend, so the cached share is recorded separately in the transactions."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/api/src/agents/truncation.ts:11",
+        "note": "isModelTruncated reads Gemini MAX_TOKENS and CONTINUATION only; Anthropic max_tokens and OpenAI length are not acted on in the chat turn.",
+        "note_ref": "Chat replies cut off at the output limit are not marked on Anthropic, OpenAI or Bedrock"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/api/src/endpoints/anthropic/llm.ts:88",
+        "note": "LibreChat sets no retry of its own; maxRetries is only an allowed pass-through key, so the Anthropic SDK default applies."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/api/src/endpoints/anthropic/llm.ts:189",
+        "note": "maxTokens is the configured maxOutputTokens or the per-model default from anthropicSettings.maxOutputTokens.reset, and it is sent."
+      }
+    },
+    {
+      "binding": "Anthropic on Vertex AI",
+      "file": "packages/api/src/endpoints/anthropic/vertex.ts",
+      "line": 85,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "packages/api/src/endpoints/anthropic/vertex.ts:82",
+        "note": "The prompt-caching beta header is removed for Vertex and a marker header triggers cache_control in the body; applied in @librechat/agents (not read)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:396",
+        "note": "usage.ts:396 treats these providers' input_tokens as already including cache (schemas.ts:192 says the agents package folds cache reads and writes into input_tokens), subtracts both to get inputOnly (usage.ts:398) and bills cache reads and writes at their own rates. Same assumption as the direct Anthropic row.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:398",
+        "note": "inputOnly, cacheCreation (with 1h and 12h shares) and cacheRead are kept apart and passed to prepareStructuredTokenSpend, so the cached share is recorded separately in the transactions."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/api/src/agents/truncation.ts:11",
+        "note": "isModelTruncated reads Gemini MAX_TOKENS and CONTINUATION only; Anthropic max_tokens and OpenAI length are not acted on in the chat turn.",
+        "note_ref": "Chat replies cut off at the output limit are not marked on Anthropic, OpenAI or Bedrock"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/api/src/endpoints/anthropic/llm.ts:88",
+        "note": "No retry of its own; SDK default."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/api/src/endpoints/anthropic/llm.ts:189",
+        "note": "Same maxTokens path as the direct Anthropic binding."
+      }
+    },
+    {
+      "binding": "AWS Bedrock Converse",
+      "file": "packages/data-provider/src/bedrock.ts",
+      "line": 852,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "packages/data-provider/src/bedrock.ts:852",
+        "note": "promptCache defaults to true for claude and nova models and a TTL is dropped when it is off; checkpoints are written by the SDK (not read)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:415",
+        "note": "Bedrock is not in cacheSubsetProviders, so totalInput = rawInput + cacheCreation + cacheRead; matches Bedrock reporting inputTokens apart from cacheReadInputTokens and cacheWriteInputTokens.",
+        "fact": "bedrock-converse-usage"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:398",
+        "note": "inputOnly, cacheCreation (with 1h and 12h shares) and cacheRead are kept apart and passed to prepareStructuredTokenSpend, so the cached share is recorded separately in the transactions."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/api/src/agents/refusal.ts:21",
+        "note": "Only the content_filtered stop is read for Bedrock; a max_tokens stop is not.",
+        "note_ref": "Chat replies cut off at the output limit are not marked on Anthropic, OpenAI or Bedrock"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/api/src/endpoints/bedrock/initialize.ts:1",
+        "note": "No retry setting in LibreChat's Bedrock options; SDK default."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/data-provider/src/bedrock.ts:918",
+        "note": "maxTokens (or maxOutputTokens) is resolved, including room for thinking, and sent."
+      }
+    },
+    {
+      "binding": "OpenAI and Azure OpenAI (Chat Completions and Responses)",
+      "file": "packages/api/src/endpoints/openai/llm.ts",
+      "line": 1730,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/api/src/endpoints/openai/llm.ts:1377",
+        "note": "OpenAI caches long prefixes on its own (checked on 2026-12-30); LibreChat only adds an opt-in prompt_cache_key on first-party hosts (promptCacheKeyHost).",
+        "fact": "openai-prompt-caching"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:396",
+        "note": "OpenAI and Azure are in cacheSubsetProviders: prompt_tokens includes cached tokens, which are subtracted to get inputOnly (usage.ts:398).",
+        "fact": "fetch:c4805a69"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:398",
+        "note": "inputOnly, cacheCreation (with 1h and 12h shares) and cacheRead are kept apart and passed to prepareStructuredTokenSpend, so the cached share is recorded separately in the transactions."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/api/src/agents/truncation.ts:11",
+        "note": "isModelTruncated reads Gemini MAX_TOKENS and CONTINUATION only; Anthropic max_tokens and OpenAI length are not acted on in the chat turn.",
+        "note_ref": "Chat replies cut off at the output limit are not marked on Anthropic, OpenAI or Bedrock"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/api/src/endpoints/openai/llm.ts:1730",
+        "note": "No retry of its own here; the OpenAI SDK default applies unless an operator sets maxRetries (pass-through key at llm.ts:108)."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/api/src/endpoints/openai/llm.ts:1730",
+        "note": "maxTokens is moved to max_completion_tokens (or max_output_tokens on Responses) for gpt-5 and later and is sent; older models send max_tokens."
+      }
+    },
+    {
+      "binding": "OpenRouter (OpenAI-compatible, Anthropic or Gemini models behind it)",
+      "file": "packages/api/src/endpoints/openai/llm.ts",
+      "line": 1359,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "packages/api/src/endpoints/openai/llm.ts:1360",
+        "note": "promptCache and an optional TTL are passed on when OpenRouter is used; the SDK writes the breakpoints (not read)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:396",
+        "note": "OpenRouter is in cacheSubsetProviders; cache is subtracted from input and billed at its own rates.",
+        "fact": "fetch:c4805a69"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:398",
+        "note": "inputOnly, cacheCreation (with 1h and 12h shares) and cacheRead are kept apart and passed to prepareStructuredTokenSpend, so the cached share is recorded separately in the transactions."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/api/src/agents/truncation.ts:11",
+        "note": "isModelTruncated reads Gemini MAX_TOKENS and CONTINUATION only; Anthropic max_tokens and OpenAI length are not acted on in the chat turn.",
+        "note_ref": "Chat replies cut off at the output limit are not marked on Anthropic, OpenAI or Bedrock"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/api/src/endpoints/openai/llm.ts:1730",
+        "note": "No retry of its own."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/api/src/endpoints/openai/llm.ts:1730",
+        "note": "Same maxTokens path as the OpenAI binding."
+      }
+    },
+    {
+      "binding": "Custom OpenAI-compatible endpoints (librechat.yaml)",
+      "file": "packages/api/src/endpoints/custom/initialize.ts",
+      "line": 23,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "packages/api/src/endpoints/openai/llm.ts:1377",
+        "note": "No cache marker is sent to a custom host; prompt_cache_key only goes to first-party OpenAI and xAI hosts. A host that caches by itself needs none; one that needs a marker is not covered.",
+        "fact": "openai-prompt-caching"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:396",
+        "note": "Custom endpoints go through the OpenAI-like path; usage is read as a subset and cached tokens are priced from a fetched price list when one exists (PR 21263).",
+        "fact": "fetch:c4805a69"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:398",
+        "note": "inputOnly, cacheCreation (with 1h and 12h shares) and cacheRead are kept apart and passed to prepareStructuredTokenSpend, so the cached share is recorded separately in the transactions."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/api/src/agents/truncation.ts:11",
+        "note": "isModelTruncated reads Gemini MAX_TOKENS and CONTINUATION only; Anthropic max_tokens and OpenAI length are not acted on in the chat turn.",
+        "note_ref": "Chat replies cut off at the output limit are not marked on Anthropic, OpenAI or Bedrock"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/api/src/endpoints/openai/llm.ts:108",
+        "note": "Pass-through key only; SDK default."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/api/src/endpoints/openai/llm.ts:1730",
+        "note": "Same maxTokens handling as the OpenAI binding."
+      }
+    },
+    {
+      "binding": "Google Gemini API and Vertex AI",
+      "file": "packages/api/src/endpoints/google/llm.ts",
+      "line": 694,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "no",
+        "where": "packages/api/src/endpoints/google/llm.ts:694",
+        "note": "No cachedContent or marker is sent. Whether implicit caching is enough is not shown here: the Gemini caching capture is NOT PROOF (usable=False) and was not read another way."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:337",
+        "note": "Google and Vertex are subset providers (promptTokenCount includes cached content) and a missing cachedContentTokenCount is read as zero reads; matches the Vertex reference page.",
+        "fact": "fetch:367a3ace"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:398",
+        "note": "inputOnly, cacheCreation (with 1h and 12h shares) and cacheRead are kept apart and passed to prepareStructuredTokenSpend, so the cached share is recorded separately in the transactions."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/api/src/agents/truncation.ts:121",
+        "note": "isModelTruncated and getModelCallEnding act on MAX_TOKENS, safety and tool-call finish reasons, and mark the reply length or add an error part."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/api/src/endpoints/google/llm.ts:694",
+        "note": "maxRetries: 2 is set on the Gemini client; bounded."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/api/src/endpoints/google/llm.ts:698",
+        "note": "maxOutputTokens is passed from the model options."
+      }
+    },
+    {
+      "binding": "Conversation title generation",
+      "file": "packages/api/src/titles/run.ts",
+      "line": 147,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/api/src/titles/run.ts:147",
+        "note": "Title calls are one short prompt per conversation; no shared prefix reaches a provider's cacheable minimum, and sideCall.ts strips the main reply's cache options."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/api/src/titles/run.ts:156",
+        "note": "Usage from the callback is recorded with recordUsage context title through the same split.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/api/src/titles/run.ts:156",
+        "note": "No cache in play for a one-shot title call, so no cached share to record."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/api/src/titles/run.ts:147",
+        "note": "A cut-off title is sanitized and used; harmless for a title."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/api/src/titles/run.ts:147",
+        "note": "No retry of its own; a failure returns no title."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "packages/api/src/agents/client.ts:67",
+        "note": "prepareTitleClientOptions deletes maxTokens (and the modelKwargs caps) from the title call unless titleModelParameters ask for a length, so LibreChat sends no output cap on a title call; whether run.generateTitle in @librechat/agents adds one was not read."
+      }
+    },
+    {
+      "binding": "Memory agent",
+      "file": "packages/api/src/agents/memory.ts",
+      "line": 1333,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/memory.ts:1333",
+        "note": "One short run per turn with a changing memory block; no marker sent and no stable prefix claimed."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/api/src/agents/memory.ts:1333",
+        "note": "Goes through the same Run and usage collector as chat turns.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/memory.ts:1333",
+        "note": "Not examined beyond the shared recorder."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/api/src/agents/memory.ts:1333",
+        "note": "Run output is not checked for a cut-off; an error is logged only."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/api/src/agents/memory.ts:1206",
+        "note": "maxRetries: 0 is set; nothing is retried."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "packages/api/src/agents/memory.ts:1197",
+        "note": "No output cap is set for the memory model unless the configured llmConfig has one."
+      }
+    },
+    {
+      "binding": "Activity labels",
+      "file": "packages/api/src/agents/activityLabels/runtime.ts",
+      "line": 619,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/activityLabels/runtime.ts:619",
+        "note": "Short one-shot label prompts, below any cacheable size."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/api/src/agents/activityLabels/runtime.ts:619",
+        "note": "Usage is collected through invoke callbacks and billed only after the label commits (a design choice noted in the code).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/activityLabels/runtime.ts:619",
+        "note": "No cache for these calls."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/activityLabels/runtime.ts:619",
+        "note": "Output is bounded and normalized to one line; a cut-off label is acceptable."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/api/src/agents/activityLabels/runtime.ts:619",
+        "note": "A failure fills no label; there is no retry."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/api/src/agents/activityLabels/host.ts:552",
+        "note": "LABEL_MAX_OUTPUT_TOKENS is applied per provider family (maxOutputTokens at host.ts:552, maxTokens at host.ts:563)."
+      }
+    },
+    {
+      "binding": "Activity phases",
+      "file": "packages/api/src/agents/activityPhases/runtime.ts",
+      "line": 1386,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/activityPhases/runtime.ts:1386",
+        "note": "Short one-shot side call."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/activityPhases/runtime.ts:1386",
+        "note": "Not examined beyond the side-call recorder."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/activityPhases/runtime.ts:1386",
+        "note": "No cache in play."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/activityPhases/runtime.ts:1386",
+        "note": "Display-only text."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/api/src/agents/activityPhases/runtime.ts:1386",
+        "note": "No retry read."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/activityPhases/runtime.ts:1386",
+        "note": "Cap handled by the shared side-call options (sideCall.ts)."
+      }
+    },
+    {
+      "binding": "Reasoning labels",
+      "file": "packages/api/src/agents/reasoningLabels/host.ts",
+      "line": 300,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/reasoningLabels/host.ts:300",
+        "note": "Short one-shot side call."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/reasoningLabels/host.ts:300",
+        "note": "Usage is returned by the SDK call and charged by the host; not traced further."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/reasoningLabels/host.ts:300",
+        "note": "No cache in play."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/reasoningLabels/host.ts:300",
+        "note": "Display-only text."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/api/src/agents/reasoningLabels/host.ts:300",
+        "note": "No retry read."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/reasoningLabels/host.ts:300",
+        "note": "Cap handled by the shared side-call options."
+      }
+    },
+    {
+      "binding": "Tool call rating (opt-in)",
+      "file": "packages/api/src/agents/rating/rater.ts",
+      "line": 93,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/rating/rater.ts:93",
+        "note": "Small decision prompt per tool call, off unless configured."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/rating/rater.ts:93",
+        "note": "Counts input and output tokens from the decision model's own usage; cache fields are not part of this API."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/rating/rater.ts:93",
+        "note": "No cache fields in the decision usage."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/rating/rater.ts:93",
+        "note": "Answers are structured decisions read by readRating."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/api/src/agents/rating/rater.ts:93",
+        "note": "No retry; a failed rating is dropped with a warning."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/rating/rater.ts:93",
+        "note": "Cap lives inside the decisions package, which is not in the clone."
+      }
+    },
+    {
+      "binding": "History summarization",
+      "file": "packages/api/src/agents/summarizer.ts",
+      "line": 42,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/summarizer.ts:42",
+        "note": "This file resolves credentials and options for the SDK's summarization call; the request itself is built in @librechat/agents (not read)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/api/src/agents/truncation.ts:105",
+        "note": "Summarization calls are marked unseen (isUnseenCall) and their usage goes through the same collector.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/summarizer.ts:42",
+        "note": "Not traced into the SDK."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/api/src/agents/truncation.ts:105",
+        "note": "isUnseenCall skips summarization calls when recording endings, so a cut-off summary is not flagged here; the SDK may handle it (not read)."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/api/src/agents/summarizer.ts:42",
+        "note": "No retry in this file."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/summarizer.ts:42",
+        "note": "Length comes from summarization.parameters in the SDK path (not read)."
+      }
+    },
+    {
+      "binding": "Session spend guard (direct OpenAI Chat Completions fetch)",
+      "file": "packages/api/src/agents/sessions/budget.ts",
+      "line": 168,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/sessions/budget.ts:49",
+        "note": "OpenAI caches automatically; the request schema allows prompt_cache_key and prompt_cache_retention to pass through.",
+        "fact": "openai-prompt-caching"
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/api/src/agents/sessions/budget.ts:227",
+        "note": "Cost is (prompt_tokens - cached_tokens) at the prompt rate plus cached_tokens at the cache rate plus completion; prompt_tokens includes cached tokens on OpenAI.",
+        "fact": "fetch:c4805a69"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/api/src/agents/sessions/budget.ts:227",
+        "note": "Cached tokens are priced separately in the ledger settlement."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/api/src/agents/sessions/budget.ts:168",
+        "note": "finish_reason is not read; the call is non-streaming with a reserved ceiling and a cut-off reply is passed on."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "packages/api/src/agents/sessions/budget.ts:283",
+        "note": "maxRetries is forced to 0 so every attempt is reserved and settled once; bounded."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/api/src/agents/sessions/budget.ts:193",
+        "note": "max_completion_tokens is set to the lower of the request value and the 16,384 constant; a pinned model that OpenAI lists as deprecated is covered by the note.",
+        "note_ref": "Session spend guard only runs on gpt-4o-mini-2024-07-18, which OpenAI lists as deprecated"
+      }
+    },
+    {
+      "binding": "Agents API: POST /v1/chat/completions facade",
+      "file": "packages/api/src/agents/openai/handlers.ts",
+      "line": 939,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/openai/handlers.ts:939",
+        "note": "Inbound facade; the cache marker belongs to the provider binding that serves the run."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/api/src/agents/openai/handlers.ts:942",
+        "note": "Totals come from aggregateCollectedUsage with the provider-aware split, so cache tokens of additive providers are included in prompt_tokens.",
+        "fact": "fetch:c4805a69"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "packages/api/src/agents/openai/handlers.ts:943",
+        "note": "cacheReadTokens exists in the aggregate but is not written to usage.prompt_tokens_details.",
+        "note_ref": "Chat Completions API usage leaves out the cached share the Responses API reports"
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/api/src/agents/remote/ending.ts:21",
+        "note": "The Agents API path reads length, max_tokens, max_output_tokens and context-window stops and ends the run as length."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/remote/chat.ts:707",
+        "note": "No outbound request of its own."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/api/src/agents/openai/service.ts:308",
+        "note": "max_completion_tokens and max_tokens from the caller are validated and forwarded to the run parameters."
+      }
+    },
+    {
+      "binding": "Agents API: Responses API facade",
+      "file": "packages/api/src/agents/responses/service.ts",
+      "line": 1602,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/responses/service.ts:1602",
+        "note": "Inbound facade."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/api/src/agents/responses/service.ts:1604",
+        "note": "Same aggregate as the chat route.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/api/src/agents/responses/service.ts:1610",
+        "note": "input_tokens_details.cached_tokens is set from total.cacheReadTokens."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "packages/api/src/agents/remote/ending.ts:21",
+        "note": "Same length reasons as the chat route."
+      },
+      "retry_identical": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/responses/service.ts:1602",
+        "note": "No outbound request."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/api/src/agents/openai/service.ts:308",
+        "note": "Caller limits are validated and forwarded."
+      }
+    },
+    {
+      "binding": "Main agent run, handoffs and subagents (Run.create)",
+      "file": "packages/api/src/agents/run.ts",
+      "line": 5786,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "yes",
+        "where": "packages/api/src/endpoints/anthropic/llm.ts:292",
+        "note": "Provider cache options are passed through runConfig; stableContext (default off, documented as opt-in) decides whether dated context stays out of the prefix."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:396",
+        "note": "Every call's usage is collected and split by provider.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:398",
+        "note": "inputOnly, cacheCreation (with 1h and 12h shares) and cacheRead are kept apart and passed to prepareStructuredTokenSpend, so the cached share is recorded separately in the transactions."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/api/src/agents/truncation.ts:11",
+        "note": "isModelTruncated reads Gemini MAX_TOKENS and CONTINUATION only; Anthropic max_tokens and OpenAI length are not acted on in the chat turn.",
+        "note_ref": "Chat replies cut off at the output limit are not marked on Anthropic, OpenAI or Bedrock"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/api/src/agents/run.ts:5786",
+        "note": "No retry loop in run.ts; the SDK and provider clients retry transport errors."
+      },
+      "output_cap": {
+        "value": "yes",
+        "where": "packages/api/src/endpoints/anthropic/llm.ts:189",
+        "note": "Cap set per provider binding as listed in the rows above."
+      }
+    },
+    {
+      "binding": "A2A runs",
+      "file": "packages/api/src/agents/a2a/run.ts",
+      "line": 192,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/a2a/run.ts:192",
+        "note": "Builds the same Run as the main binding; markers come from the provider rows."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:396",
+        "note": "Same collector.",
+        "fact": "anthropic-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "packages/api/src/agents/usage.ts:398",
+        "note": "inputOnly, cacheCreation (with 1h and 12h shares) and cacheRead are kept apart and passed to prepareStructuredTokenSpend, so the cached share is recorded separately in the transactions."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "packages/api/src/agents/truncation.ts:11",
+        "note": "isModelTruncated reads Gemini MAX_TOKENS and CONTINUATION only; Anthropic max_tokens and OpenAI length are not acted on in the chat turn.",
+        "note_ref": "Chat replies cut off at the output limit are not marked on Anthropic, OpenAI or Bedrock"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/api/src/agents/a2a/run.ts:192",
+        "note": "No retry in this file."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/api/src/agents/a2a/run.ts:192",
+        "note": "Caps come from the agent's own provider binding."
+      }
+    },
+    {
+      "binding": "Chain agents prompt template",
+      "file": "packages/api/src/agents/chain.ts",
+      "line": 34,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "PromptTemplate.invoke only formats a string locally between chained agents; it is not a provider call and has no usage or cap."
+    },
+    {
+      "binding": "Text to speech (OpenAI-style /audio/speech)",
+      "file": "api/server/services/Files/Audio/TTSService.js",
+      "line": 273,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "api/server/services/Files/Audio/TTSService.js:273",
+        "note": "Speech synthesis has no prompt cache."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "api/server/services/Files/Audio/TTSService.js:273",
+        "note": "Billed per second, character or image, not per prompt token that the app counts."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "api/server/services/Files/Audio/TTSService.js:273",
+        "note": "No cached count exists."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "api/server/services/Files/Audio/TTSService.js:273",
+        "note": "Not a text completion."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "api/server/services/Files/Audio/TTSService.js:273",
+        "note": "No retry; one request per call."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "api/server/services/Files/Audio/TTSService.js:273",
+        "note": "No token cap."
+      }
+    },
+    {
+      "binding": "Speech to text (OpenAI-style /audio/transcriptions)",
+      "file": "api/server/services/Files/Audio/STTService.js",
+      "line": 292,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "api/server/services/Files/Audio/STTService.js:292",
+        "note": "Transcription has no prompt cache."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "api/server/services/Files/Audio/STTService.js:292",
+        "note": "Billed per second, character or image, not per prompt token that the app counts."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "api/server/services/Files/Audio/STTService.js:292",
+        "note": "No cached count exists."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "api/server/services/Files/Audio/STTService.js:292",
+        "note": "Not a text completion."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "api/server/services/Files/Audio/STTService.js:292",
+        "note": "No retry; one request per call."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "api/server/services/Files/Audio/STTService.js:292",
+        "note": "No token cap."
+      }
+    },
+    {
+      "binding": "OpenAI image edits tool",
+      "file": "api/app/clients/tools/structured/OpenAIImageTools.js",
+      "line": 357,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "api/app/clients/tools/structured/OpenAIImageTools.js:357",
+        "note": "Image editing has no prompt cache."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "api/app/clients/tools/structured/OpenAIImageTools.js:357",
+        "note": "Billed per second, character or image, not per prompt token that the app counts."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "api/app/clients/tools/structured/OpenAIImageTools.js:357",
+        "note": "No cached count exists."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "api/app/clients/tools/structured/OpenAIImageTools.js:357",
+        "note": "Not a text completion."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "api/app/clients/tools/structured/OpenAIImageTools.js:357",
+        "note": "No retry; one request per call."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "api/app/clients/tools/structured/OpenAIImageTools.js:357",
+        "note": "No token cap."
+      }
+    },
+    {
+      "binding": "OpenAI image generation tool",
+      "file": "api/app/clients/tools/structured/OpenAIImageTools.js",
+      "line": 170,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "api/app/clients/tools/structured/OpenAIImageTools.js:170",
+        "note": "Image generation has no prompt cache."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "api/app/clients/tools/structured/OpenAIImageTools.js:170",
+        "note": "Billed per second, character or image, not per prompt token that the app counts."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "api/app/clients/tools/structured/OpenAIImageTools.js:170",
+        "note": "No cached count exists."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "api/app/clients/tools/structured/OpenAIImageTools.js:170",
+        "note": "Not a text completion."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "api/app/clients/tools/structured/OpenAIImageTools.js:170",
+        "note": "No retry; one request per call."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "api/app/clients/tools/structured/OpenAIImageTools.js:170",
+        "note": "No token cap."
+      }
+    },
+    {
+      "binding": "Gemini image generation tool",
+      "file": "api/app/clients/tools/structured/GeminiImageGen.js",
+      "line": 369,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "api/app/clients/tools/structured/GeminiImageGen.js:369",
+        "note": "Image generation has no prompt cache."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "api/app/clients/tools/structured/GeminiImageGen.js:369",
+        "note": "Billed per second, character or image, not per prompt token that the app counts."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "api/app/clients/tools/structured/GeminiImageGen.js:369",
+        "note": "No cached count exists."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "api/app/clients/tools/structured/GeminiImageGen.js:369",
+        "note": "Not a text completion."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "api/app/clients/tools/structured/GeminiImageGen.js:369",
+        "note": "No retry; one request per call."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "api/app/clients/tools/structured/GeminiImageGen.js:369",
+        "note": "No token cap."
+      }
+    },
+    {
+      "binding": "Web search reranker (Jina, Cohere)",
+      "file": "packages/api/src/web/web.ts",
+      "line": 87,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "packages/api/src/web/web.ts:87",
+        "note": "Reranking has no prompt cache."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "packages/api/src/web/web.ts:87",
+        "note": "Billed per second, character or image, not per prompt token that the app counts."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "packages/api/src/web/web.ts:87",
+        "note": "No cached count exists."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "packages/api/src/web/web.ts:87",
+        "note": "Not a text completion."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "packages/api/src/web/web.ts:87",
+        "note": "No retry; one request per call."
+      },
+      "output_cap": {
+        "value": "n.a.",
+        "where": "packages/api/src/web/web.ts:87",
+        "note": "No token cap."
+      }
+    },
+    {
+      "binding": "RAG embeddings",
+      "file": "api/server/services/Files/VectorDB/crud.js",
+      "line": 10,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Embeddings are made by the separate rag_api service that LibreChat only calls with an upload or a delete; this repo builds no embeddings request body."
+    },
+    {
+      "binding": "OpenAI Assistants file calls",
+      "file": "api/server/services/Files/OpenAI/crud.js",
+      "line": 11,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Legacy Assistants file upload and delete through the OpenAI SDK; no completion request is built here."
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "truncation-length-chat",
+      "terms": "finish_reason length,stop_reason max_tokens,truncated answer,continue,cut off,output budget",
+      "files": [
+        "packages/api/src/agents/truncation.ts",
+        "api/server/controllers/agents/callbacks.js"
+      ],
+      "before": null,
+      "matches": [
+        "pr#20258",
+        "discussion#14135",
+        "discussion#8897",
+        "discussion#13383",
+        "discussion#13338",
+        "discussion#13783",
+        "discussion#9389",
+        "discussion#12284",
+        "discussion#14170",
+        "discussion#14268"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 233, prs 1500, discussions 500, commits 300, capped=True"
+    },
+    {
+      "finding": "session-budget-model-pin",
+      "terms": "gpt-4o-mini,session run budget,sessionRunBudget,spend ceiling,deprecated model",
+      "files": [
+        "packages/api/src/agents/sessions/budget.ts"
+      ],
+      "before": null,
+      "matches": [
+        "pr#16800",
+        "issue#7435",
+        "pr#21301"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 233, prs 1500, discussions 500, commits 300, capped=True"
+    },
+    {
+      "finding": "chat-completions-cached-tokens",
+      "terms": "cached_tokens,prompt_tokens_details,usage cache,chat completions usage,cache read",
+      "files": [
+        "packages/api/src/agents/openai/handlers.ts",
+        "packages/api/src/agents/openai/types.ts"
+      ],
+      "before": null,
+      "matches": [
+        "discussion#13235",
+        "discussion#17738",
+        "pr#17189",
+        "issue#17297",
+        "pr#21260",
+        "pr#21263"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 233, prs 1500, discussions 500, commits 300, capped=True"
+    }
+  ]
+}
