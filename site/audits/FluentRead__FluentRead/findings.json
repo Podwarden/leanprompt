@@ -1,0 +1,893 @@
+{
+ "v": 1,
+ "unattended": true,
+ "average_call": {
+  "prompt_tokens": 1500,
+  "output_tokens": 400
+ },
+ "findings": [
+  {
+   "id": "harness-claude-cache",
+   "rule": "LP-PC-01",
+   "file": "src/services/harness/modelGateway.ts",
+   "line": 152,
+   "saves": "prefill",
+   "severity": "medium",
+   "share": 0.018,
+   "tokens_per_1k": {
+    "uncached": 27000,
+    "cache_write": 2700
+   },
+   "status": "size-unknown",
+   "confirm": "On an official Anthropic key, send two assistant turns a minute apart with cache_control on the last tool and the system block and read cache_creation_input_tokens and cache_read_input_tokens; both 0 means the prefix is below the model's minimum cacheable length.",
+   "reach": "only users who choose Claude for the reading or writing assistant",
+   "problem": "The reading and writing assistant sends its Claude request with the system prompt as one plain text block and the tool list without cache_control, so Anthropic caches none of it. A turn makes up to four model calls (core/harness/loop.ts:33) that resend the same system prompt, the same tool schemas and the growing ledger. The translation path already marks its Claude prefix (claude.ts:133).",
+   "change": "On api.anthropic.com only, as claude.ts does with isOfficialAnthropicEndpoint, add cache_control {type: ephemeral} to the system block and to the last tool definition, and one on the newest message so the loop's earlier steps are read from the cache.",
+   "why": "Each later call in a turn, and each follow-up turn within the five-minute lifetime, pays the full input price for a prefix that did not change. The video segmentation call uses the same builder and shares the gap.",
+   "estimate": "about 27k uncached prompt tokens per 1,000 app calls (estimate), less about 2.7k tokens of cache writes at the write premium",
+   "assumptions": "Harness Claude calls are about 1% of the app's calls (translation dominates); the stable prefix is about 1,800 tokens (core/harness prompts are 5 to 7 KB plus two tool schemas); 1.5 repeat reads per turn; the prefix is above the model's minimum cacheable length, which I could not read cleanly from the captured page.",
+   "verify": "On the second call of a turn, usage.cache_read_input_tokens is about the size of system plus tools; the usage tab's cached input rises from 0.",
+   "quote": "...(input.system.trim() ? {system: [{type: 'text', text: input.system}]} : {}),"
+  }
+ ],
+ "notes": [
+  {
+   "title": "Single-segment answers cut at the output limit are accepted as complete",
+   "rule": "LP-GE-12",
+   "severity": "medium",
+   "file": "src/providers/translation/ai-sdk/openai-transport.ts",
+   "line": 399,
+   "problem": "The OpenAI-compatible transport reads finish_reason length only when the request is a compact batch (openai-transport.ts:399). The same compact-only check sits in gemini.ts:111 (MAX_TOKENS), deepseek.ts:140, tongyi.ts:60 and zhipu.ts:64. A single-segment request (selection, input box, a long paragraph, a document segment) that stops at the limit returns its partial text as the translation. Claude (claude.ts:25), the Responses adapters, the Zotero translator (translation.ts:238) and the Bilibili path (bilibili-free.ts:90) already reject it in every mode.",
+   "change": "Drop the compactBatch condition for length, MAX_TOKENS and content_filter in those five places, and throw the same non-retryable error with finishReason set. The compact path keeps its batch splitting.",
+   "why": "No output cap is sent by default, so a length stop comes from a server-side cap, a reasoning model's limit or a custom body that sets max_tokens; when it does, a half translation is shown as finished.",
+   "verify": "A non-compact request whose reply has finish_reason length rejects, as tests/zoteroTranslation.test.ts:219 already asserts for the Zotero translator.",
+   "quote": "const outputLimited = compactBatch && choice?.finish_reason === 'length';"
+  },
+  {
+   "title": "Zotero model suggestions include ids OpenAI retires on 2027-01-14 and a Gemini id already rerouted",
+   "rule": "LP-GE-13",
+   "severity": "low",
+   "file": "integrations/zotero/serviceCatalog.ts",
+   "line": 274,
+   "problem": "The Zotero plugin offers gpt-4o-mini and gpt-4.1-mini (serviceCatalog.ts:274). OpenAI's deprecations page, checked on 2026-12-30, lists both with Jan 14, 2027 and replacement gpt-6-luna. It also offers gemini-2.5-flash (serviceCatalog.ts:295); Google's deprecations page, checked on 2026-12-31, says that since December 1, 2026 the endpoint routes requests to gemini-3.5-flash-lite. The same ids are input placeholders in ModelPicker.vue:78 and zotero/preferences.ts:389.",
+   "change": "Replace the three suggestions and placeholders with current ids (the app's own defaultModelIds and models.ts already list gpt-5.6-luna, gpt-6-luna and gemini-3.8-flash).",
+   "why": "A user who picks a suggested id gets an error after the shutdown date, or a different model than the one named on the Gemini side.",
+   "verify": "grep for gpt-4o-mini, gpt-4.1-mini and gemini-2.5-flash outside tests and the vision allowlist returns nothing.",
+   "quote": "[defaultModelIds[services.openai], 'gpt-5.4-nano', 'gpt-5.6-luna', 'gpt-4o-mini', 'gpt-4.1-mini'],"
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "Claude translation (Anthropic Messages)",
+   "file": "src/providers/translation/claude.ts",
+   "line": 113,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "yes",
+    "where": "src/providers/translation/claude.ts:133",
+    "note": "cache_control ephemeral on the system block and on the stable page-context block (promptBlocks.ts:88, :97); sent only on api.anthropic.com, so proxies keep plain strings."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:217",
+    "note": "input_tokens + cache_read_input_tokens + cache_creation_input_tokens become the total input, as input_tokens alone leaves the cache fields out.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:207",
+    "note": "cache_read and cache_creation are kept as cachedInput and cacheWrite."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/providers/translation/claude.ts:25",
+    "note": "Any stop_reason other than end_turn / stop_sequence is rejected, in single and compact mode; max_tokens is flagged outputLengthExceeded."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/services/translation/client.ts:347",
+    "note": "Retryable errors are retried up to translationMaxRetries with exponential backoff and Retry-After honoured (client.ts:373); truncation, refusal and 4xx errors are marked retryable:false, so a failing identical request is bounded."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/services/translation/templates.ts:542",
+    "note": "max_tokens 4096, or 8192 for a compact batch or origin over 2000 chars; it is sent and a max_tokens stop is rejected."
+   }
+  },
+  {
+   "binding": "Gemini translation (generateContent, stream and JSON)",
+   "file": "src/providers/translation/gemini.ts",
+   "line": 62,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/providers/translation/gemini.ts:89",
+    "note": "Implicit caching is on by default for Gemini 2.5 and newer, no marker is needed.",
+    "fact": "fetch:6430e813"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:251",
+    "note": "promptTokenCount is the total prompt including cached content, cachedContentTokenCount is kept as a detail; thoughtsTokenCount is added to the output.",
+    "fact": "fetch:05084ccd"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:251",
+    "note": "cachedContentTokenCount is forwarded as cachedInput."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/providers/translation/gemini.ts:111",
+    "note": "MAX_TOKENS is read only when compactBatch is true (also gemini.ts:54 for the stream); a single-segment answer cut at the limit is returned as the translation.",
+    "note_ref": "Single-segment answers cut at the output limit are accepted as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/services/translation/client.ts:347",
+    "note": "Retryable errors are retried up to translationMaxRetries with exponential backoff and Retry-After honoured (client.ts:373); truncation, refusal and 4xx errors are marked retryable:false, so a failing identical request is bounded."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/services/translation/templates.ts:516",
+    "note": "geminiMsgTemplate sends no generationConfig.maxOutputTokens, so the model default applies; nothing is lost silently on the compact path because MAX_TOKENS is read there."
+   }
+  },
+  {
+   "binding": "OpenAI-compatible chat transport (OpenAI, custom providers, Ollama, SiliconFlow and the like)",
+   "file": "src/providers/translation/ai-sdk/openai-transport.ts",
+   "line": 505,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/providers/translation/ai-sdk/openai-transport.ts:527",
+    "note": "OpenAI and DeepSeek cache by prefix without a marker (fact). A custom base URL that fronts a router to Claude or Gemini would need marks and gets string content; that route cannot be seen from the code.",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:176",
+    "note": "prompt_tokens is the total input and cached_tokens / prompt_cache_hit_tokens / cache_read_tokens are kept as a detail, not added on top, which matches the provider's reporting.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:176",
+    "note": "cachedInput and cacheWrite are forwarded into the usage observation (cachedInputTokens, cacheWriteTokens)."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/providers/translation/ai-sdk/openai-transport.ts:399",
+    "note": "outputLimited and outputUnavailable (length, content_filter, tool_calls, refusal) are computed only when compactBatch is true; single-segment calls return the partial text.",
+    "note_ref": "Single-segment answers cut at the output limit are accepted as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/providers/translation/ai-sdk/openai-http.ts:210",
+    "note": "Retries 408, 409, 429 and 5xx up to maxRetries (default AI_SDK_MAX_RETRIES = 2) with exponential backoff 2 s (250 ms on loopback) and Retry-After; bounded."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/providers/translation/ai-sdk/openai-transport.ts:542",
+    "note": "No max_tokens is sent unless a custom JSON body adds one; normalizeChatCompletionRequest only renames an existing limit. Not a finding: it keeps long answers whole, but it is why a length stop comes from the server's own cap."
+   }
+  },
+  {
+   "binding": "Azure OpenAI translation",
+   "file": "src/providers/translation/azure-openai.ts",
+   "line": 14,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/providers/translation/azure-openai.ts:22",
+    "note": "Delegates to the OpenAI-compatible transport; OpenAI models cache by prefix without a marker.",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:176",
+    "note": "prompt_tokens is the total input and cached_tokens / prompt_cache_hit_tokens / cache_read_tokens are kept as a detail, not added on top, which matches the provider's reporting.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:176",
+    "note": "cachedInput and cacheWrite are forwarded into the usage observation (cachedInputTokens, cacheWriteTokens)."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/providers/translation/ai-sdk/openai-transport.ts:399",
+    "note": "Same transport, same compact-only check.",
+    "note_ref": "Single-segment answers cut at the output limit are accepted as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/services/translation/client.ts:347",
+    "note": "Retryable errors are retried up to translationMaxRetries with exponential backoff and Retry-After honoured (client.ts:373); truncation, refusal and 4xx errors are marked retryable:false, so a failing identical request is bounded."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "src/providers/translation/ai-sdk/openai-transport.ts:542",
+    "note": "Same transport; no default cap (Azure reasoning deployments get max_completion_tokens only when a limit exists)."
+   }
+  },
+  {
+   "binding": "Doubao (chat via transport, Seed translation via Responses)",
+   "file": "src/providers/translation/doubao.ts",
+   "line": 17,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/providers/translation/doubao.ts:24",
+    "note": "Routes to the OpenAI-compatible transport or to the Seed Responses adapter; neither sends a cache marker. The provider page for Volcengine cache semantics was not captured, so this is read from the code only.",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:278",
+    "note": "Seed path reads input_tokens_details.cached_tokens through the Responses normaliser; chat path uses the OpenAI-compatible normaliser. Field shapes for Volcengine are assumed to follow the Responses and Chat shapes.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:278",
+    "note": "cachedInput and cacheWrite are forwarded."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/providers/translation/doubao-seed-translation.ts:124",
+    "note": "isIncompleteResponsesApiPayload rejects any incomplete or errored Responses payload in single and compact mode. The chat branch shares the transport's compact-only check (see the truncation note).",
+    "note_ref": "Single-segment answers cut at the output limit are accepted as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/services/translation/client.ts:347",
+    "note": "Retryable errors are retried up to translationMaxRetries with exponential backoff and Retry-After honoured (client.ts:373); truncation, refusal and 4xx errors are marked retryable:false, so a failing identical request is bounded."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/providers/translation/doubao-seed-translation.ts:27",
+    "note": "Seed request body is built by buildDoubaoSeedTranslationRequestBody with no output cap; the Responses incomplete check covers it."
+   }
+  },
+  {
+   "binding": "DeepSeek (Chat Completions and Responses)",
+   "file": "src/providers/translation/deepseek.ts",
+   "line": 92,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/providers/translation/deepseek.ts:106",
+    "note": "Context caching on disk is on by default for all users, no marker.",
+    "fact": "fetch:e27af4c9"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:176",
+    "note": "prompt_cache_hit_tokens is merged into cachedInput and prompt_tokens stays the total; Responses path uses input_tokens_details.cached_tokens (usage.ts:278).",
+    "fact": "fetch:e27af4c9"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:176",
+    "note": "cachedInput forwarded; prompt_cache_miss_tokens is not needed as it is the remainder."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/providers/translation/deepseek.ts:140",
+    "note": "Chat: finish_reason length is read only for compactBatch. Responses: incomplete is rejected for all modes (deepseek.ts:129).",
+    "note_ref": "Single-segment answers cut at the output limit are accepted as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/services/translation/client.ts:347",
+    "note": "Retryable errors are retried up to translationMaxRetries with exponential backoff and Retry-After honoured (client.ts:373); truncation, refusal and 4xx errors are marked retryable:false, so a failing identical request is bounded."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/providers/translation/deepseek.ts:106",
+    "note": "No output cap is built into the DeepSeek templates (templates.ts deepseekMsgTemplate); the server default applies."
+   }
+  },
+  {
+   "binding": "Tongyi / Qwen (incl. qwen-mt)",
+   "file": "src/providers/translation/tongyi.ts",
+   "line": 21,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/providers/translation/tongyi.ts:39",
+    "note": "No marker is sent. The provider's cache behaviour page was not captured; marker need is not confirmed from a fact, so this is code-only.",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:176",
+    "note": "Reads usage through the OpenAI-compatible normaliser, which keeps cached_tokens as a detail. DashScope field names are assumed to match; page not captured.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:176",
+    "note": "cachedInput forwarded when the provider reports it."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/providers/translation/tongyi.ts:60",
+    "note": "finish_reason length is read only when TRANSLATION_COMPACT_BATCH is true.",
+    "note_ref": "Single-segment answers cut at the output limit are accepted as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/services/translation/client.ts:347",
+    "note": "Retryable errors are retried up to translationMaxRetries with exponential backoff and Retry-After honoured (client.ts:373); truncation, refusal and 4xx errors are marked retryable:false, so a failing identical request is bounded."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/providers/translation/tongyi.ts:39",
+    "note": "No output cap in tongyiMsgTemplate; qwen-mt takes none."
+   }
+  },
+  {
+   "binding": "Zhipu (GLM)",
+   "file": "src/providers/translation/zhipu.ts",
+   "line": 23,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/providers/translation/zhipu.ts:44",
+    "note": "No marker is sent; provider cache page not captured, code-only reading.",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:176",
+    "note": "OpenAI-compatible normaliser; GLM field names assumed to match, page not captured.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:176",
+    "note": "cachedInput forwarded when reported."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "src/providers/translation/zhipu.ts:64",
+    "note": "finish_reason length is read only when compactBatch is true.",
+    "note_ref": "Single-segment answers cut at the output limit are accepted as complete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/services/translation/client.ts:347",
+    "note": "Retryable errors are retried up to translationMaxRetries with exponential backoff and Retry-After honoured (client.ts:373); truncation, refusal and 4xx errors are marked retryable:false, so a failing identical request is bounded."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/providers/translation/zhipu.ts:44",
+    "note": "No output cap in the request body."
+   }
+  },
+  {
+   "binding": "Tencent Hunyuan translation (ChatTranslations)",
+   "file": "src/providers/translation/hunyuan-translation.ts",
+   "line": 87,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/providers/translation/hunyuan-translation.ts:73",
+    "note": "Dedicated translation endpoint: the body is Model, Text, Target with no prompt to cache."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:298",
+    "note": "PromptTokens, CompletionTokens and PromptTokensDetails.CachedTokens are read; the cached count is a detail of the prompt total. Tencent page not captured.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:298",
+    "note": "CachedTokens forwarded as cachedInput."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "src/providers/translation/hunyuan-translation.ts:170",
+    "note": "The translation endpoint returns text or an error code, with no finish reason in the code path; provider error codes are checked."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/services/translation/client.ts:347",
+    "note": "Retryable errors are retried up to translationMaxRetries with exponential backoff and Retry-After honoured (client.ts:373); truncation, refusal and 4xx errors are marked retryable:false, so a failing identical request is bounded."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/providers/translation/hunyuan-translation.ts:73",
+    "note": "No output cap is part of the request."
+   }
+  },
+  {
+   "binding": "ChatGPT plan bridge (Responses over the account session)",
+   "file": "src/providers/translation/chatgpt-plan.ts",
+   "line": 69,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/providers/translation/chatgpt-plan.ts:36",
+    "note": "Prefix caching is automatic on OpenAI models; no marker.",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:278",
+    "note": "Responses usage normaliser reads input_tokens_details.cached_tokens as a detail.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/services/llm/usage.ts:278",
+    "note": "cachedInput forwarded."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/platform/chatgpt-plan/events.ts:49",
+    "note": "response.incomplete and status incomplete are rejected by readChatGPTPlanStream in every mode."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/providers/translation/chatgpt-plan.ts:95",
+    "note": "One additional attempt inside the remaining budget (additionalAttempt) plus the broker retry; bounded by the budget."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/providers/translation/chatgpt-plan.ts:36",
+    "note": "No output cap is set in the payload built from commonMsgTemplate."
+   }
+  },
+  {
+   "binding": "Bilibili free translation (hosted chat model)",
+   "file": "src/providers/translation/bilibili-free.ts",
+   "line": 56,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/providers/translation/bilibili-free.ts:65",
+    "note": "Anonymous free endpoint with no account or usage reporting; nothing to mark."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/providers/translation/bilibili-free.ts:84",
+    "note": "The reply is read for choices only; no usage object is read or recorded for this free service."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/providers/translation/bilibili-free.ts:84",
+    "note": "No usage is recorded, so there is no cached share to forward."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/providers/translation/bilibili-free.ts:90",
+    "note": "finish_reason length throws, in every mode (layout fallback returns empty so the caller retries elsewhere)."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/providers/translation/bilibili-free.ts:56",
+    "note": "Single request per chunk, no retry here; free-provider fallback is handled by the weighted pool (freeWeights.ts)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/providers/translation/bilibili-free.ts:71",
+    "note": "max_tokens 4096 is sent and a length stop is rejected."
+   }
+  },
+  {
+   "binding": "On-device local translation (wllama worker)",
+   "file": "src/providers/translation/local-translation.ts",
+   "line": 163,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/features/local-translation/offscreen/translation.worker.ts:437",
+    "note": "On-device inference, no provider request; cache_prompt is true for the local engine."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "src/providers/translation/local-translation.ts:163",
+    "note": "No provider usage object; nothing is billed."
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "src/providers/translation/local-translation.ts:163",
+    "note": "No provider usage object."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/features/local-translation/offscreen/translation.worker.ts:487",
+    "note": "finish_reason length throws LOCAL_TRANSLATION_OUTPUT_LIMIT."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "src/providers/translation/local-translation.ts:62",
+    "note": "isNonRetryableLocalError separates fatal errors; others go through the broker retry bounds."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/features/local-translation/offscreen/translation.worker.ts:435",
+    "note": "max_tokens is sent to the engine and a length stop is rejected."
+   }
+  },
+  {
+   "binding": "Reading and writing assistant, Claude (Harness, tool loop)",
+   "file": "src/services/harness/modelGateway.ts",
+   "line": 146,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/services/harness/modelGateway.ts:152",
+    "note": "system is a single text block and tools carry no cache_control, although a turn makes up to four model calls (core/harness/loop.ts:33) that resend system, tools and the growing ledger.",
+    "finding": "harness-claude-cache"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/services/harness/modelGateway.ts:534",
+    "note": "normalizeClaudeUsage adds cache reads and writes to the total input.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/services/harness/usage.ts:49",
+    "note": "cacheReadTokens and cacheWriteTokens are kept in the usage event."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/services/harness/modelGateway.ts:536",
+    "note": "stop_reason is read into finish and passed to validateStep; a missing finish throws (modelGateway.ts:513)."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/services/harness/modelGateway.ts:583",
+    "note": "Single attempt per step, no retry of an identical request; key rotation moves to another key only (runWithApiKeyRotation)."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/services/harness/modelGateway.ts:151",
+    "note": "max_tokens is maxOutputTokens (default 1200, video segmentation 8192) and is sent."
+   }
+  },
+  {
+   "binding": "Reading and writing assistant, Gemini (Harness)",
+   "file": "src/services/harness/modelGateway.ts",
+   "line": 157,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/services/harness/modelGateway.ts:157",
+    "note": "Implicit caching on Gemini 2.5 and newer, no marker.",
+    "fact": "fetch:6430e813"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/services/harness/modelGateway.ts:534",
+    "note": "normalizeGeminiUsage; promptTokenCount includes cached content.",
+    "fact": "fetch:05084ccd"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/services/harness/usage.ts:49",
+    "note": "cached share is kept."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/services/harness/modelGateway.ts:536",
+    "note": "finishReason is read and a missing one throws."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/services/harness/modelGateway.ts:583",
+    "note": "No identical retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/services/harness/modelGateway.ts:168",
+    "note": "generationConfig.maxOutputTokens is sent."
+   }
+  },
+  {
+   "binding": "Reading and writing assistant, OpenAI-compatible and Bilibili (Harness)",
+   "file": "src/services/harness/modelGateway.ts",
+   "line": 172,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/services/harness/modelGateway.ts:186",
+    "note": "OpenAI-style hosts cache by prefix without a marker.",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/services/harness/modelGateway.ts:534",
+    "note": "normalizeOpenAICompatibleUsage; cached_tokens kept as a detail.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/services/harness/usage.ts:49",
+    "note": "cached share is kept."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/services/harness/modelGateway.ts:536",
+    "note": "finish_reason read; length on Bilibili throws a user-facing error, other hosts go through validateStep."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/services/harness/modelGateway.ts:583",
+    "note": "No identical retry."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/services/harness/modelGateway.ts:186",
+    "note": "max_tokens is sent and normalised by normalizeChatCompletionRequest."
+   }
+  },
+  {
+   "binding": "Zotero plugin translator (OpenAI-compatible)",
+   "file": "integrations/zotero/translation.ts",
+   "line": 344,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "integrations/zotero/translation.ts:344",
+    "note": "OpenAI-compatible request; OpenAI-style hosts cache by prefix without a marker.",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "integrations/zotero/translation.ts:183",
+    "note": "normalizeUsageFields keeps prompt_tokens and prompt_tokens_details.cached_tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "integrations/zotero/translation.ts:200",
+    "note": "cached_tokens is forwarded in prompt_tokens_details."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "integrations/zotero/translation.ts:238",
+    "note": "length, content_filter and refusal are rejected in every mode (OUTPUT_TRUNCATED is marked retryable)."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "integrations/zotero/translation.ts:841",
+    "note": "maxRetries is 0 in the transport call; the queue offers a manual retry only."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "integrations/zotero/translation.ts:344",
+    "note": "No max_tokens is sent; a length stop is rejected."
+   }
+  },
+  {
+   "binding": "Video subtitle semantic segmentation (via Harness gateway)",
+   "file": "src/features/video-subtitle/background/semanticRuntime.ts",
+   "line": 32,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "no",
+    "where": "src/services/harness/modelGateway.ts:152",
+    "note": "Uses the Harness request builder, so on Claude it shares the missing marks (a single call per segment batch with no tools, so lower repeat).",
+    "finding": "harness-claude-cache"
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/services/harness/modelGateway.ts:534",
+    "note": "Same usage normalisers as the Harness.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/services/harness/usage.ts:49",
+    "note": "Cached share kept."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "src/features/video-subtitle/background/semanticRuntime.ts:34",
+    "note": "validateStep accepts only stop, end_turn or STOP and rejects tool calls, so a cut-off segmentation throws."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/features/video-subtitle/background/semanticRuntime.ts:32",
+    "note": "No identical retry in this path."
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "src/features/video-subtitle/background/semanticRuntime.ts:32",
+    "note": "maxOutputTokens 8192 is sent."
+   }
+  },
+  {
+   "binding": "Vision capability probe and connection test (one-off calls through the providers above)",
+   "file": "src/services/translation/visionProbe.ts",
+   "line": 140,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "src/services/translation/visionProbe.ts:140",
+    "note": "One short probe request per user action; no stable prefix is reused."
+   },
+   "usage_counts_cache": {
+    "value": "yes",
+    "where": "src/providers/translation/connectionTest.ts:90",
+    "note": "Usage observations from the shared normalisers are recorded for the test.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "yes",
+    "where": "src/providers/translation/connectionTest.ts:90",
+    "note": "Same observation object, cached share kept."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "src/services/translation/visionProbe.ts:140",
+    "note": "The probe only checks that a request is accepted; the answer is not used."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "src/services/translation/visionProbe.ts:140",
+    "note": "translationMaxRetries is forced to 0 for the probe."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "src/services/translation/visionProbe.ts:140",
+    "note": "No output cap is relevant to a probe."
+   }
+  },
+  {
+   "binding": "Classic machine translation APIs (DeepL, Google, Microsoft, Baidu, Youdao, Tencent MT, Aliyun MT, Volcengine MT, Xiaoniu, MyMemory, free web pools)",
+   "file": "src/providers/translation/registry.ts",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Rule-based or NMT services with no prompt, no token usage and no stop reason; they are not model-backed calls."
+  },
+  {
+   "binding": "Text to speech, speech to text and model catalog listing (openAiTts.ts, edgeTts.ts, nativeTranscription.ts, modelCatalog.ts)",
+   "file": "src/features/selection-translation/services/openAiTts.ts",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Audio synthesis and transcription, and a GET of the provider's model list; they send no prompt to a text model."
+  },
+  {
+   "binding": "Cloud sync, Drive, OneDrive, Dropbox, site-adaptation updates, font and asset downloads",
+   "file": "src/app/background/googleDriveSyncRuntime.ts",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "File storage and asset fetches, not model calls."
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "truncated-single-segment",
+   "terms": "finish_reason length,MAX_TOKENS,truncated,truncation,incomplete translation,cut off",
+   "files": [
+    "src/providers/translation/ai-sdk/openai-transport.ts",
+    "src/providers/translation/gemini.ts",
+    "src/providers/translation/tongyi.ts",
+    "src/providers/translation/zhipu.ts",
+    "src/providers/translation/deepseek.ts"
+   ],
+   "before": null,
+   "matches": [
+    "issue#1379",
+    "pr#1559",
+    "pr#1701",
+    "pr#1749",
+    "pr#430",
+    "pr#687",
+    "pr#731",
+    "pr#1166",
+    "pr#1167",
+    "pr#1302"
+   ],
+   "pr_file_hits": [
+    "#1842",
+    "#1839",
+    "#1816",
+    "#1796",
+    "#1746",
+    "#1692",
+    "#1691",
+    "#1631"
+   ],
+   "coverage": "issues 273, prs 1438, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "harness-claude-cache-marks",
+   "terms": "cache_control,prompt cache,reading assistant,harness,cache",
+   "files": [
+    "src/services/harness/modelGateway.ts"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1663",
+    "pr#376",
+    "pr#1842",
+    "pr#248",
+    "pr#412",
+    "pr#440",
+    "pr#446",
+    "pr#450",
+    "pr#459",
+    "pr#519"
+   ],
+   "pr_file_hits": [
+    "#1842"
+   ],
+   "coverage": "issues 273, prs 1438, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "stale-model-ids",
+   "terms": "gpt-4o-mini,gpt-4.1-mini,gemini-2.5-flash,deprecated model,retired model,model retirement",
+   "files": [
+    "integrations/zotero/serviceCatalog.ts",
+    "src/features/settings/ui/services/ModelPicker.vue",
+    "integrations/zotero/preferences.ts"
+   ],
+   "before": null,
+   "matches": [
+    "issue#1523",
+    "pr#228",
+    "pr#1537",
+    "pr#1527"
+   ],
+   "pr_file_hits": [
+    "#1849",
+    "#1802"
+   ],
+   "coverage": "issues 273, prs 1438, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "harness-claude-cache",
+   "terms": "cache_control,prompt cache,reading assistant,harness,cache",
+   "files": [
+    "src/services/harness/modelGateway.ts"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1663",
+    "pr#376",
+    "pr#1842",
+    "pr#248",
+    "pr#412",
+    "pr#440",
+    "pr#446",
+    "pr#450",
+    "pr#459",
+    "pr#519"
+   ],
+   "pr_file_hits": [
+    "#1842"
+   ],
+   "coverage": "issues 273, prs 1438, discussions 0, commits 300, capped=True"
+  }
+ ]
+}

@@ -1,0 +1,17 @@
+repo: https://github.com/FluentRead/FluentRead
+visibility: public
+commit: 150db4b0f1fdf4630b959a667b5efd85bfb30a44
+leanprompt: 0.1.0-dev.17
+date: 2026-12-31
+status: draft
+headline: "A single-segment translation cut off at the output limit is returned as finished"
+subtitle: "An open-source browser extension for bilingual translation with many model providers; its Claude adapter and Zotero translator already reject a cut-off reply."
+kind: Cut-off answer
+figure:
+  finding: none
+  label: not estimated, how often a reply reaches a limit is not in the code
+diagram:
+  app: "Single-segment translation"
+  cap: "A server-side cap or a custom max_tokens"
+  then: "Partial text returned as the translation"
+  wrong: "finish_reason is read only for compact batches"
