@@ -1,0 +1,688 @@
+{
+  "v": 1,
+  "unattended": true,
+  "average_call": {
+    "prompt_tokens": 3000,
+    "output_tokens": 500
+  },
+  "findings": [
+    {
+      "id": "oai-stream-fallback",
+      "rule": "LP-GE-05",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientChat.java",
+      "line": 123,
+      "saves": "both",
+      "severity": "medium",
+      "share": 0,
+      "tokens_per_1k": {},
+      "problem": "In streaming mode (the default) the fallback to chat/completions never calls chat/completions. OpenAIClientChat.createChatCompletionStream builds its request with createCompletionRequest, inherited from OpenAiClientBase, which posts the Responses body to the 'responses' endpoint. That is the request the server just rejected as unsupported, so it is sent again unchanged and fails the same way. The consumer that would read the answer parses only Responses events, so a chat/completions stream could not be read either.",
+      "change": "Have the streaming fallback build a chat/completions request the way the non-streaming createChatCompletion in the same class does, and read its chunks with a consumer for that format (Copilot's CopilotClientChat does this); or, until that exists, do not repeat the request and report the original error.",
+      "why": "Each affected chat pays an extra round trip for a request that cannot succeed, and the models that need the fallback stay unusable with streaming on, which is the default.",
+      "estimate": "no token estimate: the repeated request is rejected before any answer, so the cost is one wasted request per failed chat plus a feature that does not work.",
+      "assumptions": "The server answers the first request with a 400 whose body matches OpenAiUtils.shouldFallbackToLegacyChat (read from the code, not reproduced). ai.streamMode defaults to true (AIPreferenceInitializer).",
+      "verify": "Point the client at a server whose Responses endpoint answers 'model_not_supported' for one model. With streaming on, the server log shows two POSTs to /responses and none to /chat/completions; after the fix it shows one /responses and one /chat/completions.",
+      "quote": "HttpRequest request = createCompletionRequest(completionRequest);"
+    }
+  ],
+  "notes": [
+    {
+      "title": "The chat/completions fallback drops the usage it parsed",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientChat.java",
+      "line": 106,
+      "rule": "LP-GE-11",
+      "severity": "medium",
+      "problem": "In the non-streaming fallback, OpenAIClientChat.createChatCompletion parses prompt_tokens and cached_tokens into an AIMessageMeta, but the AIMessage built from it is converted with OAIMessageFactory.fromAIMessage, which keeps no meta, and oaiResponse.usage is never set. toEngineResponse then returns no usage and AIAssistantImpl records zeros.",
+      "change": "Copy chatCompletionResult.getAIUsage() into the OAIResponsesResponse (a usage object in the Responses shape, or a field the engine reads) so the engine response carries it.",
+      "why": "UserTokenQuotaService adds each message's totalInputTokens to the per-engine quota it enforces, so replies served through this path count as 0 tokens. The reach is narrow: non-streaming mode, after a Responses rejection.",
+      "verify": "Run one non-streaming chat through the fallback and compare the recorded usage with the provider's usage for that request.",
+      "quote": "oaiResponse.output = chatCompletionResult.getChoices().stream().map("
+    },
+    {
+      "title": "Ollama replies drop the cached prompt count and the done reason",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/OllamaCompletionEngine.java",
+      "line": 83,
+      "rule": "LP-GE-11",
+      "severity": "low",
+      "problem": "Ollama's /api/chat reply reports prompt_eval_cached_count (prompt tokens read from the cache) and done_reason. OllamaChatResponse and OllamaChatChunk declare neither field; both usage constructors pass 0 as the cached count, although AIUsage.cachedTokens is filled for OpenAI and Copilot and shown in AIExtendedUsage.",
+      "change": "Add prompt_eval_cached_count and done_reason to the two records, pass the cached count as AIUsage.cachedTokens, and show a warning when done_reason is not a normal stop.",
+      "why": "The total input is right (prompt_eval_count is the whole prompt), so the quota is unaffected; the cached share shown for Ollama is always 0, and a reply cut off by the model server looks complete.",
+      "verify": "Send two chats with the same long prefix to a local Ollama; the second reply's cached count in the usage display should be above 0.",
+      "quote": "AIUsage usage = new AIUsage(chat.promptEvalCount(), 0, chat.evalCount(), 0);"
+    },
+    {
+      "title": "Default model gpt-4o used by the settings migration has a shutdown date",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIConstants.java",
+      "line": 25,
+      "rule": "LP-GE-13",
+      "severity": "medium",
+      "problem": "AISettings.finishSettingsLoading assigns OpenAIConstants.LEGACY_DEFAULT_MODEL (gpt-4o) to a migrated OpenAI profile that has no model. OpenAI's deprecations page (checked on 2026-12-30) lists gpt-4o, gpt-4o-2024-08-06 and gpt-4o-2024-11-20 as Deprecated with a shutdown date of Jan 14, 2027 and gpt-6-luna as the recommended replacement. Other profiles use the model chosen in the settings, so only migrated legacy profiles with an empty model are affected.",
+      "change": "Leave the model empty for migrated profiles so the picker's catalog decides, or point the constant at a model the page does not list as deprecated.",
+      "why": "After the shutdown date, requests from such a profile would be expected to fail with a model error.",
+      "verify": "After the change, load a legacy settings file with an OpenAI engine and no model: the profile should show no model or the new id.",
+      "quote": "public static final String LEGACY_DEFAULT_MODEL = \"gpt-4o\";"
+    },
+    {
+      "title": "Copilot replies are used without reading the stop reason on three of four paths",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotCompletionEngine.java",
+      "line": 223,
+      "rule": "LP-GE-12",
+      "severity": "medium",
+      "problem": "Of the four Copilot paths, only the Responses stream checks how the reply ended (OpenAiAPIStreamConsumer). The non-streaming Responses path never calls validateCompletion (the OpenAI engine does, in OpenAiUtils.toEngineResponse), the non-streaming chat/completions path never reads Choice.finishReason, and the streaming chat/completions path reads finish_reason only to flush tool calls. A reply cut off at a limit is shown as a complete answer.",
+      "change": "Call response.validateCompletion() at the start of toEngineResponse(OAIResponsesResponse), and warn when finish_reason is length on the two chat/completions paths.",
+      "why": "A truncated SQL block or explanation looks finished to the person reading it.",
+      "verify": "Force a short limit on a test endpoint and check that the three paths report the cut-off the way the OpenAI stream does.",
+      "quote": "private AIEngineResponse toEngineResponse(@NotNull OAIResponsesResponse response) throws DBException {"
+    },
+    {
+      "title": "ChatGPT account non-streaming replies ignore response.incomplete",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIAccountClient.java",
+      "line": 72,
+      "rule": "LP-GE-12",
+      "severity": "medium",
+      "problem": "OpenAIAccountClient.parseCompletionResponse collects output_item.done items and the usage from response.completed, and throws only on an error event. response.incomplete and response.failed events are skipped and status is never set, so validateCompletion passes whenever one output item arrived.",
+      "change": "Handle response.incomplete and response.failed in the loop the way OpenAiAPIStreamConsumer does (set the status, then validateCompletion).",
+      "why": "A reply cut off by the backend is returned as complete in non-streaming mode.",
+      "verify": "Feed parseCompletionResponse a body that ends with a response.incomplete event after one output item; it should throw.",
+      "quote": "if (EVENT_TYPE_ERROR.equals(chunk.type)) {"
+    },
+    {
+      "title": "Replies have no output limit although 2000 tokens are reserved for them",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/impl/AIEngineRequestFactory.java",
+      "line": 43,
+      "problem": "The window math reserves REPLY_TOKEN_RESERVE = 2000 tokens for the answer, but no binding sends a limit: max_output_tokens (OAIResponsesBase), max_completion_tokens (ChatCompletionRequest, setter never called), Copilot's request and Ollama's num_predict are all absent. The reserve is an assumption about reply length, not a bound.",
+      "change": "Send a configurable limit on each binding, at least as large as the reserve, or document that replies are unbounded.",
+      "why": "A runaway or very long reply is billed in full and can run past the context window the truncator sized the prompt for.",
+      "verify": "Check the request bodies of each binding for a limit field.",
+      "quote": "private static final int REPLY_TOKEN_RESERVE = 2000;"
+    }
+  ],
+  "binding_matrix": [
+    {
+      "binding": "OpenAI Responses client, non-streaming (also used by DataDam and the ChatGPT account client)",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientResponses.java",
+      "line": 94,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAiUtils.java:172",
+        "note": "Prompt caching is automatic for supported OpenAI models (fact openai-prompt-caching, 'enabled by default'); the request sends no cache field (no prompt_cache_key or prompt_cache_options is set anywhere in the plugin)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesBase.java:96",
+        "note": "getAIUsage reads usage.input_tokens (the total, which includes cached reads per the fact's worked example 'ordinary input = input_tokens - cached - cache_write') and input_tokens_details.cached_tokens; the quota adds totalInputTokens.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesBase.java:96",
+        "note": "cached_tokens is forwarded into AIUsage.cachedTokens and summed in AIExtendedUsage. cache_write_tokens (reported by the provider when available) has no field in AIUsage for any provider, so it is not recorded."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesResponse.java:33",
+        "note": "toEngineResponse calls validateCompletion (OpenAiUtils.java), which throws on any status other than completed and adds incomplete_details.reason."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientResponses.java:104",
+        "note": "One changed retry only: fallback to the chat/completions client, or the same request without temperature (guarded by temperature != null). No identical resend."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesBase.java:31",
+        "note": "OAIResponsesBase declares max_output_tokens, but no code in the plugin assigns it (grep for maxOutputTokens finds only the declaration), so no output cap is sent. The window math reserves REPLY_TOKEN_RESERVE = 2000 tokens for the reply (AIEngineRequestFactory.java) without sending it as a limit."
+      }
+    },
+    {
+      "binding": "OpenAI Responses client, streaming (default mode, ai.streamMode defaults to true)",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientResponses.java",
+      "line": 117,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAiUtils.java:172",
+        "note": "Prompt caching is automatic for supported OpenAI models (fact openai-prompt-caching, 'enabled by default'); the request sends no cache field (no prompt_cache_key or prompt_cache_options is set anywhere in the plugin)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAiAPIStreamConsumer.java:116",
+        "note": "response.completed usage goes through the same getAIUsage (input_tokens total plus cached_tokens).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesBase.java:96",
+        "note": "cached_tokens forwarded as AIUsage.cachedTokens; cache_write_tokens not recorded for any provider."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAiAPIStreamConsumer.java:93",
+        "note": "response.failed and response.incomplete events raise an error after validateCompletion; a stream that ends without response.completed is an error (complete())."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientResponses.java:146",
+        "note": "The streaming temperature retry removes temperature, so it is not identical. Unlike the non-stream branch it has no temperature != null guard; whether a server can answer the temperature-free retry with the same message was not checked. The legacy-fallback branch is the subject of finding oai-stream-fallback (row below)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesBase.java:31",
+        "note": "OAIResponsesBase declares max_output_tokens, but no code in the plugin assigns it (grep for maxOutputTokens finds only the declaration), so no output cap is sent. The window math reserves REPLY_TOKEN_RESERVE = 2000 tokens for the reply (AIEngineRequestFactory.java) without sending it as a limit."
+      }
+    },
+    {
+      "binding": "OpenAI legacy chat/completions fallback, non-streaming",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientChat.java",
+      "line": 65,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAiUtils.java:172",
+        "note": "Same automatic caching as the Responses path (fact openai-prompt-caching); the chat/completions body carries no cache field."
+      },
+      "usage_counts_cache": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientChat.java:106",
+        "note": "The parsed usage (prompt_tokens, cached_tokens) goes only into an AIMessageMeta that OAIMessageFactory.fromAIMessage discards; oaiResponse.usage is never set, so toEngineResponse reports no usage and the caller records zeros. See the note on dropped usage.",
+        "fact": "openai-prompt-caching",
+        "note_ref": "The chat/completions fallback drops the usage it parsed"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientChat.java:100",
+        "note": "cached_tokens is parsed in ChatCompletionResult.getAIUsage but never reaches the engine response.",
+        "note_ref": "The chat/completions fallback drops the usage it parsed"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/legacy/ChatCompletionChoice.java:40",
+        "note": "finish_reason is parsed into ChatCompletionChoice and never read; a length stop is returned as a complete answer. Only reachable after the Responses call is rejected as unsupported."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientChat.java:82",
+        "note": "No retry in this client."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/legacy/ChatCompletionRequest.java:75",
+        "note": "ChatCompletionRequest has max_completion_tokens, but setMaxTokens is never called, so no cap is sent."
+      }
+    },
+    {
+      "binding": "OpenAI legacy chat/completions fallback, streaming",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientChat.java",
+      "line": 118,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAiUtils.java:172",
+        "note": "The request is the Responses body sent to the Responses endpoint (see finding); caching is automatic (fact openai-prompt-caching)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientChat.java:123",
+        "note": "The call re-sends the rejected request, so no usage is produced on the path the code is meant to serve."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientChat.java:123",
+        "note": "As above: the call fails the same way as the first one."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientChat.java:127",
+        "note": "The consumer is the Responses one, which cannot parse chat/completions chunks; the call never gets that far (finding)."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientChat.java:123",
+        "note": "createCompletionRequest is inherited from OpenAiClientBase and posts the same Responses body to the 'responses' endpoint that just returned the 400 which triggered the fallback. One extra identical request per failure.",
+        "finding": "oai-stream-fallback"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesBase.java:31",
+        "note": "OAIResponsesBase declares max_output_tokens, but no code in the plugin assigns it (grep for maxOutputTokens finds only the declaration), so no output cap is sent. The window math reserves REPLY_TOKEN_RESERVE = 2000 tokens for the reply (AIEngineRequestFactory.java) without sending it as a limit."
+      }
+    },
+    {
+      "binding": "ChatGPT account (Codex backend) client",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIAccountClient.java",
+      "line": 38,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAiUtils.java:172",
+        "note": "Prompt caching is automatic for supported OpenAI models (fact openai-prompt-caching, 'enabled by default'); the request sends no cache field (no prompt_cache_key or prompt_cache_options is set anywhere in the plugin). The account request moves system messages into 'instructions' and sets store=false."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIAccountClient.java:80",
+        "note": "Non-streaming replies take usage from response.completed; same fields as the Responses path.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesBase.java:96",
+        "note": "Same getAIUsage as the Responses path."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIAccountClient.java:72",
+        "note": "parseCompletionResponse handles only error, output_item.done and response.completed events and never sets status, so response.incomplete or response.failed are ignored and validateCompletion passes whenever any output item arrived. Streaming goes through OpenAiAPIStreamConsumer and is covered.",
+        "note_ref": "ChatGPT account non-streaming replies ignore response.incomplete"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientResponses.java:104",
+        "note": "Inherited temperature retry only; the legacy fallback is disabled for this client (legacyFallback=false)."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesBase.java:31",
+        "note": "OAIResponsesBase declares max_output_tokens, but no code in the plugin assigns it (grep for maxOutputTokens finds only the declaration), so no output cap is sent. The window math reserves REPLY_TOKEN_RESERVE = 2000 tokens for the reply (AIEngineRequestFactory.java) without sending it as a limit."
+      }
+    },
+    {
+      "binding": "DataDam engine (OpenAIClientResponses against the DataDam base URL)",
+      "file": "plugins/org.jkiss.dbeaver.model.datadam/src/org/jkiss/dbeaver/model/datadam/ai/DDAIEngine.java",
+      "line": 58,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAiUtils.java:172",
+        "note": "Reuses the OpenAI Responses request builder; the backing model is not known to the code, so no marker is asked for."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesBase.java:96",
+        "note": "Same getAIUsage as the Responses path; whether the DataDam service fills usage.input_tokens_details is not visible in this repository.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesBase.java:96",
+        "note": "Same as the Responses path."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesResponse.java:33",
+        "note": "Inherits OpenAIEngine.requestCompletion and the stream consumer."
+      },
+      "retry_identical": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientChat.java:123",
+        "note": "Inherits the legacy fallback, so the streaming fallback has the same repeat as the OpenAI binding.",
+        "finding": "oai-stream-fallback"
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesBase.java:31",
+        "note": "OAIResponsesBase declares max_output_tokens, but no code in the plugin assigns it (grep for maxOutputTokens finds only the declaration), so no output cap is sent. The window math reserves REPLY_TOKEN_RESERVE = 2000 tokens for the reply (AIEngineRequestFactory.java) without sending it as a limit."
+      }
+    },
+    {
+      "binding": "Copilot Responses client, non-streaming",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotClientResponses.java",
+      "line": 111,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotClientResponses.java:99",
+        "note": "No cache field exists in CopilotChatRequest or in the Responses request Copilot receives; Copilot's own cache behaviour has no captured fact, so no marker is asked for."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotCompletionEngine.java:127",
+        "note": "Uses the OpenAI Responses getAIUsage (input_tokens total plus cached_tokens). Copilot proxies several vendors' models; the field meaning is taken from the OpenAI document, since the store holds no Copilot document.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesBase.java:96",
+        "note": "cached_tokens forwarded."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotCompletionEngine.java:223",
+        "note": "toEngineResponse does not call validateCompletion (the OpenAI engine does, at OpenAiUtils.java), so an incomplete or failed status is used as a finished answer.",
+        "note_ref": "Copilot replies are used without reading the stop reason on three of four paths"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotClientResponses.java:121",
+        "note": "Changed retries only: legacy chat client with its own request, or the same request without temperature."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesBase.java:31",
+        "note": "OAIResponsesBase declares max_output_tokens, but no code in the plugin assigns it (grep for maxOutputTokens finds only the declaration), so no output cap is sent. The window math reserves REPLY_TOKEN_RESERVE = 2000 tokens for the reply (AIEngineRequestFactory.java) without sending it as a limit."
+      }
+    },
+    {
+      "binding": "Copilot Responses client, streaming",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotClientResponses.java",
+      "line": 134,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotClientResponses.java:99",
+        "note": "No cache field exists in CopilotChatRequest or in the Responses request Copilot receives; Copilot's own cache behaviour has no captured fact, so no marker is asked for."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAiAPIStreamConsumer.java:116",
+        "note": "Reuses OpenAiAPIStreamConsumer.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesBase.java:96",
+        "note": "cached_tokens forwarded."
+      },
+      "stop_reason": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotClientResponses.java:143",
+        "note": "Reuses OpenAiAPIStreamConsumer, which raises on response.failed and response.incomplete."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotClientResponses.java:152",
+        "note": "The legacy fallback goes to CopilotClientChat with the chat-shaped request (createLegacyChatRequest), a different request, so it does not repeat."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/dto/OAIResponsesBase.java:31",
+        "note": "OAIResponsesBase declares max_output_tokens, but no code in the plugin assigns it (grep for maxOutputTokens finds only the declaration), so no output cap is sent. The window math reserves REPLY_TOKEN_RESERVE = 2000 tokens for the reply (AIEngineRequestFactory.java) without sending it as a limit."
+      }
+    },
+    {
+      "binding": "Copilot legacy chat/completions client, non-streaming",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotClientChat.java",
+      "line": 53,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/dto/CopilotChatRequest.java:25",
+        "note": "No cache field exists in CopilotChatRequest or in the Responses request Copilot receives; Copilot's own cache behaviour has no captured fact, so no marker is asked for."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/dto/CopilotChatResponseLegacy.java:86",
+        "note": "prompt_tokens as total input plus prompt_tokens_details.cached_tokens (OpenAI chat.completions shape; no Copilot document in the store).",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/dto/CopilotChatResponseLegacy.java:86",
+        "note": "cached_tokens forwarded."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotCompletionEngine.java:126",
+        "note": "Choice.finishReason is parsed and never read here; a length stop is returned as a complete answer.",
+        "note_ref": "Copilot replies are used without reading the stop reason on three of four paths"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotClientChat.java:53",
+        "note": "No retry in this client."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/dto/CopilotChatRequest.java:25",
+        "note": "CopilotChatRequest has no max_tokens field; no cap is sent."
+      }
+    },
+    {
+      "binding": "Copilot legacy chat/completions client, streaming",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotClientChat.java",
+      "line": 65,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/dto/CopilotChatRequest.java:25",
+        "note": "No cache field exists in CopilotChatRequest or in the Responses request Copilot receives; Copilot's own cache behaviour has no captured fact, so no marker is asked for."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotClientChat.java:146",
+        "note": "Reads usage from each chunk. CopilotChatRequest carries no stream_options, and whether Copilot sends a usage chunk unasked was not checked, so usage may be absent.",
+        "fact": "openai-prompt-caching"
+      },
+      "cache_breakdown": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/dto/CopilotChatChunk.java:33",
+        "note": "cached_tokens forwarded when a usage chunk arrives."
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotClientChat.java:130",
+        "note": "finish_reason is read only to flush tool calls; a length stop ends the stream like a normal one.",
+        "note_ref": "Copilot replies are used without reading the stop reason on three of four paths"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotClientChat.java:65",
+        "note": "No retry in this client."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/dto/CopilotChatRequest.java:25",
+        "note": "CopilotChatRequest has no max_tokens field; no cap is sent."
+      }
+    },
+    {
+      "binding": "Ollama /api/chat, non-streaming",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/OllamaClient.java",
+      "line": 76,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/dto/OllamaChatOptions.java:21",
+        "note": "Ollama has no request-side cache marker; its response reports prompt_eval_cached_count (fact fetch:ff5b0825, line 72)."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/OllamaCompletionEngine.java:83",
+        "note": "prompt_eval_count is 'number of tokens in the prompt' (fact fetch:ff5b0825, line 71), so the total input is counted; cached reads are a subset of it.",
+        "fact": "fetch:ff5b0825"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/OllamaCompletionEngine.java:83",
+        "note": "cachedTokens is hard-coded to 0 and OllamaChatResponse has no prompt_eval_cached_count field, although the server reports it and AIUsage has a place for it (other bindings fill it).",
+        "note_ref": "Ollama replies drop the cached prompt count and the done reason"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/dto/OllamaChatResponse.java:24",
+        "note": "The response record has no done_reason field (the server sends one, fact fetch:ff5b0825 line 141); a reply that stopped for any reason other than a normal stop is used as complete.",
+        "note_ref": "Ollama replies drop the cached prompt count and the done reason"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/OllamaClient.java:76",
+        "note": "No retry in this client."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/dto/OllamaChatOptions.java:21",
+        "note": "Options carry only temperature and num_ctx (the context window); no num_predict, so the reply length is not capped."
+      }
+    },
+    {
+      "binding": "Ollama /api/chat, streaming",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/OllamaClient.java",
+      "line": 108,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/dto/OllamaChatOptions.java:21",
+        "note": "Same as the non-streaming Ollama row."
+      },
+      "usage_counts_cache": {
+        "value": "yes",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/OllamaClient.java:142",
+        "note": "Final done chunk: prompt_eval_count as total input.",
+        "fact": "fetch:ff5b0825"
+      },
+      "cache_breakdown": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/OllamaClient.java:142",
+        "note": "cachedTokens hard-coded to 0; OllamaChatChunk has no prompt_eval_cached_count field.",
+        "note_ref": "Ollama replies drop the cached prompt count and the done reason"
+      },
+      "stop_reason": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/dto/OllamaChatChunk.java:23",
+        "note": "The chunk record has no done_reason field; only done is read.",
+        "note_ref": "Ollama replies drop the cached prompt count and the done reason"
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/OllamaClient.java:108",
+        "note": "No retry in this client."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/dto/OllamaChatOptions.java:21",
+        "note": "No num_predict; see the non-streaming row."
+      }
+    },
+    {
+      "binding": "Tool loop and retry wrapper in AIAssistantImpl (drives every engine above)",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/impl/AIAssistantImpl.java",
+      "line": 110,
+      "status": "checked",
+      "in_scope": true,
+      "cache_marker": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/impl/AIEngineRequestFactory.java:128",
+        "note": "Request assembly puts the stable system prompt first and the database snapshot after it; no per-call volatile text (time, ids) was found in the prompt builders, and the tool list does not change between turns for the shipped 'sql' prompt (uiFunctions=ALL)."
+      },
+      "usage_counts_cache": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/impl/AIAssistantImpl.java:114",
+        "note": "Takes whatever usage the binding returned (zeros when null); the per-binding rows say what each fills in."
+      },
+      "cache_breakdown": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/impl/AIAssistantImpl.java:114",
+        "note": "Pass-through of AIUsage; see the per-binding rows."
+      },
+      "stop_reason": {
+        "value": "n.a.",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/impl/AIAssistantImpl.java:110",
+        "note": "The loop acts on function calls in the response, bounded by MAX_FUNCTION_CALLS = 10; stop reasons are per binding."
+      },
+      "retry_identical": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/impl/AIAssistantImpl.java:600",
+        "note": "callWithRetry retries only TooManyRequestsException (3 attempts, 500 ms apart). No engine in this repository throws it (grep finds it only in the catch and in javadoc), so no request is retried here; a 429 surfaces as an error."
+      },
+      "output_cap": {
+        "value": "no",
+        "where": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/impl/AIEngineRequestFactory.java:43",
+        "note": "2000 tokens are reserved for the reply in the window math; no engine request sends a matching limit."
+      }
+    },
+    {
+      "binding": "Model list requests (OpenAI-style /models, Copilot /models, Ollama /api/tags, Codex models)",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAiClientBase.java",
+      "line": 79,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Lists model ids for the picker; sends no prompt and returns no usage, so none of the six checks apply."
+    },
+    {
+      "binding": "Model catalog download (dbeaver.com ai_models_api.json)",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/AIModelCatalog.java",
+      "line": 55,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "Fetches a static JSON of model metadata from the project's own host; not an LLM request."
+    },
+    {
+      "binding": "Copilot and ChatGPT account sign-in (device code, token, session token)",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/copilot/CopilotClientBase.java",
+      "line": 115,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "OAuth and session-token exchanges; no prompt is sent and no usage returned."
+    },
+    {
+      "binding": "Embedding requests",
+      "file": "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIModels.java",
+      "line": 35,
+      "status": "out_of_scope",
+      "in_scope": false,
+      "reason": "No embedding request is built or sent in the plugins; the pattern only labels listed models as embedding-capable."
+    }
+  ],
+  "prior_art_log": [
+    {
+      "finding": "oai-stream-fallback",
+      "terms": "legacy fallback streaming,stream fallback chat completions,fallback responses stream,model not supported responses",
+      "files": [
+        "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientChat.java"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [],
+      "coverage": "issues 1314, prs 1500, discussions 500, commits 300, capped=True"
+    },
+    {
+      "finding": "ollama-usage",
+      "terms": "ollama cached tokens,prompt_eval_cached_count,done_reason,ollama truncated,ollama num_ctx",
+      "files": [
+        "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/OllamaClient.java",
+        "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/ollama/OllamaCompletionEngine.java"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [],
+      "coverage": "issues 1314, prs 1500, discussions 500, commits 300, capped=True"
+    },
+    {
+      "finding": "legacy-usage",
+      "terms": "token usage zero,usage legacy,quota tokens,AIUsage",
+      "files": [
+        "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIClientChat.java"
+      ],
+      "before": null,
+      "matches": [],
+      "pr_file_hits": [],
+      "coverage": "issues 1314, prs 1500, discussions 500, commits 300, capped=True"
+    },
+    {
+      "finding": "gpt4o-default",
+      "terms": "gpt-4o,default model,LEGACY_DEFAULT_MODEL,deprecated model",
+      "files": [
+        "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/engine/openai/OpenAIConstants.java",
+        "plugins/org.jkiss.dbeaver.model.ai/src/org/jkiss/dbeaver/model/ai/AISettings.java"
+      ],
+      "before": null,
+      "matches": [
+        "pr#42190",
+        "pr#42325"
+      ],
+      "pr_file_hits": [],
+      "coverage": "issues 1314, prs 1500, discussions 500, commits 300, capped=True"
+    }
+  ]
+}
