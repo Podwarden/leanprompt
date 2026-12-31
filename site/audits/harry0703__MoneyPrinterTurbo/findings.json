@@ -1,0 +1,986 @@
+{
+ "v": 1,
+ "unattended": true,
+ "run": "one video task: a script and a search-terms request, plus a social-metadata request when cross-posting",
+ "average_call": {
+  "prompt_tokens": 400,
+  "output_tokens": 1300
+ },
+ "findings": [
+  {
+   "id": "gemini-output-cap",
+   "rule": "LP-GE-03",
+   "file": "app/providers/llm/adapters/gemini.py",
+   "line": 33,
+   "saves": "generation",
+   "severity": "medium",
+   "status": "frequency-unknown",
+   "confirm": "how many Gemini scripts end with finishReason MAX_TOKENS at 2,048 output tokens, from the provider's logs, for the model the user configured",
+   "unit": "run",
+   "tokens_per_run": {
+    "output": 10240,
+    "prompt": 1500
+   },
+   "problem": "Every Gemini request carries a fixed limit of 2,048 output tokens, and Google says that limit includes the model's thought tokens. The default Gemini model thinks by default, and a script can run to 10 paragraphs, so a long script can be cut off. Since PR #1845 a cut-off answer is refused and asked for again, so the script request fails.",
+   "change": "Drop the fixed cap, or size it from the longest script the app allows (10 paragraphs) plus room for thinking, and set a lower thinking level for this plain-text task. Raise the limit on a retry after a cut-off instead of resending the same one.",
+   "why": "A cut-off script is billed in full and thrown away. With the limit unchanged, the same request runs up to 5 times and each attempt can end at the same limit.",
+   "estimate": "about 10,000 output tokens and 1,500 prompt tokens discarded in a run whose script is cut off on all 5 attempts (estimate)",
+   "assumptions": "5 attempts x 2,048 tokens; about 300 prompt tokens per attempt; how many runs reach the cap is not known from the code, so no share is given and the severity default applies. PR #1845 says it left the 2,048 limit unchanged because it could not measure it against the real API; it does not mention thinking tokens.",
+   "verify": "Send one 10-paragraph script request to the default model and read finishReason and the thoughts token count in the usage metadata; MAX_TOKENS with the thought count near 2,048 confirms it.",
+   "quote": "max_output_tokens=2048,"
+  },
+  {
+   "id": "script-retry-unchanged",
+   "rule": "LP-GE-05",
+   "file": "app/services/llm.py",
+   "line": 443,
+   "saves": "both",
+   "severity": "high",
+   "status": "frequency-unknown",
+   "confirm": "how often a script answer is cut off or refused, from the provider's logs",
+   "problem": "generate_script resends the identical request up to 5 times after any failure, with no pause, including a cut-off answer. The SDK adds its own 2 retries under each attempt.",
+   "change": "Resend only after a retryable status, with a pause, and raise the output limit on the attempt that follows a cut-off answer.",
+   "why": "A resent cut-off request usually stops at the same limit and bills both attempts.",
+   "known": {
+    "kind": "reported",
+    "url": "https://github.com/harry0703/MoneyPrinterTurbo/pull/1845",
+    "note": "PR #1845 (merged 2026-11-27) shows 5 LLM requests for one cut-off script and accepts it; #1428 made provider errors retry on purpose."
+   },
+   "quote": "for i in range(_max_retries):"
+  },
+  {
+   "id": "no-output-cap-compat",
+   "rule": "LP-GE-03",
+   "file": "app/providers/llm/adapters/openai.py",
+   "line": 25,
+   "saves": "generation",
+   "severity": "medium",
+   "status": "needs-facts",
+   "confirm": "whether the model a user configures reasons by default and what its output ceiling is, from that provider's model page",
+   "problem": "The OpenAI-compatible, Azure, Cloudflare, Kimi, ModelScope, LiteLLM and plan calls send only the model and the prompt: no output limit and no reasoning effort. A model that thinks by default can think up to its ceiling before it writes the script.",
+   "change": "Send an output limit sized from the 10-paragraph maximum, with the option to lower reasoning effort for models that accept it.",
+   "why": "Thinking tokens are billed as output and count toward the ceiling; a runaway call returns no script and is billed.",
+   "estimate": "not estimated: depends on the model the user picks",
+   "assumptions": "The registry has about 80 providers and the model is user-chosen, so no figure is possible from the code.",
+   "verify": "Read finish_reason and reasoning token counts of one 10-paragraph request on the configured model.",
+   "quote": "model=model_name, messages=[{\"role\": \"user\", \"content\": prompt}]"
+  }
+ ],
+ "notes": [
+  {
+   "title": "Cloudflare AI Gateway default model gpt-4.1-mini is scheduled to shut down on 2027-01-14",
+   "rule": "LP-GE-13",
+   "severity": "medium",
+   "file": "app/providers/llm/definitions/cloudflare.py",
+   "line": 12,
+   "problem": "The Cloudflare AI Gateway preset defaults to openai/gpt-4.1-mini. OpenAI's deprecations page (checked on 2026-12-30) lists gpt-4.1-mini as deprecated with shutdown on Jan 14, 2027 and gpt-6-luna as the replacement. A new install that leaves the model empty starts on a model that stops accepting requests on that date. The gateway forwards to OpenAI, so the same date is expected to apply (inferred, not stated by Cloudflare).",
+   "change": "Default to openai/gpt-6-luna, as PR #1869 did for FutureInfra and LiteLLM, and update the two tests that pin the registry value (test/services/test_llm.py:1172 and :2381). Confirm the gateway lists the model.",
+   "why": "After the shutdown date requests to the old id fail.",
+   "verify": "After the change, the registry default for cloudflare resolves to the new id and test_llm.py passes.",
+   "quote": "default_model=\"openai/gpt-4.1-mini\","
+  },
+  {
+   "title": "The LiteLLM example line in config.example.toml names two ids on a retirement list",
+   "rule": "LP-GE-13",
+   "severity": "low",
+   "file": "config.example.toml",
+   "line": 1106,
+   "problem": "The example 'Model formats: openai/gpt-4o, anthropic/claude-sonnet-4' names gpt-4o, which OpenAI lists for shutdown on Jan 14, 2027 (checked on 2026-12-30), and claude-sonnet-4, whose dated id claude-sonnet-4-20250514 Anthropic lists as retired (the bare id is not listed on the page). Docs only.",
+   "change": "Use current ids in the example, for instance openai/gpt-6-luna and an active Anthropic id from the deprecations page.",
+   "why": "A user who copies the example gets a model that is retired or about to be.",
+   "verify": "The example line names only ids that the two deprecations pages list as active.",
+   "quote": "# Model formats: openai/gpt-4o, anthropic/claude-sonnet-4, ollama/llama3."
+  }
+ ],
+ "binding_matrix": [
+  {
+   "binding": "OpenAI-compatible Chat Completions (adapter openai_compatible; most registry providers)",
+   "file": "app/providers/llm/adapters/openai.py",
+   "line": 24,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/openai.py:25",
+    "note": "The request is one user message: a fixed instruction block of roughly 250 to 400 tokens (estimate) followed by the per-call subject or script, so the stable prefix is under every provider minimum (OpenAI 1,024 tokens for GPT-5.6 and later, Anthropic per-model minimum, Gemini 4 4,096); a marker would do nothing. OpenAI caches automatically and the prefix is below its minimum (fact openai-prompt-caching line 957); a model from another provider behind a gateway needs a mark only above its minimum.",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "app/providers/llm/response.py:79",
+    "note": "The app never reads a usage object from any provider: no prompt_tokens, input_tokens, cached_tokens or usage field is read anywhere under app/, webui/ or cli.py (grep), so there is no counter to miss cache tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/providers/llm/response.py:79",
+    "note": "No token counter exists in the app, so there is no place to record a cached share."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "app/providers/llm/response.py:89",
+    "note": "finish_reason is read after the call; length or max_tokens raises ValueError, which generate_script then resends unchanged (finding script-retry-unchanged, already described in PR #1845)",
+    "finding": "script-retry-unchanged"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/services/llm.py:443",
+    "note": "generate_script resends the identical prompt on any failure up to _max_retries = 5 times with no sleep, on top of the SDK's own default of 2 retries (transport.py:81-93 says None keeps the SDK default). Only 402, a billing 403 code and provider-listed codes stop it (llm.py:256-260). generate_terms and generate_social_metadata stop at the first provider error but repeat on an unusable answer.",
+    "finding": "script-retry-unchanged"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "app/providers/llm/adapters/openai.py:25",
+    "note": "No max_tokens, max_completion_tokens or effort is sent; the request body is model and messages only. ",
+    "finding": "no-output-cap-compat"
+   }
+  },
+  {
+   "binding": "OpenAI Responses (adapter openai_responses, APIXO)",
+   "file": "app/providers/llm/adapters/openai.py",
+   "line": 44,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/openai.py:46",
+    "note": "The request is one user message: a fixed instruction block of roughly 250 to 400 tokens (estimate) followed by the per-call subject or script, so the stable prefix is under every provider minimum (OpenAI 1,024 tokens for GPT-5.6 and later, Anthropic per-model minimum, Gemini 4 4,096); a marker would do nothing. OpenAI caches automatically (fact openai-prompt-caching).",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/openai.py:53",
+    "note": "The app never reads a usage object from any provider: no prompt_tokens, input_tokens, cached_tokens or usage field is read anywhere under app/, webui/ or cli.py (grep), so there is no counter to miss cache tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/openai.py:53",
+    "note": "No token counter exists in the app, so there is no place to record a cached share."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "app/providers/llm/adapters/openai.py:48",
+    "note": "status other than completed raises, so an incomplete response is refused"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/services/llm.py:443",
+    "note": "generate_script resends the identical prompt on any failure up to _max_retries = 5 times with no sleep, on top of the SDK's own default of 2 retries (transport.py:81-93 says None keeps the SDK default). Only 402, a billing 403 code and provider-listed codes stop it (llm.py:256-260). generate_terms and generate_social_metadata stop at the first provider error but repeat on an unusable answer.",
+    "finding": "script-retry-unchanged"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "app/providers/llm/adapters/openai.py:46",
+    "note": "No max_tokens, max_completion_tokens or effort is sent; the request body is model and messages only. ",
+    "finding": "no-output-cap-compat"
+   }
+  },
+  {
+   "binding": "Azure OpenAI chat (adapter azure)",
+   "file": "app/providers/llm/adapters/openai.py",
+   "line": 98,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/openai.py:104",
+    "note": "The request is one user message: a fixed instruction block of roughly 250 to 400 tokens (estimate) followed by the per-call subject or script, so the stable prefix is under every provider minimum (OpenAI 1,024 tokens for GPT-5.6 and later, Anthropic per-model minimum, Gemini 4 4,096); a marker would do nothing. Azure OpenAI caches automatically (prefix below minimum).",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/openai.py:104",
+    "note": "The app never reads a usage object from any provider: no prompt_tokens, input_tokens, cached_tokens or usage field is read anywhere under app/, webui/ or cli.py (grep), so there is no counter to miss cache tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/openai.py:104",
+    "note": "No token counter exists in the app, so there is no place to record a cached share."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "app/providers/llm/response.py:89",
+    "note": "same extractor as the generic Chat Completions path"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/services/llm.py:443",
+    "note": "generate_script resends the identical prompt on any failure up to _max_retries = 5 times with no sleep, on top of the SDK's own default of 2 retries (transport.py:81-93 says None keeps the SDK default). Only 402, a billing 403 code and provider-listed codes stop it (llm.py:256-260). generate_terms and generate_social_metadata stop at the first provider error but repeat on an unusable answer.",
+    "finding": "script-retry-unchanged"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "app/providers/llm/adapters/openai.py:104",
+    "note": "No max_tokens, max_completion_tokens or effort is sent; the request body is model and messages only. The default model id gpt-35-turbo (azure.py:12) is not on the captured Azure retirement page (fetch:fd219e9d), so no retirement is claimed.",
+    "finding": "no-output-cap-compat"
+   }
+  },
+  {
+   "binding": "Cloudflare AI Gateway chat (adapter cloudflare_ai_gateway)",
+   "file": "app/providers/llm/adapters/openai.py",
+   "line": 85,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/openai.py:88",
+    "note": "The request is one user message: a fixed instruction block of roughly 250 to 400 tokens (estimate) followed by the per-call subject or script, so the stable prefix is under every provider minimum (OpenAI 1,024 tokens for GPT-5.6 and later, Anthropic per-model minimum, Gemini 4 4,096); a marker would do nothing. The default routes to an OpenAI model, which caches automatically.",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/openai.py:90",
+    "note": "The app never reads a usage object from any provider: no prompt_tokens, input_tokens, cached_tokens or usage field is read anywhere under app/, webui/ or cli.py (grep), so there is no counter to miss cache tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/openai.py:90",
+    "note": "No token counter exists in the app, so there is no place to record a cached share."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "app/providers/llm/response.py:89",
+    "note": "same extractor as the generic Chat Completions path"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/services/llm.py:443",
+    "note": "generate_script resends the identical prompt on any failure up to _max_retries = 5 times with no sleep, on top of the SDK's own default of 2 retries (transport.py:81-93 says None keeps the SDK default). Only 402, a billing 403 code and provider-listed codes stop it (llm.py:256-260). generate_terms and generate_social_metadata stop at the first provider error but repeat on an unusable answer.",
+    "finding": "script-retry-unchanged"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "app/providers/llm/adapters/openai.py:88",
+    "note": "No max_tokens, max_completion_tokens or effort is sent; the request body is model and messages only. ",
+    "finding": "no-output-cap-compat"
+   },
+   "note_ref": "Cloudflare AI Gateway default model gpt-4.1-mini is scheduled to shut down on 2027-01-14"
+  },
+  {
+   "binding": "Kimi Code subscription chat (adapter kimi_code)",
+   "file": "app/providers/llm/adapters/openai.py",
+   "line": 166,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/openai.py:168",
+    "note": "The request is one user message: a fixed instruction block of roughly 250 to 400 tokens (estimate) followed by the per-call subject or script, so the stable prefix is under every provider minimum (OpenAI 1,024 tokens for GPT-5.6 and later, Anthropic per-model minimum, Gemini 4 4,096); a marker would do nothing. Kimi Code is billed against a subscription plan, not tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/openai.py:171",
+    "note": "The app never reads a usage object from any provider: no prompt_tokens, input_tokens, cached_tokens or usage field is read anywhere under app/, webui/ or cli.py (grep), so there is no counter to miss cache tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/openai.py:171",
+    "note": "No token counter exists in the app, so there is no place to record a cached share."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "app/providers/llm/response.py:89",
+    "note": "same extractor as the generic Chat Completions path"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/services/llm.py:443",
+    "note": "generate_script resends the identical prompt on any failure up to _max_retries = 5 times with no sleep, on top of the SDK's own default of 2 retries (transport.py:81-93 says None keeps the SDK default). Only 402, a billing 403 code and provider-listed codes stop it (llm.py:256-260). generate_terms and generate_social_metadata stop at the first provider error but repeat on an unusable answer.",
+    "finding": "script-retry-unchanged"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "app/providers/llm/adapters/openai.py:168",
+    "note": "No max_tokens, max_completion_tokens or effort is sent; the request body is model and messages only. ",
+    "finding": "no-output-cap-compat"
+   }
+  },
+  {
+   "binding": "ModelScope streaming chat (adapter modelscope)",
+   "file": "app/providers/llm/adapters/openai.py",
+   "line": 183,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/openai.py:186",
+    "note": "The request is one user message: a fixed instruction block of roughly 250 to 400 tokens (estimate) followed by the per-call subject or script, so the stable prefix is under every provider minimum (OpenAI 1,024 tokens for GPT-5.6 and later, Anthropic per-model minimum, Gemini 4 4,096); a marker would do nothing. ",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/openai.py:191",
+    "note": "The app never reads a usage object from any provider: no prompt_tokens, input_tokens, cached_tokens or usage field is read anywhere under app/, webui/ or cli.py (grep), so there is no counter to miss cache tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/openai.py:191",
+    "note": "No token counter exists in the app, so there is no place to record a cached share."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "app/providers/llm/adapters/openai.py:194",
+    "note": "finish_reason of each stream chunk goes through _reject_truncated_response"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/services/llm.py:443",
+    "note": "generate_script resends the identical prompt on any failure up to _max_retries = 5 times with no sleep, on top of the SDK's own default of 2 retries (transport.py:81-93 says None keeps the SDK default). Only 402, a billing 403 code and provider-listed codes stop it (llm.py:256-260). generate_terms and generate_social_metadata stop at the first provider error but repeat on an unusable answer.",
+    "finding": "script-retry-unchanged"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "app/providers/llm/adapters/openai.py:186",
+    "note": "No max_tokens, max_completion_tokens or effort is sent; the request body is model and messages only. extra_body only turns thinking off (enable_thinking False).",
+    "finding": "no-output-cap-compat"
+   }
+  },
+  {
+   "binding": "Gemini generate_content (adapter gemini)",
+   "file": "app/providers/llm/adapters/gemini.py",
+   "line": 62,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/gemini.py:63",
+    "note": "The request is one user message: a fixed instruction block of roughly 250 to 400 tokens (estimate) followed by the per-call subject or script, so the stable prefix is under every provider minimum (OpenAI 1,024 tokens for GPT-5.6 and later, Anthropic per-model minimum, Gemini 4 4,096); a marker would do nothing. Gemini caches implicitly with no marker (fact fetch:6430e813 line 7), above 4,096 tokens on Gemini 4.",
+    "fact": "fetch:6430e813"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/gemini.py:67",
+    "note": "The app never reads a usage object from any provider: no prompt_tokens, input_tokens, cached_tokens or usage field is read anywhere under app/, webui/ or cli.py (grep), so there is no counter to miss cache tokens.",
+    "fact": "fetch:6430e813"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/gemini.py:67",
+    "note": "No token counter exists in the app, so there is no place to record a cached share."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "app/providers/llm/adapters/gemini.py:75",
+    "note": "finish_reason of the first candidate is read and a MAX_TOKENS stop is refused; generate_script then resends it unchanged",
+    "finding": "script-retry-unchanged"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/services/llm.py:443",
+    "note": "generate_script resends the identical prompt on any failure up to _max_retries = 5 times with no sleep, on top of the SDK's own default of 2 retries (transport.py:81-93 says None keeps the SDK default). Only 402, a billing 403 code and provider-listed codes stop it (llm.py:256-260). generate_terms and generate_social_metadata stop at the first provider error but repeat on an unusable answer.",
+    "finding": "script-retry-unchanged"
+   },
+   "output_cap": {
+    "value": "yes",
+    "where": "app/providers/llm/adapters/gemini.py:33",
+    "note": "max_output_tokens=2048 is sent on every Gemini call. Google states the limit includes thought tokens and the default model gemini-3.1-pro-preview thinks by default (fact fetch:87ef0341), so a script near the 10-paragraph maximum can be cut off by the cap.",
+    "finding": "gemini-output-cap"
+   }
+  },
+  {
+   "binding": "LiteLLM completion (adapter litellm)",
+   "file": "app/providers/llm/adapters/litellm.py",
+   "line": 17,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/litellm.py:18",
+    "note": "The request is one user message: a fixed instruction block of roughly 250 to 400 tokens (estimate) followed by the per-call subject or script, so the stable prefix is under every provider minimum (OpenAI 1,024 tokens for GPT-5.6 and later, Anthropic per-model minimum, Gemini 4 4,096); a marker would do nothing. The routed provider is chosen by the user's model string; the prefix is below any provider minimum.",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/litellm.py:29",
+    "note": "The app never reads a usage object from any provider: no prompt_tokens, input_tokens, cached_tokens or usage field is read anywhere under app/, webui/ or cli.py (grep), so there is no counter to miss cache tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/litellm.py:29",
+    "note": "No token counter exists in the app, so there is no place to record a cached share."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "app/providers/llm/response.py:89",
+    "note": "LiteLLM returns the Chat Completions shape and goes through the same extractor"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/services/llm.py:443",
+    "note": "generate_script resends the identical prompt on any failure up to _max_retries = 5 times with no sleep, on top of the SDK's own default of 2 retries (transport.py:81-93 says None keeps the SDK default). Only 402, a billing 403 code and provider-listed codes stop it (llm.py:256-260). generate_terms and generate_social_metadata stop at the first provider error but repeat on an unusable answer.",
+    "finding": "script-retry-unchanged"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "app/providers/llm/adapters/litellm.py:19",
+    "note": "No max_tokens, max_completion_tokens or effort is sent; the request body is model and messages only. drop_params=True is set.",
+    "finding": "no-output-cap-compat"
+   }
+  },
+  {
+   "binding": "DashScope Generation and MultiModalConversation (adapter qwen)",
+   "file": "app/providers/llm/adapters/qwen.py",
+   "line": 83,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/qwen.py:86",
+    "note": "The request is one user message: a fixed instruction block of roughly 250 to 400 tokens (estimate) followed by the per-call subject or script, so the stable prefix is under every provider minimum (OpenAI 1,024 tokens for GPT-5.6 and later, Anthropic per-model minimum, Gemini 4 4,096); a marker would do nothing. DashScope context caching needs explicit use and is not used; the prefix is far below any minimum.",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/qwen.py:114",
+    "note": "The app never reads a usage object from any provider: no prompt_tokens, input_tokens, cached_tokens or usage field is read anywhere under app/, webui/ or cli.py (grep), so there is no counter to miss cache tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/qwen.py:114",
+    "note": "No token counter exists in the app, so there is no place to record a cached share."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "app/providers/llm/adapters/qwen.py:40",
+    "note": "finish_reason of the first choice, and of output, goes through _reject_truncated_response"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/services/llm.py:443",
+    "note": "generate_script resends the identical prompt on any failure up to _max_retries = 5 times with no sleep, on top of the SDK's own default of 2 retries (transport.py:81-93 says None keeps the SDK default). Only 402, a billing 403 code and provider-listed codes stop it (llm.py:256-260). generate_terms and generate_social_metadata stop at the first provider error but repeat on an unusable answer. The second call at qwen.py:97 changes the endpoint (multimodal), so it is not an identical resend.",
+    "finding": "script-retry-unchanged"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "app/providers/llm/adapters/qwen.py:86",
+    "note": "No max_tokens, max_completion_tokens or effort is sent; the request body is model and messages only. ",
+    "finding": "no-output-cap-compat"
+   }
+  },
+  {
+   "binding": "Claude Code CLI subprocess (adapter claude_code)",
+   "file": "app/providers/llm/adapters/claude_code.py",
+   "line": 133,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/claude_code.py:101",
+    "note": "The CLI builds and sends the request itself; the app passes a prompt on stdin and a replacement system prompt and has no request body to mark.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/claude_code.py:194",
+    "note": "The app never reads a usage object from any provider: no prompt_tokens, input_tokens, cached_tokens or usage field is read anywhere under app/, webui/ or cli.py (grep), so there is no counter to miss cache tokens.",
+    "fact": "anthropic-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/providers/llm/adapters/claude_code.py:194",
+    "note": "No token counter exists in the app, so there is no place to record a cached share."
+   },
+   "stop_reason": {
+    "value": "no",
+    "where": "app/providers/llm/adapters/claude_code.py:194",
+    "note": "Only is_error, result and the exit code are read. Whether the CLI JSON reports a cut-off answer is not shown in this repository and no captured fact covers it, so nothing is claimed beyond that it is not read."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/services/llm.py:443",
+    "note": "generate_script resends the identical prompt on any failure up to _max_retries = 5 times with no sleep, on top of the SDK's own default of 2 retries (transport.py:81-93 says None keeps the SDK default). Only 402, a billing 403 code and provider-listed codes stop it (llm.py:256-260). generate_terms and generate_social_metadata stop at the first provider error but repeat on an unusable answer.",
+    "finding": "script-retry-unchanged"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "app/providers/llm/adapters/claude_code.py:101",
+    "note": "No output flag is passed to the CLI.",
+    "finding": "no-output-cap-compat"
+   }
+  },
+  {
+   "binding": "Codex subscription Responses (codex_oauth.generate_text)",
+   "file": "app/services/codex_oauth.py",
+   "line": 661,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "app/services/codex_oauth.py:672",
+    "note": "The ChatGPT/Codex plan route takes model, store, stream, instructions and input only; the prefix is below the OpenAI minimum (fact openai-prompt-caching line 957).",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "app/services/codex_oauth.py:590",
+    "note": "The app never reads a usage object from any provider: no prompt_tokens, input_tokens, cached_tokens or usage field is read anywhere under app/, webui/ or cli.py (grep), so there is no counter to miss cache tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/services/codex_oauth.py:590",
+    "note": "No token counter exists in the app, so there is no place to record a cached share."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "app/services/codex_oauth.py:639",
+    "note": "response.incomplete, response.failed and any status other than completed raise CodexError incomplete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/services/codex_oauth.py:654",
+    "note": "The inner loop of two attempts only repeats after a 401 with refreshed credentials, so it is not an identical resend; the outer generate_script loop still resends up to 5 times.",
+    "finding": "script-retry-unchanged"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "app/services/codex_oauth.py:672",
+    "note": "No max_output_tokens is sent; the plan route may not accept one and no fact is captured for it.",
+    "finding": "no-output-cap-compat"
+   }
+  },
+  {
+   "binding": "ChatGPT plan Responses (chatgpt_oauth.generate_text)",
+   "file": "app/services/chatgpt_oauth.py",
+   "line": 253,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "app/services/chatgpt_oauth.py:258",
+    "note": "Same request shape as the Codex route; prefix below the OpenAI minimum.",
+    "fact": "openai-prompt-caching"
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "app/services/chatgpt_oauth.py:153",
+    "note": "The app never reads a usage object from any provider: no prompt_tokens, input_tokens, cached_tokens or usage field is read anywhere under app/, webui/ or cli.py (grep), so there is no counter to miss cache tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/services/chatgpt_oauth.py:153",
+    "note": "No token counter exists in the app, so there is no place to record a cached share."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "app/services/chatgpt_oauth.py:153",
+    "note": "status other than completed raises ChatGPTError incomplete"
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/services/llm.py:443",
+    "note": "No retry inside the function; the outer generate_script loop resends up to 5 times.",
+    "finding": "script-retry-unchanged"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "app/services/chatgpt_oauth.py:258",
+    "note": "No max_output_tokens is sent.",
+    "finding": "no-output-cap-compat"
+   }
+  },
+  {
+   "binding": "Connection test (llm.test_connection, one tiny request through the same adapters)",
+   "file": "app/services/llm.py",
+   "line": 277,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "app/services/llm.py:278",
+    "note": "The prompt is 'Reply with exactly: OK', a few tokens."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "app/services/llm.py:277",
+    "note": "The app never reads a usage object from any provider: no prompt_tokens, input_tokens, cached_tokens or usage field is read anywhere under app/, webui/ or cli.py (grep), so there is no counter to miss cache tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/services/llm.py:277",
+    "note": "No token counter exists in the app, so there is no place to record a cached share."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "app/providers/llm/response.py:89",
+    "note": "a cut-off reply to the test prompt is reported as a failure (PR #1845 text)"
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "app/services/llm.py:33",
+    "note": "LLM_CONNECTION_TEST_MAX_RETRIES = 0 and a 30 s timeout: one request, no resend."
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "app/services/llm.py:277",
+    "note": "No output limit, but the reply is a few tokens."
+   }
+  },
+  {
+   "binding": "Search-terms request (llm.generate_terms)",
+   "file": "app/services/llm.py",
+   "line": 613,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "app/services/llm.py:582",
+    "note": "Instruction block first, subject and script last; the script is per call, so the shared prefix is a few hundred tokens."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "app/services/llm.py:618",
+    "note": "The app never reads a usage object from any provider: no prompt_tokens, input_tokens, cached_tokens or usage field is read anywhere under app/, webui/ or cli.py (grep), so there is no counter to miss cache tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/services/llm.py:618",
+    "note": "No token counter exists in the app, so there is no place to record a cached share."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "app/services/llm.py:616",
+    "note": "_json_answer() deliberately lets a cut-off answer through when the JSON parses; an incomplete array is asked for again (PR #1845 text)."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/services/llm.py:613",
+    "note": "Up to 5 identical requests when the answer is not a list of strings; a provider error returns at once with no resend.",
+    "finding": "script-retry-unchanged"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "app/services/llm.py:618",
+    "note": "Goes through the same bindings; no cap on all but Gemini.",
+    "finding": "no-output-cap-compat"
+   }
+  },
+  {
+   "binding": "Social metadata request (llm.generate_social_metadata)",
+   "file": "app/services/llm.py",
+   "line": 965,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "app/services/llm.py:822",
+    "note": "Instruction block first, subject and script (up to 8,000 characters) last; the shared prefix is a few hundred tokens."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "app/services/llm.py:968",
+    "note": "The app never reads a usage object from any provider: no prompt_tokens, input_tokens, cached_tokens or usage field is read anywhere under app/, webui/ or cli.py (grep), so there is no counter to miss cache tokens.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/services/llm.py:968",
+    "note": "No token counter exists in the app, so there is no place to record a cached share."
+   },
+   "stop_reason": {
+    "value": "yes",
+    "where": "app/services/llm.py:967",
+    "note": "Same _json_answer() policy as terms."
+   },
+   "retry_identical": {
+    "value": "yes",
+    "where": "app/services/llm.py:965",
+    "note": "Up to 5 identical requests when the answer does not parse; a provider error ends the loop and falls back to heuristic text.",
+    "finding": "script-retry-unchanged"
+   },
+   "output_cap": {
+    "value": "no",
+    "where": "app/services/llm.py:968",
+    "note": "Goes through the same bindings; no cap on all but Gemini.",
+    "finding": "no-output-cap-compat"
+   }
+  },
+  {
+   "binding": "TwelveLabs Marengo text embedding (twelvelabs.embed_text, used by rerank_terms_by_subject)",
+   "file": "app/services/twelvelabs.py",
+   "line": 103,
+   "status": "checked",
+   "in_scope": true,
+   "cache_marker": {
+    "value": "n.a.",
+    "where": "app/services/twelvelabs.py:101",
+    "note": "An embedding request has no prompt cache; the app memoizes the vector instead."
+   },
+   "usage_counts_cache": {
+    "value": "n.a.",
+    "where": "app/services/twelvelabs.py:103",
+    "note": "Embedding calls report no cached tokens and the app reads no usage.",
+    "fact": "openai-prompt-caching"
+   },
+   "cache_breakdown": {
+    "value": "n.a.",
+    "where": "app/services/twelvelabs.py:103",
+    "note": "No token counter exists in the app, so there is no place to record a cached share."
+   },
+   "stop_reason": {
+    "value": "n.a.",
+    "where": "app/services/twelvelabs.py:103",
+    "note": "An embedding has no output text to cut off."
+   },
+   "retry_identical": {
+    "value": "no",
+    "where": "app/services/twelvelabs.py:101",
+    "note": "lru_cache(maxsize=512) on (text, model); a failure returns None and rerank stops at the first failure, so nothing is resent."
+   },
+   "output_cap": {
+    "value": "n.a.",
+    "where": "app/services/twelvelabs.py:103",
+    "note": "An embedding has no output limit."
+   }
+  },
+  {
+   "binding": "TwelveLabs Pegasus clip analysis (twelvelabs.analyze_clip)",
+   "file": "app/services/twelvelabs.py",
+   "line": 175,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "No caller exists under app/, webui/ or cli.py (grep for analyze_clip), so the request is never sent by the app. max_tokens is already passed (512 minimum)."
+  },
+  {
+   "binding": "Xiaomi MiMo speech synthesis through chat.completions (tts/mimo.py)",
+   "file": "app/providers/tts/mimo.py",
+   "line": 97,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Speech synthesis billed by audio, not a text answer; the code already sets max_retries=0 for this paid call (mimo.py:95)."
+  },
+  {
+   "binding": "Gemini TTS generate_content (tts/gemini.py)",
+   "file": "app/providers/tts/gemini.py",
+   "line": 134,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Speech synthesis returning audio bytes; no text answer to cut off and no prompt prefix to cache."
+  },
+  {
+   "binding": "OpenAI-compatible and vendor TTS HTTP calls (tts/self_hosted.py, minimax, siliconflow, elevenlabs)",
+   "file": "app/providers/tts/self_hosted.py",
+   "line": 154,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Speech synthesis requests billed per character or second, not LLM token calls."
+  },
+  {
+   "binding": "Codex image generation (codex_image.generate_image)",
+   "file": "app/services/codex_image.py",
+   "line": 223,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Image generation through the plan route; output is an image, not text tokens."
+  },
+  {
+   "binding": "Image material providers over HTTP (providers/material/image.py)",
+   "file": "app/providers/material/image.py",
+   "line": 352,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Image generation requests billed per image."
+  },
+  {
+   "binding": "Video generation services over HTTP (ofox, yir, hiapi, muapi and about 30 sibling services under app/services)",
+   "file": "app/services/ofox.py",
+   "line": 272,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Video generation and polling APIs billed per clip, not LLM token calls; the contribution guide already forbids blind retries of paid submissions."
+  },
+  {
+   "binding": "Manual acceptance scripts (scripts/accept_chatgpt_oauth.py, scripts/accept_codex_image.py)",
+   "file": "scripts/accept_chatgpt_oauth.py",
+   "line": 1,
+   "status": "out_of_scope",
+   "in_scope": false,
+   "reason": "Manual operator acceptance runs against a real plan, not part of the application's call paths."
+  }
+ ],
+ "prior_art_log": [
+  {
+   "finding": "script-retry-unchanged",
+   "terms": "retry,retries,truncated,cut off,finish_reason,generate_script,max_retries",
+   "files": [
+    "app/services/llm.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1267",
+    "pr#1428",
+    "pr#1436",
+    "pr#1497",
+    "pr#1574",
+    "pr#1605",
+    "issue#1834",
+    "pr#1845",
+    "pr#1922",
+    "issue#696"
+   ],
+   "pr_file_hits": [
+    "#2081",
+    "#1985",
+    "#2042",
+    "#2016",
+    "#1962",
+    "#1972",
+    "#1975",
+    "#1971",
+    "#1970"
+   ],
+   "coverage": "issues 509, prs 1137, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "gemini-output-cap",
+   "terms": "max_output_tokens,gemini,2048,thinking,MAX_TOKENS,truncated",
+   "files": [
+    "app/providers/llm/adapters/gemini.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1674",
+    "pr#127",
+    "pr#246",
+    "pr#248",
+    "pr#809",
+    "pr#752",
+    "issue#836",
+    "issue#834",
+    "issue#739",
+    "issue#864"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 509, prs 1137, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "cloudflare-default-retiring",
+   "terms": "gpt-4.1-mini,cloudflare,default model,retire,deprecated model,shutdown",
+   "files": [
+    "app/providers/llm/definitions/cloudflare.py"
+   ],
+   "before": null,
+   "matches": [
+    "pr#1914",
+    "pr#1394",
+    "issue#1855",
+    "pr#238",
+    "pr#964",
+    "pr#1014",
+    "pr#1214",
+    "issue#1136",
+    "issue#1013",
+    "commit#696ec5c5"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 509, prs 1137, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "example-retired-ids",
+   "terms": "gpt-4o,claude-sonnet-4,litellm,model_name,retired",
+   "files": [
+    "config.example.toml"
+   ],
+   "before": null,
+   "matches": [
+    "issue#1855",
+    "pr#1869",
+    "pr#871",
+    "pr#1674",
+    "pr#453",
+    "pr#887",
+    "pr#1394",
+    "pr#1914",
+    "pr#1783",
+    "issue#455"
+   ],
+   "pr_file_hits": [
+    "#2073",
+    "#2092",
+    "#2078",
+    "#2080",
+    "#2068",
+    "#2089",
+    "#1768",
+    "#2054",
+    "#2035",
+    "#2049",
+    "#1902",
+    "#2030",
+    "#1980",
+    "#1881",
+    "#2020",
+    "#1968",
+    "#2003",
+    "#2010",
+    "#1998",
+    "#1991",
+    "#1988",
+    "#1940",
+    "#1870",
+    "#1983",
+    "#1967",
+    "#1978",
+    "#1981",
+    "#1973",
+    "#1954",
+    "#1665",
+    "#1958",
+    "#1877",
+    "#1952",
+    "#1946",
+    "#1828"
+   ],
+   "coverage": "issues 509, prs 1137, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "no-output-cap",
+   "terms": "max_tokens,output limit,reasoning,thinking,runaway",
+   "files": [
+    "app/providers/llm/adapters/openai.py"
+   ],
+   "before": null,
+   "matches": [
+    "issue#1178",
+    "pr#1672",
+    "issue#1018",
+    "pr#1223",
+    "pr#1531",
+    "pr#1845",
+    "issue#1855"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 509, prs 1137, discussions 0, commits 300, capped=True"
+  },
+  {
+   "finding": "no-output-cap-compat",
+   "terms": "max_tokens,output limit,reasoning,thinking,runaway",
+   "files": [
+    "app/providers/llm/adapters/openai.py"
+   ],
+   "before": null,
+   "matches": [
+    "issue#1178",
+    "pr#1672",
+    "issue#1018",
+    "pr#1223",
+    "pr#1531",
+    "pr#1845",
+    "issue#1855"
+   ],
+   "pr_file_hits": [],
+   "coverage": "issues 509, prs 1137, discussions 0, commits 300, capped=True"
+  }
+ ]
+}
