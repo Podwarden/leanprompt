@@ -1,0 +1,18 @@
+repo: https://github.com/HKUDS/DeepCode
+visibility: public
+commit: 422d5e31d2dbf6e4993913eacb1a0135f856f3cb
+leanprompt: 0.1.0-dev.17
+date: 2026-12-31
+status: draft
+headline: "A reply cut off with no text is sent again with the same request and cap"
+subtitle: "An open agentic coding system with a multi-agent runner; the runner already sends a continuation prompt when a reply with text is cut off."
+kind: Retry loop
+figure:
+  finding: truncated-reply-retry
+  label: output tokens per 1,000 calls, if 2 calls in 1,000 end this way
+diagram:
+  app: "Agent runner"
+  request: "A turn with max_tokens 8192 by default"
+  reply: "Cut off at the limit with no visible text"
+  then: "Same messages and cap again, then once without tools"
+  wrong: "The cut-off is counted as an empty reply"
